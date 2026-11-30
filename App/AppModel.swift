@@ -57,7 +57,6 @@ final class AppModel {
     @ObservationIgnored private var refreshesGuideAfterLoad = false
     @ObservationIgnored private var watcher: FolderWatcher?
     @ObservationIgnored private var pendingChangeAt: Date?
-    @ObservationIgnored private var lastQuietStart: Date = .distantPast
     @ObservationIgnored private var loadedGraphDate: Date?
     @ObservationIgnored private var askedAboutSlot: Date?
     @ObservationIgnored private var lastBackupCheck: Date = .distantPast
@@ -130,10 +129,11 @@ final class AppModel {
 
         workQueue.async { [weak self] in
             let result = Result { () throws -> (Workspace, WorkspaceSnapshot) in
-                let workspace = try Workspace(
-                    source: source,
-                    cacheDirectory: try GraphIndex.defaultCacheDirectory()
-                ) { phase in
+                let cache = try GraphIndex.defaultCacheDirectory()
+                Self.prepareIndexOutside(source: source, cacheDirectory: cache, qualityOfService: .userInitiated) { phase in
+                    Task { @MainActor in self?.show(phase, generation: generation) }
+                }
+                let workspace = try Workspace(source: source, cacheDirectory: cache) { phase in
                     Task { @MainActor in self?.show(phase, generation: generation) }
                 }
                 return (workspace, try workspace.snapshot())
@@ -156,6 +156,20 @@ final class AppModel {
                 }
             }
         }
+    }
+
+    /// Builds an out-of-date index in `graphitree index`, so decoding the whole graph, which takes
+    /// several times its size in memory, never happens in the app. If the helper can't do it,
+    /// opening the workspace builds the index here as before, and reports any real problem.
+    nonisolated private static func prepareIndexOutside(
+        source: GraphSource,
+        cacheDirectory: URL,
+        qualityOfService: QualityOfService,
+        phase: (IndexPhase) -> Void
+    ) {
+        guard !GraphIndex.isCurrent(source: source, cacheDirectory: cacheDirectory) else { return }
+        phase(.indexing)
+        _ = IndexHelper.run(.index, outDirectory: source.outDirectory, qualityOfService: qualityOfService)
     }
 
     /// Phase updates arrive asynchronously and must not overwrite a finished load.
@@ -1078,7 +1092,7 @@ final class AppModel {
     func startRebuild(force: Bool, docs: DocsPass? = nil, quiet: Bool = false) {
         guard !isRebuilding, let overview = snapshot?.overview else { return }
         let source = GraphSource(outDirectory: outDirectory)
-        let rebuilder = GraphRebuilder()
+        let rebuilder = GraphRebuilder(qualityOfService: quiet ? .background : .default)
         self.rebuilder = rebuilder
         isRebuilding = true
         rebuildIsQuiet = quiet
@@ -1100,9 +1114,10 @@ final class AppModel {
         }
         let nodesBefore = overview.nodes
         let edgesBefore = overview.edges
+        let stampBefore = try? GraphStamp(source)
 
         // graphify can run for minutes, so it stays off the workspace queue and decisions keep working.
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        DispatchQueue.global(qos: quiet ? .utility : .userInitiated).async { [weak self] in
             let outcome = Result {
                 try rebuilder.run(source: source, force: force, docs: docs) { text in
                     Task { @MainActor in self?.appendRebuildLog(text) }
@@ -1121,8 +1136,16 @@ final class AppModel {
                         self.finishRebuild(.refusedToShrink)
                     } else if run.status != 0 {
                         self.finishRebuild(.failed(exitCode: run.status))
+                    } else if let stampBefore, (try? GraphStamp(source)) == stampBefore, let snapshot = self.snapshot {
+                        // graphify found nothing to change and left graph.json alone, so the open graph,
+                        // its index and the folder slices are all still current: nothing to reopen.
+                        self.finishRebuild(.finished(RebuildReport(
+                            nodesBefore: nodesBefore, edgesBefore: edgesBefore,
+                            nodesAfter: snapshot.overview.nodes, edgesAfter: snapshot.overview.edges,
+                            orphanedRules: snapshot.rules.filter(\.isOrphaned).count, wroteCleanGraph: false
+                        )))
                     } else {
-                        self.reloadAfterRebuild(source: source, nodesBefore: nodesBefore, edgesBefore: edgesBefore)
+                        self.reloadAfterRebuild(source: source, nodesBefore: nodesBefore, edgesBefore: edgesBefore, quiet: quiet)
                     }
                 }
             }
@@ -1173,14 +1196,16 @@ final class AppModel {
         if rebuildLog.count > 200_000 { rebuildLog = String(rebuildLog.suffix(150_000)) }
     }
 
-    private func reloadAfterRebuild(source: GraphSource, nodesBefore: Int, edgesBefore: Int) {
+    private func reloadAfterRebuild(source: GraphSource, nodesBefore: Int, edgesBefore: Int, quiet: Bool) {
         loadGeneration += 1
         let generation = loadGeneration
         workQueue.async { [weak self] in
             let result = Result {
-                try Workspace.reopenAfterRebuild(
+                let cache = try GraphIndex.defaultCacheDirectory()
+                Self.prepareIndexOutside(source: source, cacheDirectory: cache, qualityOfService: quiet ? .utility : .userInitiated) { _ in }
+                return try Workspace.reopenAfterRebuild(
                     source: source,
-                    cacheDirectory: try GraphIndex.defaultCacheDirectory(),
+                    cacheDirectory: cache,
                     nodesBefore: nodesBefore,
                     edgesBefore: edgesBefore
                 )
@@ -1359,6 +1384,15 @@ final class AppModel {
         let out = outDirectory
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
+                // Cutting reads the whole graph. With nothing handed in, everything it needs is on disk,
+                // so `graphitree slices` does it in a process whose memory goes when it ends.
+                if labels == nil, arrangement == nil {
+                    switch IndexHelper.run(.slices, outDirectory: out, qualityOfService: .utility) {
+                    case .done: return continuation.resume(returning: nil)
+                    case .failed(let message): return continuation.resume(returning: message)
+                    case .unavailable: break
+                    }
+                }
                 continuation.resume(returning: GraphSlicing.writeAll(outDirectory: out, labels: labels, arrangement: arrangement))
             }
         }
@@ -1854,6 +1888,12 @@ final class AppModel {
         (try? FileManager.default.attributesOfItem(atPath: GraphSource(outDirectory: outDirectory).graphURL.path))?[.modificationDate] as? Date
     }
 
+    /// The earliest a quiet update can start, when they're on. One starts then only if code changed.
+    var nextQuietUpdate: Date? {
+        guard freshness.updatesCodeOnChange else { return nil }
+        return QuietUpdatePace.nextAllowed(interval: freshness.quietInterval, lastStart: freshness.lastQuietStart, graphWritten: graphFileDate)
+    }
+
     /// Counts what a docs pass would read now, with graphify's own rules.
     func estimateDocs() async {
         guard let python = graphifyPython, !isEstimatingDocs else {
@@ -1953,10 +1993,15 @@ final class AppModel {
         let now = Date.now
         // Backups set to "Daily", or one that waited out its hour since the last.
         if now.timeIntervalSince(lastBackupCheck) > 600 { runDueBackups() }
-        // Code changed: wait until edits settle for 90 seconds, at most once every ten minutes.
-        if freshness.updatesCodeOnChange, let changed = pendingChangeAt, now.timeIntervalSince(changed) > 90,
-           now.timeIntervalSince(lastQuietStart) > 600, !graphifyIsBusy {
-            lastQuietStart = now
+        // Code changed: give the edits a minute and a half, then run no more often than the chosen
+        // interval allows, counted from the last quiet update or the graph's last write.
+        let info = ProcessInfo.processInfo
+        if freshness.updatesCodeOnChange, pendingChangeAt != nil,
+           QuietUpdatePace.isDue(now: now, changedAt: pendingChangeAt, interval: freshness.quietInterval,
+                                 lastStart: freshness.lastQuietStart, graphWritten: graphFileDate,
+                                 lowPowerMode: info.isLowPowerModeEnabled, thermalState: info.thermalState),
+           !graphifyIsBusy {
+            freshness.lastQuietStart = now
             startRebuild(force: false, quiet: true)
             return
         }

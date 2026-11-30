@@ -5,7 +5,6 @@ struct GraphitreeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model: AppModel
     @State private var lab = LabRouter()
-    @AppStorage(MenuBarSettings.Key.shows) private var showsMenuBar = true
     /// Started by the login job: the window stays closed until it's asked for.
     private let launchBehavior: SceneLaunchBehavior
 
@@ -71,22 +70,6 @@ struct GraphitreeApp: App {
         // Links go to the main window, never here.
         .handlesExternalEvents(matching: [])
 
-        // The plan's limits at a glance. While it's on, Graphitree keeps running with its window
-        // closed, out of the Dock, so the readings, widgets and notifications keep going.
-        MenuBarExtra(isInserted: menuBarInserted) {
-            MenuBarView()
-        } label: {
-            MenuBarLabel()
-        }
-        .menuBarExtraStyle(.window)
-    }
-
-    /// The menu bar item's place: the setting, unless something outside Graphitree hid the item.
-    /// What AppKit reports goes to `MenuBarItem.presence`, never to the setting (`MenuBarPresence`).
-    private var menuBarInserted: Binding<Bool> {
-        Binding(
-            get: { MenuBarItem.presence.isInserted(setting: showsMenuBar) },
-            set: { MenuBarItem.presence.report(visible: $0, setting: showsMenuBar) }
-        )
+        // The menu bar item is AppKit's, not a scene: `MenuBarStatusItem`, started at launch.
     }
 }

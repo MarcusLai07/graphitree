@@ -486,10 +486,26 @@ struct BuildView: View {
             Toggle(isOn: $model.freshness.updatesCodeOnChange) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Update code when files change")
-                    Text("Free. While Graphitree is open, graphify rereads changed code once you've stopped editing for a minute or two.")
+                    Text("Free. While Graphitree is open, graphify rereads changed code at low priority, no more often than you choose. A rebuild by hand starts the clock again. In Low Power Mode, or while the Mac is hot, it waits.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            HStack(spacing: 10) {
+                Text("At most")
+                Picker("At most", selection: $model.freshness.quietInterval) {
+                    ForEach(QuietUpdateInterval.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                if let next = model.nextQuietUpdate {
+                    Text(QuietUpdatePace.sentence(next: next))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .disabled(!model.freshness.updatesCodeOnChange)
+            .padding(.leading, 20)
             Toggle(isOn: Binding(get: { model.freshness.updatesWhenClosed }, set: { on in
                 if let failure = model.setUpdatesWhenClosed(on) { freshnessError = failure }
             })) {

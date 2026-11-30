@@ -36,6 +36,13 @@ final class GraphRebuilder: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
     private var wasCancelled = false
+    /// graphify's priority. A quiet update nobody waits on runs at `.background`: the efficiency
+    /// cores and a throttled disk, so a minute of graphify costs a fraction of the energy.
+    let qualityOfService: QualityOfService
+
+    init(qualityOfService: QualityOfService = .default) {
+        self.qualityOfService = qualityOfService
+    }
 
     static func locateGraphify() -> String? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -102,6 +109,7 @@ final class GraphRebuilder: @unchecked Sendable {
         process.executableURL = URL(fileURLWithPath: graphify)
         process.arguments = arguments
         process.currentDirectoryURL = URL(fileURLWithPath: source.rootPath)
+        process.qualityOfService = qualityOfService
         var environment = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         environment["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"

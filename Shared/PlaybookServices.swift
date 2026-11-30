@@ -18,11 +18,13 @@ enum ProcessRunner {
         in directory: URL? = nil,
         environment extra: [String: String] = [:],
         timeout: TimeInterval = 120,
+        qualityOfService: QualityOfService = .default,
         onStart: ((Process) -> Void)? = nil
     ) throws -> ProcessOutput {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        process.qualityOfService = qualityOfService
         if let directory { process.currentDirectoryURL = directory }
         var environment = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path

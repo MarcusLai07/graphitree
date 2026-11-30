@@ -67,24 +67,20 @@ final class AppRouter: ObservableObject {
 @MainActor
 enum MainWindow {
     static weak var current: NSWindow?
-    /// Opens a new main window. Set by the menu bar's label, the one view that's always there
-    /// while the menu bar is on.
-    static var open: (() -> Void)?
 
     /// Sends a request, then brings the main window forward to take it, or opens one, and makes
     /// Graphitree the active app with its Dock icon.
     static func show(_ request: AppRouter.Request = .window) {
+        MenuBarStatusItem.shared.closePopover()
         AppRouter.shared.pending = request
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         if let window = current, window.isVisible || window.isMiniaturized {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
-        } else if let open {
-            open()
         } else {
-            // No menu bar to open it from: the request's link, sent to this copy of Graphitree
-            // only, makes SwiftUI open a window for it.
+            // No window: the request's link, sent to this copy of Graphitree only, makes SwiftUI open
+            // one for it, as a widget's link does.
             NSWorkspace.shared.open([AppRouter.url(for: request)], withApplicationAt: Bundle.main.bundleURL,
                                     configuration: NSWorkspace.OpenConfiguration())
         }
@@ -140,6 +136,16 @@ enum DockPresence {
         })
     }
 
+    /// The last window closed. The Usage page's scans go, and once the window's views have gone,
+    /// the memory they freed goes back to macOS: a process that stays open keeps freed memory as
+    /// its own until asked, which made a closed Graphitree look hundreds of megabytes bigger.
+    private static func releaseMemory() {
+        AnalyticsModel.releaseAll()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            _ = malloc_zone_pressure_relief(nil, 0)
+        }
+    }
+
     /// A window of Graphitree's own: titled, at the normal level, and not a panel such as the
     /// menu bar's popover.
     static func isAppWindow(_ window: NSWindow) -> Bool {
@@ -147,11 +153,12 @@ enum DockPresence {
     }
 
     static func update(closing: NSWindow? = nil) {
+        let anyOpen = NSApp.windows.contains { $0 !== closing && isAppWindow($0) && ($0.isVisible || $0.isMiniaturized) }
+        if closing != nil, !anyOpen { releaseMemory() }
         guard MenuBarSettings.shows else {
             if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
             return
         }
-        let anyOpen = NSApp.windows.contains { $0 !== closing && isAppWindow($0) && ($0.isVisible || $0.isMiniaturized) }
         let policy: NSApplication.ActivationPolicy = anyOpen ? .regular : .accessory
         if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
     }
@@ -167,10 +174,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         MainActor.assumeIsolated {
             DockPresence.start()
             UsageFeed.shared.start()
+            MenuBarStatusItem.shared.start()
             MenuBarSettings.repairLoginJob()
             if UsageAlerts.canNotify { UNUserNotificationCenter.current().delegate = self }
         }
     }
+
+    /// Graphitree keeps running with its windows closed: the menu bar item, widgets and alerts
+    /// go on. AppKit's default, said out loud now that no SwiftUI scene holds the menu bar.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     /// Shows the alert while Graphitree is in front, too.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,

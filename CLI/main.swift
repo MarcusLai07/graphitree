@@ -29,6 +29,10 @@ graphitree: your code knowledge base and playbook, for you and your AI tools.
       --scheduled                  Every knowledge base's due backups
   graphitree background            What Graphitree's background job runs: `graphify update`
                                    with --update <root>, then every due backup
+  graphitree index                 What Graphitree runs after a rebuild: brings its index of the
+                                   graph up to date, in this short-lived process
+  graphitree slices                Cuts the folder graphs and separate graphs again, as Graphitree
+                                   does after a rebuild
   graphitree uninstall             What uninstalling Graphitree would remove and keep
       --yes                        Uninstall it, moving everything to the Trash. Quit
                                    Graphitree first
@@ -45,7 +49,7 @@ var index = 0
 while index < arguments.count {
     let argument = arguments[index]
     switch argument {
-    case "--graph", "--folder", "--budget", "--update", "--in":
+    case "--graph", "--folder", "--budget", "--update", "--in", "--cache":
         guard index + 1 < arguments.count else {
             FileHandle.standardError.write(Data("\(argument) needs a value.\n".utf8))
             exit(2)
@@ -123,6 +127,8 @@ func runBackground() -> Never {
             process.executableURL = URL(fileURLWithPath: graphify)
             process.arguments = ["update", root]
             process.currentDirectoryURL = URL(fileURLWithPath: root)
+            // Nobody waits on the background job: the efficiency cores and throttled disk will do.
+            process.qualityOfService = .background
             process.standardOutput = FileHandle.standardOutput
             process.standardError = FileHandle.standardError
             do {
@@ -149,6 +155,31 @@ func runBackground() -> Never {
     let lines = BackupJob.runScheduled(confirmed: BackupJob.confirmedLogins(), waitsForGraphify: false) { print("\(stamp()) \($0)") }
     for line in lines { print("\(stamp()) \(line.graph): \(line.failed ? "failed. " : "")\(line.message)") }
     exit(lines.contains(where: \.failed) ? 1 : 0)
+}
+
+/// `graphitree index` and `graphitree slices`: what Graphitree runs after a rebuild. Reading the
+/// whole graph takes several times its size in memory, so it happens here, and that memory goes when
+/// this process ends instead of staying in the app. `--cache <folder>` puts the index elsewhere, for checks.
+func runAfterRebuild(_ command: String) -> Never {
+    // The folder exactly as Graphitree passes it: the index's name comes from this path.
+    let given = options["--graph"].map { URL(fileURLWithPath: $0) }
+    let exact = given.flatMap { FileManager.default.fileExists(atPath: $0.appendingPathComponent("graph.json").path) ? $0 : nil }
+    guard let out = exact ?? GraphLocator.outDirectory(explicit: options["--graph"]) else {
+        fail("couldn't find a graph. Run this inside a folder Graphitree maps, or pass --graph <folder>.")
+    }
+    if command == "slices" {
+        if let failure = GraphSlicing.writeAll(outDirectory: out) { fail(failure) }
+        print("Cut the folder graphs and separate graphs again.")
+        exit(0)
+    }
+    do {
+        let cache = try options["--cache"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? GraphIndex.defaultCacheDirectory()
+        let built = try GraphIndex.prepare(source: GraphSource(outDirectory: out), cacheDirectory: cache)
+        print(built ? "Built the index." : "The index was already up to date.")
+    } catch {
+        fail(error.localizedDescription)
+    }
+    exit(0)
 }
 
 /// `graphitree uninstall`: the same uninstall as Graphitree › Uninstall Graphitree…, for when the
@@ -179,6 +210,7 @@ func runUninstall() -> Never {
 
 if command == "backup" { runBackup() }
 if command == "background" { runBackground() }
+if command == "index" || command == "slices" { runAfterRebuild(command) }
 if command == "uninstall" { runUninstall() }
 
 guard let out = GraphLocator.outDirectory(explicit: options["--graph"]) else {

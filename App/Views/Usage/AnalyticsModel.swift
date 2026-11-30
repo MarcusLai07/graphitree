@@ -63,6 +63,23 @@ final class AnalyticsModel: ObservableObject {
     private var overviews: [String: (at: Date, overview: UsageOverview)] = [:]
     private var sessionLists: [String: (at: Date, projects: [ProjectSessions])] = [:]
 
+    /// Graphitree's windows all closed: what was scanned goes, so a Graphitree waiting in the menu
+    /// bar doesn't keep every request it read in memory. The Usage page scans again when it opens.
+    static func releaseAll() {
+        for model in [claude, codex, gemini, copilot, opencode] { model.release() }
+    }
+
+    private func release() {
+        guard !isLoading, lastLoaded != nil else { return }
+        tokenSamples = []
+        sessionTitles = [:]
+        modelColors = [:]
+        limitHistory = []
+        overviews = [:]
+        sessionLists = [:]
+        lastLoaded = nil
+    }
+
     /// Rescans, unless the last scan is younger than `maxAge`. Claude: Claude Code's transcripts
     /// and Claude Desktop's local-agent sessions. Codex: its session logs, limits and all.
     /// Graphitree isn't sandboxed, so logs are read in place; nothing is copied or uploaded.

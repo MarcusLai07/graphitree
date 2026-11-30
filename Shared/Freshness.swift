@@ -220,6 +220,10 @@ enum DocsSchedule: String, Codable, CaseIterable, Identifiable, Sendable {
 struct FreshnessSettings: Codable, Equatable, Sendable {
     /// Rebuild code quietly when files change, while Graphitree is open. Free.
     var updatesCodeOnChange = false
+    /// The least time between those quiet rebuilds.
+    var quietInterval: QuietUpdateInterval = .hourly
+    /// When the last quiet rebuild started, kept so the interval holds across launches.
+    var lastQuietStart: Date?
     /// A background job that rebuilds code every few hours, even with Graphitree closed. Free.
     var updatesWhenClosed = false
     /// The root the background job rebuilds, set when it's switched on. It stays put when another
@@ -257,6 +261,8 @@ struct FreshnessSettings: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.init()
         updatesCodeOnChange = try values.decodeIfPresent(Bool.self, forKey: .updatesCodeOnChange) ?? updatesCodeOnChange
+        quietInterval = (try? values.decodeIfPresent(QuietUpdateInterval.self, forKey: .quietInterval)) ?? quietInterval
+        lastQuietStart = try values.decodeIfPresent(Date.self, forKey: .lastQuietStart)
         updatesWhenClosed = try values.decodeIfPresent(Bool.self, forKey: .updatesWhenClosed) ?? updatesWhenClosed
         updateRoot = try values.decodeIfPresent(String.self, forKey: .updateRoot)
         docs = try values.decodeIfPresent(DocsSchedule.self, forKey: .docs) ?? docs
@@ -297,6 +303,67 @@ struct FreshnessSettings: Codable, Equatable, Sendable {
     func isDocsPassDue(now: Date, calendar: Calendar = .current) -> Bool {
         guard let slot = lastSlot(before: now, calendar: calendar) else { return false }
         return (lastDocsPass ?? .distantPast) < slot
+    }
+}
+
+// MARK: - How often quiet updates run
+
+/// How often "Update code when files change" may run graphify, chosen in Build. Each run rereads the
+/// whole tree, a couple of minutes of an efficiency core even when little changed, so a long coding
+/// session mustn't set one off every few minutes. Changes keep counting between runs, and the next
+/// run picks them all up.
+enum QuietUpdateInterval: Int, Codable, CaseIterable, Identifiable, Sendable {
+    case hourly = 1
+    case sixHours = 6
+    case twelveHours = 12
+    case daily = 24
+
+    var id: Int { rawValue }
+    var seconds: TimeInterval { TimeInterval(rawValue) * 3600 }
+    var title: String {
+        switch self {
+        case .hourly: return "Once an hour"
+        case .sixHours: return "Every 6 hours"
+        case .twelveHours: return "Every 12 hours"
+        case .daily: return "Once a day"
+        }
+    }
+}
+
+/// When a quiet update may start.
+enum QuietUpdatePace {
+    /// Edits run for a while: the first change waits this long before it can start a run.
+    static let settle: TimeInterval = 90
+
+    /// A full interval after the later of the last quiet update and the graph's last write, so a
+    /// rebuild by hand, by the background job or in Terminal resets the clock too.
+    static func nextAllowed(interval: QuietUpdateInterval, lastStart: Date?, graphWritten: Date?) -> Date {
+        max(lastStart ?? .distantPast, graphWritten ?? .distantPast).addingTimeInterval(interval.seconds)
+    }
+
+    /// Whether a quiet update should start now. In Low Power Mode, or while the Mac is hot, it waits.
+    static func isDue(
+        now: Date,
+        changedAt: Date?,
+        interval: QuietUpdateInterval,
+        lastStart: Date?,
+        graphWritten: Date?,
+        lowPowerMode: Bool,
+        thermalState: ProcessInfo.ThermalState
+    ) -> Bool {
+        guard let changedAt, now.timeIntervalSince(changedAt) > settle else { return false }
+        if lowPowerMode || thermalState == .serious || thermalState == .critical { return false }
+        return now >= nextAllowed(interval: interval, lastStart: lastStart, graphWritten: graphWritten)
+    }
+
+    /// When the next one can run, for Build: a time today, a day and time later on.
+    static func sentence(next: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        if next <= now { return "Next one when code changes" }
+        var format = Date.FormatStyle(date: .omitted, time: .shortened)
+        if !calendar.isDate(next, inSameDayAs: now) { format = format.weekday(.abbreviated) }
+        format.calendar = calendar
+        format.timeZone = calendar.timeZone
+        return "Next one after \(next.formatted(format)), if code changed"
     }
 }
 

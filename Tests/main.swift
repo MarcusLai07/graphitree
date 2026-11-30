@@ -560,6 +560,24 @@ let changed = try onBackgroundQueue { try GraphIndex.open(source: source, cacheD
 check(changed.didImport, "changed graph reimports")
 expectEqual(try changed.overview().nodes, 1, "reimport replaces old data")
 
+// The app has `graphitree index` build the index in its own process, then opens it reading no JSON.
+check(GraphIndex.isCurrent(source: source, cacheDirectory: cache), "the index matches the graph it was built from")
+let preparedCurrent = try onBackgroundQueue { try GraphIndex.prepare(source: source, cacheDirectory: cache) }
+check(!preparedCurrent, "preparing a current index builds nothing")
+let stampBeforeEdit = try GraphStamp(source)
+expectEqual(try GraphStamp(source), stampBeforeEdit, "an untouched graph keeps its stamp, so a rebuild that changed nothing reopens nothing")
+try #"{"nodes":[\#(node("y", "y", "work/one/y.ts", community: 0)),\#(node("z", "z", "work/one/z.ts", community: 0))],"edges":[]}"#.write(to: graphURL, atomically: true, encoding: .utf8)
+let stampAfterEdit = try GraphStamp(source)
+check(stampAfterEdit != stampBeforeEdit, "a rewritten graph gets a new stamp")
+check(!GraphIndex.isCurrent(source: source, cacheDirectory: cache), "a rewritten graph makes the index out of date")
+let preparedStale = try onBackgroundQueue { try GraphIndex.prepare(source: source, cacheDirectory: cache) }
+check(preparedStale, "preparing an out-of-date index builds it")
+let prepared = try onBackgroundQueue { try GraphIndex.open(source: source, cacheDirectory: cache) }
+check(!prepared.didImport, "opening a prepared index reads no JSON")
+expectEqual(try prepared.overview().nodes, 2, "the prepared index holds the new graph")
+expectEqual(IndexHelper.run(.index, outDirectory: out, qualityOfService: .utility, cli: nil), .unavailable,
+            "without the command line the app builds the index itself")
+
 // MARK: - Community names
 
 let namesOut = sandbox.appendingPathComponent("names/graphify-out")
@@ -1863,6 +1881,43 @@ check(!ChangeFilter.matters("/r/graphify-out/graph.json", root: "/r"), "graphify
 check(!ChangeFilter.matters("/r/personal/a/node_modules/y/index.js", root: "/r"), "installed packages don't")
 check(!ChangeFilter.matters("/r/personal/a/.git/index", root: "/r") && !ChangeFilter.matters("/r/.DS_Store", root: "/r"), "git and hidden files don't")
 check(!ChangeFilter.matters("/elsewhere/a.ts", root: "/r"), "changes outside the root don't")
+expectEqual(QuietUpdateInterval.allCases.map(\.seconds), [3600, 6 * 3600, 12 * 3600, 24 * 3600], "quiet updates can be an hour, 6, 12 or 24 hours apart")
+expectEqual(FreshnessSettings().quietInterval, .hourly, "an hour apart unless chosen otherwise")
+let olderFreshness = try JSONDecoder().decode(FreshnessSettings.self, from: Data(#"{"updatesCodeOnChange":true}"#.utf8))
+check(olderFreshness.quietInterval == .hourly && olderFreshness.lastQuietStart == nil, "settings saved before the choice existed take the hour")
+let unknownInterval = try JSONDecoder().decode(FreshnessSettings.self, from: Data(#"{"updatesCodeOnChange":true,"quietInterval":5}"#.utf8))
+check(unknownInterval.updatesCodeOnChange && unknownInterval.quietInterval == .hourly, "an interval this version doesn't know falls back to the hour and keeps the rest")
+var dailyFreshness = FreshnessSettings(updatesCodeOnChange: true)
+dailyFreshness.quietInterval = .daily
+dailyFreshness.lastQuietStart = utc("2026-11-30T09:00:00Z")
+dailyFreshness.save(freshDefaults)
+expectEqual(FreshnessSettings.load(freshDefaults), dailyFreshness, "the chosen interval and the last quiet start survive a relaunch")
+
+let paceNow = utc("2026-11-30T12:00:00Z")
+func paceDue(changed: TimeInterval?, interval: QuietUpdateInterval = .hourly, lastStart: TimeInterval? = nil, graphWritten: TimeInterval? = nil,
+             lowPower: Bool = false, thermal: ProcessInfo.ThermalState = .nominal) -> Bool {
+    QuietUpdatePace.isDue(now: paceNow, changedAt: changed.map { paceNow.addingTimeInterval(-$0) }, interval: interval,
+                          lastStart: lastStart.map { paceNow.addingTimeInterval(-$0) }, graphWritten: graphWritten.map { paceNow.addingTimeInterval(-$0) },
+                          lowPowerMode: lowPower, thermalState: thermal)
+}
+check(!paceDue(changed: nil, graphWritten: 5 * 3600), "with no change, no quiet update")
+check(!paceDue(changed: 30, graphWritten: 5 * 3600), "a change waits a minute and a half for the edits to settle")
+check(paceDue(changed: 120, graphWritten: 5 * 3600), "then runs when the interval has passed")
+check(!paceDue(changed: 120, graphWritten: 30 * 60), "a graph written half an hour ago holds an hourly update")
+check(!paceDue(changed: 120, interval: .sixHours, lastStart: 5 * 3600, graphWritten: 8 * 3600), "a quiet update five hours ago holds a six-hourly one, though the graph is older")
+check(paceDue(changed: 120, interval: .sixHours, lastStart: 7 * 3600, graphWritten: 8 * 3600), "seven hours on, it runs")
+check(!paceDue(changed: 120, interval: .daily, lastStart: 30 * 3600, graphWritten: 2 * 3600), "a rebuild by hand two hours ago holds a daily update")
+check(!paceDue(changed: 120, graphWritten: 5 * 3600, lowPower: true), "Low Power Mode holds them")
+check(!paceDue(changed: 120, graphWritten: 5 * 3600, thermal: .serious), "so does a hot Mac")
+check(paceDue(changed: 120, thermal: .fair), "a graph never written, with no quiet update yet, doesn't hold one")
+expectEqual(QuietUpdatePace.nextAllowed(interval: .twelveHours, lastStart: utc("2026-11-30T01:00:00Z"), graphWritten: utc("2026-11-30T03:00:00Z")),
+            utc("2026-11-30T15:00:00Z"), "the next one is a full interval after the later of the two")
+expectEqual(QuietUpdatePace.sentence(next: paceNow.addingTimeInterval(-60), now: paceNow, calendar: gmt), "Next one when code changes",
+            "an interval that's passed waits only for a change")
+let laterToday = QuietUpdatePace.sentence(next: paceNow.addingTimeInterval(3600), now: paceNow, calendar: gmt)
+let tomorrow = QuietUpdatePace.sentence(next: paceNow.addingTimeInterval(20 * 3600), now: paceNow, calendar: gmt)
+check(laterToday.hasPrefix("Next one after ") && laterToday.hasSuffix(", if code changed") && laterToday.contains("1"), "a later time today names the time: \(laterToday)")
+check(tomorrow.contains("Tue") && !laterToday.contains("Mon"), "a time on another day names the day too: \(tomorrow)")
 
 let agentArguments = UpdateAgent.arguments(cli: "/Applications/Graphitree.app/Contents/MacOS/graphitree-cli", graphify: "/Users/a b/.local/bin/graphify", root: "/Users/a b/Documents/GitHub")!
 let agentText = UpdateAgent.plist(arguments: agentArguments, home: "/Users/a b")

@@ -25,6 +25,28 @@ enum GraphIndexError: LocalizedError, Equatable {
     }
 }
 
+/// What tells one `graph.json` from the next without reading it: its size and date, and the date of
+/// the community names beside it, which can change on their own.
+struct GraphStamp: Equatable, Sendable {
+    let size: Int
+    let modifiedAt: Date
+    let labelsModifiedAt: TimeInterval
+
+    init(_ source: GraphSource) throws {
+        let fileManager = FileManager.default
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try fileManager.attributesOfItem(atPath: source.graphURL.path)
+        } catch {
+            throw GraphIndex.translate(error, path: source.outDirectory.path)
+        }
+        modifiedAt = attributes[.modificationDate] as? Date ?? .distantPast
+        size = attributes[.size] as? Int ?? 0
+        let labels = try? fileManager.attributesOfItem(atPath: source.labelsURL.path)
+        labelsModifiedAt = (labels?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+    }
+}
+
 /// A disposable SQLite copy of `graph.json`. Rebuilt whenever the graph file changes.
 /// Never writes to the graphify output folder.
 final class GraphIndex {
@@ -60,25 +82,9 @@ final class GraphIndex {
     ) throws -> GraphIndex {
         dispatchPrecondition(condition: .notOnQueue(.main))
 
-        let fileManager = FileManager.default
-        try fileManager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-
-        let attributes: [FileAttributeKey: Any]
-        do {
-            attributes = try fileManager.attributesOfItem(atPath: source.graphURL.path)
-        } catch {
-            throw translate(error, path: source.outDirectory.path)
-        }
-        let modifiedAt = attributes[.modificationDate] as? Date ?? .distantPast
-        let size = attributes[.size] as? Int ?? 0
-        // Community names live in their own file and can change without the graph changing.
-        let labels = try? fileManager.attributesOfItem(atPath: source.labelsURL.path)
-        let labelStamp = (labels?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        // Which folders hold projects changes every node's project, so it's part of the signature.
-        let groups = source.scheme.groups.sorted().joined(separator: ",")
-        let signature = "\(schemaVersion):\(size):\(modifiedAt.timeIntervalSince1970):\(labelStamp):\(source.scheme.singleRepoName ?? ""):\(groups)"
-
-        let indexPath = cacheDirectory.appendingPathComponent(cacheName(for: source)).path
+        let stamp = try GraphStamp(source)
+        let indexPath = try self.indexPath(for: source, cacheDirectory: cacheDirectory)
+        let signature = self.signature(source: source, stamp: stamp)
         let isCurrent = storedSignature(at: indexPath) == signature
         if !isCurrent {
             try buildIndex(source: source, signature: signature, destination: indexPath, progress: progress)
@@ -86,13 +92,48 @@ final class GraphIndex {
 
         let index = GraphIndex(
             source: source,
-            graphModifiedAt: modifiedAt,
+            graphModifiedAt: stamp.modifiedAt,
             didImport: !isCurrent,
             queue: try DatabaseQueue(path: indexPath)
         )
         progress(.checkingFiles)
         try index.refreshMissingFiles()
         return index
+    }
+
+    /// Whether the index on disk matches the graph as it is now, so opening it reads no JSON.
+    static func isCurrent(source: GraphSource, cacheDirectory: URL) -> Bool {
+        guard let stamp = try? GraphStamp(source),
+              let indexPath = try? indexPath(for: source, cacheDirectory: cacheDirectory) else { return false }
+        return storedSignature(at: indexPath) == signature(source: source, stamp: stamp)
+    }
+
+    /// Builds the index if it's out of date, and nothing else. `graphitree index` runs this in its
+    /// own process, so the whole graph is decoded there and its memory goes when that process ends.
+    /// Returns whether it built.
+    @discardableResult
+    static func prepare(
+        source: GraphSource,
+        cacheDirectory: URL,
+        progress: @Sendable (IndexPhase) -> Void = { _ in }
+    ) throws -> Bool {
+        let stamp = try GraphStamp(source)
+        let indexPath = try self.indexPath(for: source, cacheDirectory: cacheDirectory)
+        let signature = self.signature(source: source, stamp: stamp)
+        guard storedSignature(at: indexPath) != signature else { return false }
+        try buildIndex(source: source, signature: signature, destination: indexPath, progress: progress)
+        return true
+    }
+
+    private static func indexPath(for source: GraphSource, cacheDirectory: URL) throws -> String {
+        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        return cacheDirectory.appendingPathComponent(cacheName(for: source)).path
+    }
+
+    private static func signature(source: GraphSource, stamp: GraphStamp) -> String {
+        // Which folders hold projects changes every node's project, so it's part of the signature.
+        let groups = source.scheme.groups.sorted().joined(separator: ",")
+        return "\(schemaVersion):\(stamp.size):\(stamp.modifiedAt.timeIntervalSince1970):\(stamp.labelsModifiedAt):\(source.scheme.singleRepoName ?? ""):\(groups)"
     }
 
     private static func cacheName(for source: GraphSource) -> String {

@@ -1,62 +1,43 @@
 import AppKit
 import SwiftUI
 
-/// The menu bar item: Graphitree's mark, with Session over Weekly beside it for the plan picked in
-/// the Usage page's settings. It's the one view that's always there while the item is on, so it
-/// also lends the rest of the app a way to open the main window.
-struct MenuBarLabel: View {
-    @Environment(\.openWindow) private var openWindow
-    @ObservedObject private var refresher = UsageRefresher.shared
-    @ObservedObject private var codex = CodexLimits.shared
-    @ObservedObject private var gemini = ToolLimitsModel.gemini
-    @ObservedObject private var copilot = ToolLimitsModel.copilot
-    @ObservedObject private var opencode = ToolLimitsModel.opencode
-    @AppStorage(MenuBarSettings.Key.figures) private var savedFigures: MenuBarFigures = .claude
-    @ObservedObject private var shown = ShownProviders.shared
-    @AppStorage(ClaudeUsageStore.Key.showLeft) private var showLeft = false
-
-    /// The saved choice, or the first shown provider when the saved one isn't shown any more.
-    private var figures: MenuBarFigures { savedFigures.effective(shown: shown.providers) }
-
-    var body: some View {
-        Image(nsImage: MenuBarIcon.label(labelFigures))
-            .accessibilityLabel(accessibilityText)
-            .onAppear {
-                MainWindow.open = { [openWindow] in openWindow(id: "main") }
-            }
+/// What the menu bar item shows: Graphitree's mark, with Session over Weekly beside it for the plan
+/// picked in the Usage page's settings. `MenuBarStatusItem` draws it.
+@MainActor
+enum MenuBarLabel {
+    struct Content: Equatable {
+        let figures: [String]
+        let accessibility: String
     }
 
-    private var snapshot: UsageSnapshot? {
-        switch figures.provider {
-        case .claude?: return refresher.snapshot
-        case .codex?: return codex.snapshot
-        case .gemini?, .copilot?, .opencode?, nil: return nil
-        }
-    }
+    /// The label as the readings and settings stand now.
+    static func current() -> Content {
+        let shown = ShownProviders.shared.providers
+        let saved = UserDefaults.standard.string(forKey: MenuBarSettings.Key.figures).flatMap(MenuBarFigures.init(rawValue:)) ?? .claude
+        let provider = saved.effective(shown: shown).provider
+        let showLeft = ClaudeUsageStore.showLeft
 
-    /// Another tool's windows, when it's the one beside the icon.
-    private var toolWindows: [LimitWindow]? {
-        figures.provider.flatMap(ToolLimitsModel.of)?.current?.windows
-    }
-
-    private var labelFigures: [String] {
-        if let toolWindows { return MenuBarIcon.figures(toolWindows, showLeft: showLeft) }
-        return MenuBarIcon.figures(snapshot, showLeft: showLeft)
-    }
-
-    private var accessibilityText: String {
-        if let provider = figures.provider, let toolWindows {
-            let parts = toolWindows.prefix(2).compactMap { window in
+        // Another tool's windows, when it's the one beside the icon.
+        if let provider, let windows = ToolLimitsModel.of(provider)?.current?.windows {
+            let parts = windows.prefix(2).compactMap { window in
                 window.utilization.map { "\(window.title) \(Int(showLeft ? max(0, 100 - $0) : $0))% \(showLeft ? "left" : "used")" }
             }
-            return "Graphitree, \(provider.name) " + parts.joined(separator: ", ")
+            return Content(figures: MenuBarIcon.figures(windows, showLeft: showLeft),
+                           accessibility: "Graphitree, \(provider.name) " + parts.joined(separator: ", "))
         }
-        guard let provider = figures.provider, let snapshot else { return "Graphitree" }
+        let snapshot: UsageSnapshot?
+        switch provider {
+        case .claude?: snapshot = UsageRefresher.shared.snapshot
+        case .codex?: snapshot = CodexLimits.shared.snapshot
+        case .gemini?, .copilot?, .opencode?, nil: snapshot = nil
+        }
+        let figures = MenuBarIcon.figures(snapshot, showLeft: showLeft)
+        guard let provider, let snapshot else { return Content(figures: figures, accessibility: "Graphitree") }
         let parts = [("session", snapshot.session), ("weekly", snapshot.weekly)].compactMap { name, window -> String? in
             guard let window else { return nil }
             return "\(name) \(MenuBarIcon.figure(window, showLeft: showLeft))% \(showLeft ? "left" : "used")"
         }
-        return "Graphitree, \(provider.name) " + parts.joined(separator: ", ")
+        return Content(figures: figures, accessibility: "Graphitree, \(provider.name) " + parts.joined(separator: ", "))
     }
 }
 
