@@ -11,6 +11,9 @@ struct PlaybookSkillsTab: View {
     let edit: ((inout Playbook) -> Void) -> Void
 
     @State private var expanded: UUID?
+    /// The name each skill's stations know it by, while its name is being typed. A name that's
+    /// blank or taken on the way doesn't reach the stations, and the next one carries on from here.
+    @State private var stationNames: [UUID: String] = [:]
     @State private var found: [Seeds.FoundSkill] = []
     @State private var includesShared = false
 
@@ -178,7 +181,13 @@ struct PlaybookSkillsTab: View {
 
     private func update(_ id: UUID, _ change: @escaping (inout PlaybookSkill) -> Void) {
         edit { book in
-            if let index = book.skills.firstIndex(where: { $0.id == id }) { change(&book.skills[index]) }
+            guard let index = book.skills.firstIndex(where: { $0.id == id }) else { return }
+            let before = book.skills[index].name
+            change(&book.skills[index])
+            guard book.skills[index].name != before else { return }
+            // A renamed skill keeps its stations in Workflow, so served repos don't lose it.
+            let known = stationNames[id] ?? before
+            stationNames[id] = book.carrySkillRename(of: id, from: known) ? book.skills[index].name : known
         }
     }
 

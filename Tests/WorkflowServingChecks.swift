@@ -490,3 +490,119 @@ func workflowSkillImportChecks() throws {
     check(WorkflowChat.coverageInstructions(.standard, skills: [], asksForJSON: false, forPlaybook: true).contains("adding to their Playbook"),
           "Suggest Stations asks which station uses a skill being added")
 }
+
+/// Served repos follow Graphitree's folder moves, a gone repo gets nothing written, skill renames
+/// keep their stations, and plugin layouts are read.
+func workflowFollowChecks() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent("graphitree-follow-\(UUID().uuidString)").path
+    defer { try? manager.removeItem(atPath: root) }
+    let out = URL(fileURLWithPath: root).appendingPathComponent("graphify-out")
+    try manager.createDirectory(at: out, withIntermediateDirectories: true)
+    let store = WorkflowServing.storeURL(out)
+    func at(_ path: String) -> String { (root as NSString).appendingPathComponent(path) }
+    func put(_ text: String, _ path: String) throws {
+        try manager.createDirectory(atPath: (at(path) as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try text.write(toFile: at(path), atomically: true, encoding: .utf8)
+    }
+
+    var spec = PlaybookSkill(name: "write-spec")
+    spec.description = "Write the design before building."
+    spec.body = "Say the problem first."
+    var book = Playbook()
+    book.skills = [spec]
+    var workflow = Workflow.standard
+    if let index = workflow.index(of: "shape") { workflow.stations[index].skills = ["write-spec"] }
+    book.workflow = workflow
+    try PlaybookFile.save(book, to: out)
+    try WorkflowServing.writeStore(workflow: workflow, playbook: book, outDirectory: out)
+    try manager.createDirectory(atPath: at("work"), withIntermediateDirectories: true)
+
+    func serve(_ project: String) throws {
+        try manager.createDirectory(atPath: at(project), withIntermediateDirectories: true)
+        _ = try ProcessRunner.run("/usr/bin/git", ["init", "-q", at(project)], timeout: 30)
+        let plan = WorkflowServing.plan(workflow: workflow, playbook: book, repo: at(project), project: project, purpose: .personal, own: [], covers: [:], store: store)
+        var record = try WorkflowServing.apply(plan, repo: at(project), covers: [:], previous: nil).record
+        record.project = project
+        record.skillPurpose = FolderPurpose.personal.id
+        var serving = WorkflowServing.load(from: out)
+        serving.repos[WorkflowServing.standard(at(project))] = record
+        try WorkflowServing.save(serving, to: out)
+    }
+    try serve("personal/kiln")
+    try serve("personal/glaze")
+
+    // A rename through Graphitree takes the record along.
+    let rename = MoveRequest.rename("personal/kiln", to: "kilns")
+    let rules = GitRules(global: GitIdentity(name: "Me", email: "me@home.example"), rules: [])
+    let sheet = FolderMoves.check(rename, root: root, outDirectory: out, arrangement: nil, rules: rules, accounts: nil, busy: nil)
+    check(sheet.updates.contains("Its place in Workflow's Served to repos, so its links keep up."), "the move sheet says a served repo's place follows it")
+    let moved = try FolderMoves.perform(rename, root: root, outDirectory: out, arrangement: nil)
+    expectEqual(moved.fixups?.servedRepos, 1, "the move records that a served repo followed")
+    check(moved.fixups?.summary.contains("its place in Served to repos") == true, "and says so after")
+    var serving = WorkflowServing.load(from: out)
+    let followed = serving.repos[WorkflowServing.standard(at("personal/kilns"))]
+    check(serving.repos[WorkflowServing.standard(at("personal/kiln"))] == nil && followed?.project == "personal/kilns", "the record is under the new path, with the new project")
+    expectEqual(followed?.skillPurpose, "personal", "a move inside the same main folder keeps the purpose its skills go by")
+    expectEqual(followed?.links, [".agents/skills/write-spec", ".claude/skills/write-spec"], "and its links, which moved with the folder")
+    check((try? String(contentsOfFile: at("personal/kilns/.agents/skills/write-spec/SKILL.md"), encoding: .utf8)) != nil, "the links still read after the move")
+
+    // Into another main folder: the purpose is forgotten until the person updates it.
+    let toWork = try FolderMoves.perform(MoveRequest(item: "personal/kilns", newParent: "work"), root: root, outDirectory: out, arrangement: nil)
+    serving = WorkflowServing.load(from: out)
+    let inWork = serving.repos[WorkflowServing.standard(at("work/kilns"))]
+    check(inWork?.project == "work/kilns" && inWork?.skillPurpose == nil, "a move into another main folder forgets the purpose")
+    expectEqual(toWork.fixups?.servedRepos, 1, "and still takes the record along")
+    try FolderMoves.undoLast(root: root, log: out)
+    check(WorkflowServing.load(from: out).repos[WorkflowServing.standard(at("personal/kilns"))] != nil, "undoing the move takes the record back")
+
+    // Moved outside Graphitree: nothing is written where it was.
+    try manager.moveItem(atPath: at("personal/glaze"), toPath: at("personal/glazes"))
+    let gone = WorkflowServing.standard(at("personal/glaze"))
+    if let record = WorkflowServing.load(from: out).repos[gone] {
+        let plan = WorkflowServing.plan(workflow: workflow, playbook: book, repo: gone, project: "personal/glaze", purpose: .personal, own: [], covers: [:], store: store)
+        var refused = false
+        do { _ = try WorkflowServing.apply(plan, repo: gone, covers: [:], previous: record) } catch { refused = error.localizedDescription.contains("isn't there any more") }
+        check(refused, "Update on a repo that moved away is refused")
+        check(!manager.fileExists(atPath: gone), "and its old folder isn't made again")
+    } else {
+        check(false, "glaze is recorded as served")
+    }
+    WorkflowServing.refreshStore(outDirectory: out)
+    check(!manager.fileExists(atPath: gone), "keeping links current doesn't make it either")
+    check(!WorkflowServing.isThere(gone) && WorkflowServing.isThere(at("personal/kilns")), "Workflow can tell which served repos are gone")
+
+    let older = #"{"worktrees":[],"rootFile":false,"ignoreLines":0,"arrangement":false,"folderStack":false,"problems":[]}"#
+    check((try? JSONDecoder().decode(MoveFixups.self, from: Data(older.utf8)))?.servedRepos == nil, "moves recorded before still read")
+
+    // Renaming a skill in the Playbook keeps its stations.
+    var renamed = book
+    let id = spec.id
+    func renameSkill(_ name: String, known: String) -> Bool {
+        if let index = renamed.skills.firstIndex(where: { $0.id == id }) { renamed.skills[index].name = name }
+        return renamed.carrySkillRename(of: id, from: known)
+    }
+    check(renameSkill("write-specs", known: "write-spec") && renamed.workflow?.station("shape")?.skills == ["write-specs"], "a renamed skill keeps its station")
+    check(!renameSkill("", known: "write-specs") && renamed.workflow?.station("shape")?.skills == ["write-specs"], "a blank name on the way doesn't reach the station")
+    check(renameSkill("spec", known: "write-specs") && renamed.workflow?.station("shape")?.skills == ["spec"], "and the next name carries on from the one the station knew")
+    var other = PlaybookSkill(name: "plan-slices")
+    other.description = "Cut work into slices."
+    renamed.skills.append(other)
+    if let index = renamed.workflow?.index(of: "plan") { renamed.workflow?.stations[index].skills = ["plan-slices"] }
+    check(!renameSkill("plan-slices", known: "spec") && renamed.workflow?.station("shape")?.skills == ["spec"]
+          && renamed.workflow?.station("plan")?.skills == ["plan-slices"], "a name another skill has doesn't take over its station")
+    var noLine = book
+    noLine.workflow = nil
+    check(noLine.carrySkillRename(of: id, from: "write-spec") && noLine.workflow == nil, "with no workflow saved, a rename changes nothing else")
+
+    // Plugin layouts.
+    try put("---\nname: tidy-imports\ndescription: Tidy imports.\n---\n\nSteps.\n", "bundle/plugins/core/skills/tidy-imports/SKILL.md")
+    try put("---\nname: ship-notes\ndescription: Write release notes.\n---\n\nSteps.\n", "bundle/plugins/release/skills/ship-notes/SKILL.md")
+    try put("---\nname: tidy-imports\ndescription: The same name again.\n---\n\nSteps.\n", "bundle/plugins/web/skills/tidy-imports/SKILL.md")
+    try put("---\nname: one-off\ndescription: A plugin's own skill.\n---\n\nSteps.\n", "plugin/skills/one-off/SKILL.md")
+    let bundle = WorkflowSkillImport.find(in: at("bundle"), source: "bundle")
+    expectEqual(bundle.map(\.skill.name), ["tidy-imports", "ship-notes"], "a bundle of plugins gives every plugin's skills, each name once")
+    expectEqual(bundle.first?.path, "plugins/core/skills/tidy-imports", "with where each one is")
+    expectEqual(WorkflowSkillImport.find(in: at("bundle/plugins"), source: "").map(\.skill.name), ["tidy-imports", "ship-notes"], "so does the plugins folder itself")
+    expectEqual(WorkflowSkillImport.find(in: at("plugin"), source: "").map(\.skill.name), ["one-off"], "and one plugin's skills folder")
+}

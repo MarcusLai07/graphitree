@@ -176,6 +176,29 @@ struct PlaybookLibrary: Codable, Identifiable, Hashable, Sendable {
 
 /// A skill the playbook gives new repos, in the Agent Skills format most AI tools read:
 /// `.agents/skills/<name>/SKILL.md`, with only the standard's `name` and `description` up top.
+extension Playbook {
+    /// After a skill's name changes, the workflow's stations that knew it as `known` name it by its
+    /// new name. Returns false, changing nothing, when the new name is blank or another skill's:
+    /// then the stations keep `known`, and a later name carries on from there.
+    @discardableResult
+    mutating func carrySkillRename(of id: UUID, from known: String) -> Bool {
+        guard let name = skills.first(where: { $0.id == id })?.name else { return false }
+        guard !name.trimmingCharacters(in: .whitespaces).isEmpty, !skills.contains(where: { $0.id != id && $0.name == name }) else { return false }
+        // Another skill still called `known` is the one the stations mean.
+        guard name != known, !skills.contains(where: { $0.id != id && $0.name == known }), var workflow else { return true }
+        for index in workflow.stations.indices {
+            guard let at = workflow.stations[index].skills.firstIndex(of: known) else { continue }
+            if workflow.stations[index].skills.contains(name) {
+                workflow.stations[index].skills.remove(at: at)
+            } else {
+                workflow.stations[index].skills[at] = name
+            }
+        }
+        self.workflow = workflow
+        return true
+    }
+}
+
 struct PlaybookSkill: Codable, Identifiable, Hashable, Sendable {
     /// Which seeded repos get it.
     enum Reach: String, Codable, CaseIterable, Identifiable, Sendable {

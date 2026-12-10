@@ -76,6 +76,42 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--stack" {
     exit(0)
 }
 
+// Hands-on runs of the workflow: see Tests/WorkflowJourney.swift.
+if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--workflow-journey" {
+    exit(try workflowJourney() == 0 ? 0 : 1)
+}
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-import-dry" {
+    workflowImportDry(CommandLine.arguments[2])
+    exit(0)
+}
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-suggest" {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    guard case .success(let engine) = ChatEngine.engine(for: "claude-code", home: home, store: .standard) else {
+        print("Claude Code isn't installed where Graphitree looks for it.")
+        exit(2)
+    }
+    let found = WorkflowSkillImport.find(in: CommandLine.arguments[2], source: "")
+    let skills = found.map { WorkflowServing.OwnSkill(name: $0.skill.name, description: $0.skill.description, path: $0.path) }
+    let outcome = try onBackgroundQueue { () -> Result<[String: String], Error> in
+        let done = DispatchSemaphore(value: 0)
+        var result: Result<[String: String], Error> = .failure(PlaybookError(message: "No answer"))
+        Task.detached {
+            do { result = .success(try await WorkflowChat.suggestCoverage(skills, workflow: .standard, forPlaybook: true, engine: engine)) } catch { result = .failure(error) }
+            done.signal()
+        }
+        done.wait()
+        return result
+    }
+    switch outcome {
+    case .success(let stations):
+        for skill in skills { print("- \(skill.name) -> \(stations[skill.name].map { Workflow.standard.name(of: $0) } ?? "no station")") }
+        exit(0)
+    case .failure(let error):
+        print("error: \(error.localizedDescription)")
+        exit(1)
+    }
+}
+
 // `--workflow-ask "<request>"` sends one request about the default workflow to Claude Code, the way
 // Workflow's Change the workflow box does, and prints the reply and what would change. Nothing is saved.
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-ask" {
@@ -2380,6 +2416,7 @@ try workflowServingChecks()
 try workflowStarterChecks()
 try workflowKeepCurrentChecks()
 try workflowSkillImportChecks()
+try workflowFollowChecks()
 
 // MARK: - AI connections
 

@@ -364,6 +364,8 @@ enum WorkflowServing {
     /// that the plan no longer has are taken away. Nothing is written over a file that isn't Graphitree's.
     static func apply(_ plan: Plan, repo: String, covers: [String: String], previous: Repo?, now: Date = .now) throws -> Outcome {
         let manager = FileManager.default
+        // A repo that moved or went away gets nothing: making the links would make its old folder again.
+        guard isThere(repo) else { throw SeedError(message: goneMessage(repo)) }
         var outcome = Outcome(record: Repo(servedAt: now, covers: covers))
         let wanted = Set(plan.links.map(\.path))
         for path in (previous?.links ?? []) where !wanted.contains(path) {
@@ -475,6 +477,48 @@ enum WorkflowServing {
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try (kept.joined(separator: "\n") + (kept.isEmpty ? "" : "\n")).write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    // MARK: Moves
+
+    /// Whether the repo's folder is still where its record says.
+    static func isThere(_ repo: String) -> Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: repo, isDirectory: &isFolder) && isFolder.boolValue
+    }
+
+    static func goneMessage(_ repo: String) -> String {
+        "\(AgentGuide.abbreviate(repo)) isn't there any more, so nothing was written. If it moved outside Graphitree, forget it in Workflow and serve it where it is now."
+    }
+
+    /// The served repos at `old` or inside it, which a move to `new` takes along.
+    static func servedInside(_ old: String, outDirectory: URL) -> [String] {
+        let from = standard(old)
+        return load(from: outDirectory).repos.keys.filter { $0 == from || $0.hasPrefix(from + "/") }.sorted()
+    }
+
+    /// After Graphitree moves `old` to `new` (full paths), the served repos inside follow: their
+    /// links and notice moved with the folder, so only the record changes. A move into another main
+    /// folder forgets which purpose skills went by, so skills for one kind of repo only stay away
+    /// until the person updates it. Returns how many followed.
+    @discardableResult
+    static func followMove(from old: String, to new: String, root: String, outDirectory: URL) throws -> Int {
+        let from = standard(old)
+        let to = standard(new)
+        let base = standard(root) + "/"
+        var book = load(from: outDirectory)
+        let moving = book.repos.keys.filter { $0 == from || $0.hasPrefix(from + "/") }
+        guard !moving.isEmpty else { return 0 }
+        for path in moving {
+            guard var record = book.repos.removeValue(forKey: path) else { continue }
+            let target = to + path.dropFirst(from.count)
+            let project = target.hasPrefix(base) ? String(target.dropFirst(base.count)) : nil
+            if record.project?.split(separator: "/").first != project?.split(separator: "/").first { record.skillPurpose = nil }
+            record.project = project
+            book.repos[target] = record
+        }
+        try save(book, to: outDirectory)
+        return moving.count
     }
 
     // MARK: Starters

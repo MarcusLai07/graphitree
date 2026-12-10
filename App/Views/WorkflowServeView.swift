@@ -26,6 +26,8 @@ struct WorkflowServeView: View {
         let plan: WorkflowServing.Plan
         let waiting: [String]
         let broken: [String]
+        /// Moved outside Graphitree, or deleted: there's nothing to update or take away.
+        var isGone = false
         var id: String { path }
     }
 
@@ -116,7 +118,8 @@ struct WorkflowServeView: View {
 
     private func rowView(_ row: WorkflowServeView.Row) -> some View {
         let linked = Set(row.record.links.map { ($0 as NSString).lastPathComponent }).sorted()
-        return VStack(alignment: .leading, spacing: 6) {
+        if row.isGone { return AnyView(goneRow(row)) }
+        return AnyView(VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(row.repo.path).font(.body.weight(.semibold))
                 if row.repo.isShared {
@@ -152,7 +155,40 @@ struct WorkflowServeView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .modifier(RowCard(padding: 14)))
+    }
+
+    /// A served repo whose folder isn't there: Graphitree's own moves take the record along, so
+    /// this one moved some other way, or was deleted.
+    private func goneRow(_ row: WorkflowServeView.Row) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(row.repo.path).font(.body.weight(.semibold)).foregroundStyle(.secondary)
+                Text("not there any more").font(.caption).foregroundStyle(Palette.coral)
+                Spacer(minLength: 8)
+                Button("Forget") { forget(row) }
+                    .buttonStyle(SoftButtonStyle())
+                    .help("Take it off this list. Nothing is written anywhere.")
+                    .disabled(!canServe)
+            }
+            Text("It moved outside Graphitree, or was deleted, so Graphitree writes nothing for it. If it moved, forget it here and serve it where it is now: its links still point at Graphitree's skills, and its notice is still in place.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         .modifier(RowCard(padding: 14))
+    }
+
+    private func forget(_ row: Row) {
+        var book = WorkflowServing.load(from: model.outDirectory)
+        book.repos[row.path] = nil
+        do {
+            try WorkflowServing.save(book, to: model.outDirectory)
+            message = "Forgot \(row.repo.path)."
+        } catch {
+            message = "Couldn't forget \(row.repo.path): \(error.localizedDescription)"
+        }
+        recompute()
     }
 
     private func summary(_ row: Row, linked: [String]) -> String {
@@ -185,6 +221,9 @@ struct WorkflowServeView: View {
         rows = WorkflowServing.load(from: out).repos.sorted { $0.key < $1.key }.map { path, record in
             let project = path.hasPrefix(root) ? String(path.dropFirst(root.count)) : AgentGuide.abbreviate(path)
             let repo = known[path] ?? Seeds.Repo(path: project, folder: String(project.split(separator: "/").first ?? ""), purpose: nil, state: .notSetUp, isNew: false)
+            guard WorkflowServing.isThere(path) else {
+                return Row(path: path, repo: repo, record: record, plan: WorkflowServing.Plan(), waiting: [], broken: [], isGone: true)
+            }
             let own = WorkflowServing.ownSkills(in: path, store: store)
             let plan = WorkflowServing.plan(workflow: workflow, playbook: playbook, repo: path, project: repo.path, purpose: repo.skillPurpose,
                                             own: own, covers: record.covers, store: store)

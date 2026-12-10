@@ -19,7 +19,8 @@ enum WorkflowSkillImport {
     }
 
     /// The skills in `folder`: the folder itself when it holds a SKILL.md, the folders in it that do,
-    /// and the skills folders AI tools use inside it, such as `.agents/skills`. A skill in two places
+    /// the skills folders AI tools use inside it, such as `.agents/skills`, and the way plugins keep
+    /// them: `skills/`, `<plugin>/skills/` and `plugins/<plugin>/skills/`. A skill in two places
     /// counts once. Links into `store`, Graphitree's served skills, are the Playbook's already and
     /// are skipped.
     static func find(in folder: String, source: String, store: URL? = nil) -> [Found] {
@@ -42,7 +43,11 @@ enum WorkflowSkillImport {
         for entry in ((try? manager.contentsOfDirectory(atPath: folder)) ?? []).sorted() where !entry.hasPrefix(".") {
             consider((folder as NSString).appendingPathComponent(entry), relative: entry)
         }
-        for base in Seeds.foundSkillFolders {
+        func children(_ path: String) -> [String] {
+            ((try? manager.contentsOfDirectory(atPath: (folder as NSString).appendingPathComponent(path))) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+        }
+        let plugins = children("plugins").map { "plugins/\($0)/skills" } + children(".").map { "\($0)/skills" }
+        for base in Seeds.foundSkillFolders + ["skills"] + plugins {
             let skills = (folder as NSString).appendingPathComponent(base)
             for entry in ((try? manager.contentsOfDirectory(atPath: skills)) ?? []).sorted() where !entry.hasPrefix(".") {
                 consider((skills as NSString).appendingPathComponent(entry), relative: base + "/" + entry)

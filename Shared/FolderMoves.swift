@@ -33,6 +33,8 @@ struct MoveFixups: Codable, Hashable, Sendable {
     var ignoreLines = 0
     var arrangement = false
     var folderStack = false
+    /// Repos inside that follow the workflow, whose record followed.
+    var servedRepos: Int?
     /// What couldn't be fixed, in words.
     var problems: [String] = []
 
@@ -44,6 +46,7 @@ struct MoveFixups: Codable, Hashable, Sendable {
         if !worktrees.isEmpty { lines.append(worktrees.count == 1 ? "a worktree link" : "\(worktrees.count) worktree links") }
         if rootFile { lines.append("its graph's root file") }
         if folderStack { lines.append("its stack in the playbook") }
+        if let servedRepos, servedRepos > 0 { lines.append(servedRepos == 1 ? "its place in Served to repos" : "\(servedRepos) places in Served to repos") }
         if remoteAfter != nil { lines.append("its remote") }
         return lines
     }
@@ -213,6 +216,12 @@ enum FolderMoves {
             if isMain, toMain, playbook?.folderStacks?[request.item] != nil {
                 check.updates.append("Its own stack in the playbook, kept under the new name.")
             }
+        }
+        let served = WorkflowServing.servedInside(source, outDirectory: outDirectory).count
+        if served > 0 {
+            let leavesFolder = request.item.split(separator: "/").first != request.target.split(separator: "/").first
+            check.updates.append((served == 1 ? "Its place in Workflow's Served to repos, so its links keep up." : "The \(served) repos inside it that follow the workflow, so their links keep up.")
+                                 + (leavesFolder ? " Skills meant for one kind of repo stay away until you press Update for it there." : ""))
         }
         let ignoreText = (try? String(contentsOfFile: ignorePath(root: root), encoding: .utf8)) ?? ""
         let lines = rebasedIgnore(ignoreText, from: request.item, to: request.target).changed
@@ -433,6 +442,14 @@ enum FolderMoves {
             } catch {
                 fixups.problems.append(".graphifyignore couldn't be changed: \(error.localizedDescription)")
             }
+        }
+
+        // Repos inside that follow the workflow keep their place in Served to repos.
+        do {
+            let followed = try WorkflowServing.followMove(from: source, to: destination, root: root, outDirectory: outDirectory)
+            if followed > 0 { fixups.servedRepos = followed }
+        } catch {
+            fixups.problems.append("Workflow still lists its served repos under the old path: \(error.localizedDescription) Stop Serving there and serve them again.")
         }
 
         // A main folder's own stack answers follow its new name.
