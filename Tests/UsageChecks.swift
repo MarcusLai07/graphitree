@@ -253,3 +253,37 @@ func usageSummaryChecks() throws {
     check(UsageTrends.forecast(points: line([90, 80]), cycle: cycle, now: now) == nil, "two readings are too few to forecast")
     expectEqual(UsageTrends.currentCycle(of: nil, window: UsageWindow(utilization: 40, resetsAt: reset), now: now), nil, "no line, no cycle")
 }
+
+/// The Weekly period runs from the start of the weekly allowance's current cycle.
+func usageWeeklyPeriodChecks() {
+    let week = UsagePeriod.weekLength
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let reset = now.addingTimeInterval(5 * 86400)
+    expectEqual(UsagePeriod.weeklyStart(reset: reset, now: now), reset.addingTimeInterval(-week), "Weekly starts a week before the next reset")
+    expectEqual(UsagePeriod.weeklyStart(reset: now.addingTimeInterval(-3600), now: now), now.addingTimeInterval(-3600),
+                "a reset that passed an hour ago starts the new cycle there")
+    expectEqual(UsagePeriod.weeklyStart(reset: now.addingTimeInterval(-(2 * week + 3600)), now: now), now.addingTimeInterval(-3600),
+                "a reading two weeks old rolls on a week at a time")
+    expectEqual(UsagePeriod.weeklyStart(reset: now.addingTimeInterval(week + 3600), now: now), now.addingTimeInterval(3600 - week),
+                "a reset more than a week ahead steps back to the cycle that holds now")
+    expectEqual(UsagePeriod.weeklyStart(reset: nil, now: now), now.addingTimeInterval(-week), "with no reset known, it's the last seven days")
+    expectEqual(UsagePeriod.weeklyStart(reset: now, now: now), now, "at the moment of a reset, the new cycle starts")
+
+    let saved = UsagePeriod.weeklyReset
+    defer { UsagePeriod.weeklyReset = saved }
+    UsagePeriod.weeklyReset = reset
+    expectEqual(UsagePeriod.weekly.range(now: now), reset.addingTimeInterval(-week)...now, "the Weekly period runs from the cycle's start to now")
+    UsagePeriod.weeklyReset = Date().addingTimeInterval(2 * 86400)
+    let key = UsagePeriod.weekly.cacheKey
+    UsagePeriod.weeklyReset = Date().addingTimeInterval(3 * 86400)
+    check(UsagePeriod.weekly.cacheKey != key, "its summaries are kept apart when the cycle moves")
+    expectEqual(UsagePeriod.weekly.title, "Weekly", "it's called Weekly")
+    expectEqual(UsagePeriod.allCases.prefix(3).map(\.rawValue), ["today", "weekly", "week"], "it sits after Today")
+    func call(at: Date) -> TokenSample {
+        TokenSample(id: UUID().uuidString, ts: at, model: "Opus 5.5", input: 10, output: 100, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, thinking: 0,
+                    sessionID: "s1", project: "/Users/t/app", app: nil, effort: nil, isSidechain: false, agent: nil, error: nil, durationMs: 2000, cost: 0.5)
+    }
+    let calls = [call(at: reset.addingTimeInterval(-week - 60)), call(at: reset.addingTimeInterval(-week + 60))]
+    UsagePeriod.weeklyReset = reset
+    expectEqual(UsageSummary.summarize(calls, period: .weekly, now: now).totals.requests, 1, "a call from before the cycle started isn't counted")
+}

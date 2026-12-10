@@ -2422,6 +2422,7 @@ try workflowFollowChecks()
 
 try connectionChecks()
 try usageChecks()
+usageWeeklyPeriodChecks()
 try usageSummaryChecks()
 try codexChecks()
 try openCodeChecks()

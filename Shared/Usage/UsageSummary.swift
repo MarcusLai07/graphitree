@@ -3,9 +3,28 @@ import Foundation
 /// The stretch of Claude Code activity the token sections cover. The
 /// allowances above them are always "now".
 enum UsagePeriod: String, CaseIterable, Identifiable {
-    case today, week, month, quarter, all, custom
+    case today, weekly, week, month, quarter, all, custom
 
     var id: String { rawValue }
+
+    static let weekLength: TimeInterval = 7 * 86400
+
+    /// When the weekly allowance of the tool on screen resets next, as it last said. Usage sets it;
+    /// nil until a tool has said.
+    static var weeklyReset: Date?
+
+    /// The start of the weekly allowance's current cycle: a week before its next reset. A reset
+    /// that has passed since it was read rolls on a week at a time. With no reset known, the last
+    /// seven days.
+    static func weeklyStart(reset: Date?, now: Date = Date()) -> Date {
+        guard var next = reset else { return now.addingTimeInterval(-weekLength) }
+        if next <= now {
+            next = next.addingTimeInterval((now.timeIntervalSince(next) / weekLength).rounded(.down) * weekLength + weekLength)
+        } else if next.timeIntervalSince(now) > weekLength {
+            next = next.addingTimeInterval(-(next.timeIntervalSince(now) / weekLength).rounded(.up) * weekLength + weekLength)
+        }
+        return next.addingTimeInterval(-weekLength)
+    }
 
     /// The Custom period's days, remembered across launches (start of the
     /// first day through the end of the last).
@@ -37,14 +56,17 @@ enum UsagePeriod: String, CaseIterable, Identifiable {
 
     /// Changes when the period's span does: memo key for summaries.
     var cacheKey: String {
-        self == .custom
-            ? "custom-\(Int(Self.customRange.lowerBound.timeIntervalSince1970))-\(Int(Self.customRange.upperBound.timeIntervalSince1970))"
-            : rawValue
+        switch self {
+        case .custom: return "custom-\(Int(Self.customRange.lowerBound.timeIntervalSince1970))-\(Int(Self.customRange.upperBound.timeIntervalSince1970))"
+        case .weekly: return "weekly-\(Int(Self.weeklyStart(reset: Self.weeklyReset).timeIntervalSince1970))"
+        default: return rawValue
+        }
     }
 
     var title: String {
         switch self {
         case .today: return "Today"
+        case .weekly: return "Weekly"
         case .week: return "7 days"
         case .month: return "30 days"
         case .quarter: return "90 days"
@@ -56,6 +78,7 @@ enum UsagePeriod: String, CaseIterable, Identifiable {
     func since(now: Date = Date()) -> Date {
         switch self {
         case .today: return Calendar.current.startOfDay(for: now)
+        case .weekly: return Self.weeklyStart(reset: Self.weeklyReset, now: now)
         case .week: return now.addingTimeInterval(-7 * 86400)
         case .month: return now.addingTimeInterval(-30 * 86400)
         case .quarter: return now.addingTimeInterval(-90 * 86400)

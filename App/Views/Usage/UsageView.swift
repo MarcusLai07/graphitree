@@ -85,6 +85,17 @@ struct UsageView: View {
         }
     }
 
+    /// When the weekly allowance of the tool on screen resets next, for the Weekly period. Read
+    /// before `asOf`, which forgets a reset once it's passed: the period rolls it on by itself.
+    private var weeklyReset: Date? {
+        switch provider {
+        case .claude: return refresher.snapshot?.weekly?.resetsAt
+        case .codex: return codexAnalytics.limits?.weekly?.resetsAt
+        case .gemini, .copilot, .opencode:
+            return toolLimits?.reading?.windows.first { abs(($0.span ?? 0) - UsagePeriod.weekLength) < 3600 }?.resetsAt
+        }
+    }
+
     /// Context tunes Claude Code's own settings, so Codex has no such tab.
     private var tabs: [UsageTab] {
         provider == .claude ? UsageTab.allCases : UsageTab.allCases.filter { $0 != .context }
@@ -104,6 +115,8 @@ struct UsageView: View {
     }
 
     var body: some View {
+        // The Weekly period follows the tool on screen. Set before anything below reads a period.
+        let _ = UsagePeriod.weeklyReset = weeklyReset
         VStack(spacing: 0) {
             PanelHeader(title: "Usage", subtitle: subtitle) {
                 HStack(spacing: 10) {
@@ -236,6 +249,16 @@ struct UsageView: View {
     private var periodControls: some View {
         HStack(spacing: 6) {
             PillTabs(options: UsagePeriod.allCases.map { ($0, $0.title) }, selection: $period)
+            if period == .weekly {
+                Label(weeklyLabel, systemImage: "arrow.clockwise")
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.track, in: RoundedRectangle(cornerRadius: 7))
+                    .help(weeklyReset == nil
+                          ? "\(provider.toolName) hasn't said when its weekly allowance resets, so this is the last seven days"
+                          : "Since the weekly allowance last reset. It moves on when the allowance resets.")
+            }
             if period == .custom {
                 Button {
                     editingRange = true
@@ -252,6 +275,12 @@ struct UsageView: View {
                 }
             }
         }
+    }
+
+    private var weeklyLabel: String {
+        guard weeklyReset != nil else { return "Last 7 days" }
+        let start = UsagePeriod.weeklyStart(reset: weeklyReset)
+        return "Since " + start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
     }
 
     private var rangeLabel: String {
@@ -301,7 +330,7 @@ struct UsageView: View {
 
     /// What the cost in the toolbar is.
     private var costHelp: String {
-        let span = period == .custom ? "this range" : period.title.lowercased()
+        let span = period == .custom ? "this range" : period == .weekly ? "this allowance week" : period.title.lowercased()
         switch provider {
         case .claude: return "What \(span)'s Claude Code calls would cost at Anthropic API list prices"
         case .codex: return "What \(span)'s Codex calls would cost at OpenAI API list prices"
