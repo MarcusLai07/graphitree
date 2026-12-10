@@ -226,17 +226,39 @@ enum Seeds {
         let kind: Kind
         /// Something is already at this path, so it's left alone.
         var isTaken = false
+        /// A link to a skill the workflow serves: it stays Graphitree's, changes with the Playbook,
+        /// and is kept out of git.
+        var isServed = false
         var id: String { path }
     }
 
     /// What a repo gets. `tools` are the coding tools with files of their own (Claude Code,
     /// Gemini CLI). Nothing that's already there is in the list as something to write.
-    static func starter(for project: String, root: String, purpose: FolderPurpose?, playbook: Playbook, tools: [String], date: Date = .now) -> [Item] {
+    ///
+    /// With `served`, the workflow's served skills folder, the repo follows the workflow from the
+    /// start: AGENTS.md carries the workflow's notice, and the skills the workflow's stations name
+    /// are linked there instead of copied, so they keep changing with the Playbook. Other skills
+    /// are copied as before, and the repo owns them.
+    static func starter(for project: String, root: String, purpose: FolderPurpose?, playbook: Playbook, tools: [String], date: Date = .now, served: URL? = nil) -> [Item] {
         let folder = String(project.split(separator: "/").first ?? "")
-        var items: [Item] = [Item(path: agentsFile, kind: .file(agentsText(playbook: playbook, folder: folder, date: date)))]
+        var items: [Item] = [Item(path: agentsFile, kind: .file(agentsText(playbook: playbook, folder: folder, date: date, followsWorkflow: served != nil)))]
         if tools.contains(claudeCode) { items.append(Item(path: claudeFile, kind: .file(importText))) }
         if tools.contains(geminiCLI) { items.append(Item(path: geminiFile, kind: .file(importText))) }
+        let servedNames = served == nil ? [] : Set(WorkflowServing.servable(playbook.workflow ?? .standard, playbook: playbook).map(\.name))
         for skill in playbook.skills where skill.isReady && skill.reaches(project, purpose: purpose) {
+            if let served, servedNames.contains(skill.name) {
+                let target = served.appendingPathComponent(skill.name).path
+                if skill.claudeOnly {
+                    guard tools.contains(claudeCode) else { continue }
+                    items.append(Item(path: "\(claudeSkillsFolder)/\(skill.name)", kind: .link(target), isServed: true))
+                } else {
+                    items.append(Item(path: "\(skillsFolder)/\(skill.name)", kind: .link(target), isServed: true))
+                    if tools.contains(claudeCode) {
+                        items.append(Item(path: "\(claudeSkillsFolder)/\(skill.name)", kind: .link("../../\(skillsFolder)/\(skill.name)"), isServed: true))
+                    }
+                }
+                continue
+            }
             if skill.claudeOnly {
                 guard tools.contains(claudeCode) else { continue }
                 items += skillItems(skill, in: claudeSkillsFolder)
@@ -252,7 +274,9 @@ enum Seeds {
         let repo = (root as NSString).appendingPathComponent(project)
         let full = { (repo as NSString).appendingPathComponent($0) }
         let takenSkills = Set(items.compactMap { item -> String? in
-            guard case .file = item.kind, isSkillPath(item.path), exists(full(skillFolder(of: item.path))) else { return nil }
+            let isSkill: Bool
+            if case .file = item.kind { isSkill = true } else { isSkill = item.isServed && item.path.hasPrefix(skillsFolder + "/") }
+            guard isSkill, isSkillPath(item.path), exists(full(skillFolder(of: item.path))) else { return nil }
             return (item.path as NSString).pathComponents[2]
         })
         return items.map { item in
@@ -284,7 +308,7 @@ enum Seeds {
 
     /// The instructions file: the playbook's rules and stack as they apply in the repo's main
     /// folder, how to ask the knowledge base before researching, and a heading for the repo's own notes.
-    static func agentsText(playbook: Playbook, folder: String, date: Date = .now) -> String {
+    static func agentsText(playbook: Playbook, folder: String, date: Date = .now, followsWorkflow: Bool = false) -> String {
         let book = playbook.effective(for: folder)
         var lines: [String] = []
         lines.append("# AGENTS.md")
@@ -329,6 +353,11 @@ enum Seeds {
             lines.append(contentsOf: answered)
         }
 
+        if followsWorkflow {
+            lines.append("")
+            lines.append(WorkflowServing.noticeText)
+        }
+
         lines.append("")
         lines.append("## This repo")
         lines.append("")
@@ -343,6 +372,8 @@ enum Seeds {
         var linked: [String] = []
         /// Already there, so left alone.
         var left: [String] = []
+        /// What went wrong after writing, in words, such as serving the workflow.
+        var problems: [String] = []
     }
 
     /// Writes what isn't there yet, records it, and keeps a copy of each file for later. Never
@@ -460,8 +491,11 @@ extension Seeds {
         for link in record.links {
             let path = (repo as NSString).appendingPathComponent(link)
             let target = try? FileManager.default.destinationOfSymbolicLink(atPath: path)
-            let expected = "../../\(skillsFolder)/\((link as NSString).lastPathComponent)"
-            result.append(FileStatus(path: link, state: target == expected ? .unchanged : .gone, isLink: true))
+            let name = (link as NSString).lastPathComponent
+            let expected = "../../\(skillsFolder)/\(name)"
+            // A served skill's link points into the workflow's served skills folder instead.
+            let isServed = target?.hasSuffix("/\(WorkflowServing.storeFolder)/\(name)") == true
+            result.append(FileStatus(path: link, state: target == expected || isServed ? .unchanged : .gone, isLink: true))
         }
         return result
     }

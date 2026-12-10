@@ -1687,7 +1687,7 @@ private enum PlaybookTab: String, CaseIterable, Identifiable {
         case .chat: return "Ask about libraries, your stack or how you work."
         case .libraries: return "Libraries you trust, filed by area and the job they do. AI tools use these instead of writing their own toast, drawer or command menu. Map shows the whole stack at a glance; List has every detail."
         case .rules: return "What AI tools should follow beyond any one library, such as \"One primitive system per app\". A rule filed under a category shows with that category's libraries."
-        case .skills: return "Skills new repos get, in the Agent Skills format: .agents/skills/<name>/SKILL.md for every tool, and a link in .claude/skills/ for Claude Code. Skills are only written into a repo with its starter."
+        case .skills: return "Skills new repos get, in the Agent Skills format: .agents/skills/<name>/SKILL.md for every tool, and a link in .claude/skills/ for Claude Code. Skills are only written into a repo with its starter. Skills a station in your workflow uses are linked instead of copied, so they change with the Playbook."
         case .starters: return "A starter for each repo with no setup of its own: an AGENTS.md from your rules and stack, a CLAUDE.md that imports it, and your skills. Written once, after you see it. The repo owns it from then on."
         case .stack: return "What new work should start from. Pick your defaults; existing projects keep what they use."
         case .habits: return "How you like to work, written once so every AI tool knows it. Like memory, but yours to edit. The Chat tab can also learn it from your recent sessions."

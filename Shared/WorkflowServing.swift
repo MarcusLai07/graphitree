@@ -433,6 +433,33 @@ enum WorkflowServing {
         try (kept.joined(separator: "\n") + (kept.isEmpty ? "" : "\n")).write(to: url, atomically: true, encoding: .utf8)
     }
 
+    // MARK: Starters
+
+    /// After a starter that follows the workflow is written: keeps its served links out of git,
+    /// and records the repo as served, so Workflow lists it and Update and Stop Serving work.
+    /// AGENTS.md is the repo's own, so Stop Serving takes out only the notice. Returns problems.
+    static func recordStarter(_ items: [Seeds.Item], written: Seeds.WriteResult, repo: String, outDirectory: URL, now: Date = .now) -> [String] {
+        let linked = Set(written.linked)
+        let links = items.filter { $0.isServed && linked.contains($0.path) }.map(\.path)
+        let hasNotice = written.written.contains(Seeds.agentsFile) && items.contains { item in
+            guard item.path == Seeds.agentsFile, case .file(let text) = item.kind else { return false }
+            return text.contains(noticeText)
+        }
+        guard !links.isEmpty || hasNotice else { return [] }
+        var problems: [String] = []
+        var record = Repo(servedAt: now, links: links, notice: hasNotice ? Seeds.agentsFile : nil)
+        do {
+            try setExcluded(links, previous: [], repo: repo)
+            record.excluded = links
+        } catch {
+            problems.append("Couldn't list the served links in .git/info/exclude: \(error.localizedDescription) Keep them out of commits by hand.")
+        }
+        var book = load(from: outDirectory)
+        book.repos[standard(repo)] = record
+        do { try save(book, to: outDirectory) } catch { problems.append("Couldn't record the repo as served: \(error.localizedDescription)") }
+        return problems
+    }
+
     // MARK: Health
 
     /// Links that are gone or point somewhere else, relative to the repo.

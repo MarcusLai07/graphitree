@@ -312,9 +312,13 @@ struct PlaybookStartersTab: View {
         switch model.seed(repo, items: items) {
         case .success(let result):
             var parts = ["Wrote \(result.written.count) file\(result.written.count == 1 ? "" : "s") in \(repo.path)"]
-            if !result.linked.isEmpty { parts.append("linked \(result.linked.count) skill\(result.linked.count == 1 ? "" : "s") for Claude Code") }
+            let served = Set(items.filter(\.isServed).map(\.path))
+            let forClaude = result.linked.filter { !served.contains($0) }
+            let servedSkills = Set(result.linked.filter { served.contains($0) }.map { ($0 as NSString).lastPathComponent })
+            if !forClaude.isEmpty { parts.append("linked \(forClaude.count) skill\(forClaude.count == 1 ? "" : "s") for Claude Code") }
+            if !servedSkills.isEmpty { parts.append("linked \(servedSkills.count) skill\(servedSkills.count == 1 ? "" : "s") the workflow serves, kept out of git") }
             if !result.left.isEmpty { parts.append("left \(result.left.count) that were already there") }
-            message = parts.joined(separator: ", ") + ". Nothing is committed."
+            message = parts.joined(separator: ", ") + ". Nothing is committed." + (result.problems.isEmpty ? "" : " " + result.problems.joined(separator: " "))
         case .failure(let error):
             message = "Couldn't write the starter: \(error.localizedDescription)"
         }
@@ -478,7 +482,9 @@ private struct StarterPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Starter for \(repo.path)").font(.title3.weight(.semibold))
-            Text("Written once and never changed by Graphitree again. Nothing that's already there is touched, and nothing is committed. If this repo is public, these files will be too once you commit them.")
+            Text(items.contains(where: \.isServed)
+                 ? "Written once and never changed by Graphitree again, except the skills your workflow's stations use: those are links to Graphitree's served copies, so they change with your Playbook, and they're kept out of git. Nothing that's already there is touched, and nothing is committed. If this repo is public, the other files will be too once you commit them."
+                 : "Written once and never changed by Graphitree again. Nothing that's already there is touched, and nothing is committed. If this repo is public, these files will be too once you commit them.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if repo.isShared {
                 Label {
@@ -539,6 +545,7 @@ private struct StarterPreview: View {
 
     private func note(_ item: Seeds.Item) -> String {
         if item.isTaken { return "already there, left alone" }
+        if item.isServed { return "served by the workflow, kept out of git" }
         if case .link(let target) = item.kind { return "link to \(target), for Claude Code" }
         return "new"
     }
@@ -547,7 +554,14 @@ private struct StarterPreview: View {
         guard let item = items.first(where: { $0.path == path }) else { return "" }
         switch item.kind {
         case .file(let text): return text
-        case .link(let target): return "A link to \(target), so Claude Code, which doesn't read .agents/skills yet, sees the same skill."
+        case .link(let target):
+            if item.isServed && !target.hasPrefix("../") {
+                return "A link to \(AgentGuide.abbreviate(target)), the copy Graphitree keeps of this skill because a station in your workflow uses it. It changes when you change the skill in the Playbook. Listed in .git/info/exclude, so it's never committed."
+            }
+            if item.isServed {
+                return "A link to \(target), so Claude Code, which doesn't read .agents/skills yet, sees the skill your workflow serves. Listed in .git/info/exclude, so it's never committed."
+            }
+            return "A link to \(target), so Claude Code, which doesn't read .agents/skills yet, sees the same skill."
         }
     }
 }

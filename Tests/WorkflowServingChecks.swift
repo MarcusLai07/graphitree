@@ -242,3 +242,89 @@ func workflowServingChecks() throws {
     check(WorkflowChat.coverageInstructions(workflow, skills: [WorkflowServing.OwnSkill(name: "kiln-review", description: "Review changes.", path: "")], asksForJSON: true)
         .contains("- kiln-review: Review changes."), "the model is told each skill's description")
 }
+
+/// Starters for repos that are only the person's follow the workflow from the start: the skills its
+/// stations name are linked, not copied, and AGENTS.md carries the notice.
+func workflowStarterChecks() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent("graphitree-starter-serving-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: root) }
+    let out = root.appendingPathComponent("graphify-out")
+    try manager.createDirectory(at: out, withIntermediateDirectories: true)
+    let store = WorkflowServing.storeURL(out)
+    func read(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
+
+    var spec = PlaybookSkill(name: "write-spec")
+    spec.description = "Write the design before building."
+    spec.body = "Say the problem first."
+    var slices = PlaybookSkill(name: "plan-slices")
+    slices.description = "Cut approved work into slices."
+    slices.body = "One check per slice."
+    var book = Playbook()
+    book.skills = [spec, slices]
+    var workflow = Workflow.standard
+    if let index = workflow.index(of: "shape") { workflow.stations[index].skills = ["write-spec"] }
+    book.workflow = workflow
+
+    let project = "personal/kiln"
+    let repo = root.appendingPathComponent(project).path
+    try manager.createDirectory(atPath: repo, withIntermediateDirectories: true)
+    _ = try ProcessRunner.run("/usr/bin/git", ["init", "-q", repo], timeout: 30)
+    let tools = [Seeds.claudeCode]
+    let date = Date(timeIntervalSince1970: 1_800_000_000)
+
+    let copied = Seeds.starter(for: project, root: root.path, purpose: .personal, playbook: book, tools: tools, date: date)
+    check(copied.contains { $0.path == ".agents/skills/write-spec/SKILL.md" } && !copied.contains(where: \.isServed), "without serving, a starter copies every skill as before")
+    check(!(copied.first { $0.path == "AGENTS.md" }.map { "\($0.kind)" } ?? "").contains("graphitree workflow"), "and its AGENTS.md has no workflow notice")
+
+    let items = Seeds.starter(for: project, root: root.path, purpose: .personal, playbook: book, tools: tools, date: date, served: store)
+    expectEqual(items.first { $0.path == ".agents/skills/write-spec" }, Seeds.Item(path: ".agents/skills/write-spec", kind: .link(store.appendingPathComponent("write-spec").path), isServed: true),
+                "a skill a station uses is linked to the served copy")
+    expectEqual(items.first { $0.path == ".claude/skills/write-spec" }, Seeds.Item(path: ".claude/skills/write-spec", kind: .link("../../.agents/skills/write-spec"), isServed: true),
+                "and Claude Code's link to it is served too")
+    check(!items.contains { $0.path.hasPrefix(".agents/skills/write-spec/") }, "a served skill isn't copied")
+    check(items.contains { $0.path == ".agents/skills/plan-slices/SKILL.md" && !$0.isServed }, "a skill no station uses is copied as before")
+    check(items.contains { $0.path == ".claude/skills/plan-slices" && !$0.isServed }, "with Claude Code's link, as before")
+    guard case .file(let agents)? = items.first(where: { $0.path == "AGENTS.md" })?.kind else { check(false, "the starter has an AGENTS.md"); return }
+    check(agents.contains("\n" + WorkflowServing.noticeText + "\n\n## This repo\n"), "its AGENTS.md carries the workflow notice before the repo's own section")
+    check(PlaybookFile.markdown(book).contains("Skills the owner's workflow uses are linked instead of copied"), "PLAYBOOK.md says the workflow's skills are linked")
+    var noStations = book
+    noStations.workflow = nil
+    check(!PlaybookFile.markdown(noStations).contains("linked instead of copied"), "and doesn't when no station uses one")
+
+    try WorkflowServing.writeStore(workflow: workflow, playbook: book, outDirectory: out)
+    let written = try Seeds.write(items, project: project, folder: "personal", tools: tools, root: root.path, outDirectory: out, now: date)
+    let problems = WorkflowServing.recordStarter(items, written: written, repo: repo, outDirectory: out, now: date)
+    expectEqual(problems, [], "recording a served starter goes cleanly")
+    expectEqual(read(repo + "/.claude/skills/write-spec/SKILL.md"), spec.skillText, "the starter's served link reaches the skill")
+    let record = WorkflowServing.load(from: out).repos[WorkflowServing.standard(repo)]
+    expectEqual(record?.links, [".agents/skills/write-spec", ".claude/skills/write-spec"], "the starter's repo is recorded as served, with its links")
+    check(record?.notice == "AGENTS.md" && record?.madeNoticeFile == false, "its AGENTS.md is the repo's, so Stop Serving won't remove it")
+    let status = try ProcessRunner.run("/usr/bin/git", ["-C", repo, "status", "--porcelain", "--untracked-files=all"], timeout: 30).output
+    check(!status.contains("write-spec") && status.contains("AGENTS.md") && status.contains("plan-slices"), "git sees the starter's files, but not the served links")
+    if let seeded = Seeds.load(from: out).repos[project] {
+        let states = Seeds.status(of: project, key: project, record: seeded, root: root.path, outDirectory: out).filter(\.isLink)
+        check(!states.isEmpty && states.allSatisfy { $0.state == .unchanged }, "Starters count served links as unchanged")
+    } else {
+        check(false, "the starter is recorded")
+    }
+    let again = WorkflowServing.plan(workflow: workflow, playbook: book, repo: repo, project: project, purpose: .personal,
+                                     own: WorkflowServing.ownSkills(in: repo, store: store), covers: [:], store: store)
+    expectEqual(again.notice, .present("AGENTS.md"), "the starter's notice counts as written")
+    expectEqual(WorkflowServing.waiting(record ?? WorkflowServing.Repo(servedAt: date), plan: again), [], "and Workflow has nothing waiting for it")
+    check(WorkflowServing.ownSkills(in: repo, store: store).map(\.name) == ["plan-slices"], "the copied skill is the repo's own; the served one isn't")
+
+    if let record {
+        expectEqual(WorkflowServing.stop(record, repo: repo), [], "stopping serving a starter's repo goes cleanly")
+        let left = read(repo + "/AGENTS.md") ?? ""
+        check(!left.contains("graphitree workflow") && left.contains("## This repo"), "it takes only the notice out of AGENTS.md")
+        check(!WorkflowServing.exists(repo + "/.agents/skills/write-spec") && WorkflowServing.exists(repo + "/.agents/skills/plan-slices/SKILL.md"), "and the served links, leaving the copies")
+    }
+
+    // A repo with its own skill of the same name keeps it, and gets no link over it.
+    let glaze = "personal/glaze"
+    let glazeRepo = root.appendingPathComponent(glaze).path
+    try manager.createDirectory(atPath: glazeRepo + "/.agents/skills/write-spec", withIntermediateDirectories: true)
+    let glazeItems = Seeds.starter(for: glaze, root: root.path, purpose: .personal, playbook: book, tools: tools, served: store)
+    check(glazeItems.filter(\.isServed).allSatisfy(\.isTaken), "a served skill whose folder is there is left alone, Claude Code's link too")
+}

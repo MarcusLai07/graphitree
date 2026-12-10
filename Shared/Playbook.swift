@@ -811,7 +811,11 @@ enum PlaybookFile {
             lines.append("")
             lines.append("## Skills")
             lines.append("")
-            lines.append("Graphitree puts these in new repos that have no setup of their own, in `.agents/skills/<name>/SKILL.md`. Each repo owns its copy after that, so it may differ from this list.")
+            if WorkflowServing.servable(playbook.workflow ?? .standard, playbook: playbook).isEmpty {
+                lines.append("Graphitree puts these in new repos that have no setup of their own, in `.agents/skills/<name>/SKILL.md`. Each repo owns its copy after that, so it may differ from this list.")
+            } else {
+                lines.append("Graphitree puts these in new repos that have no setup of their own, in `.agents/skills/<name>/SKILL.md`. Each repo owns its copy after that, so it may differ from this list. Skills the owner's workflow uses are linked instead of copied, so they stay as written here; `graphitree workflow` says which station uses each.")
+            }
             lines.append("")
             for skill in skills {
                 var head = "- **\(skill.name)**"

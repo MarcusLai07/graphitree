@@ -121,7 +121,7 @@ A station can name skills from Playbook › Skills. **Serve to a Repo…** makes
 - A shared repo (a Work or Client folder, or a remote under someone else's GitHub account) asks you to confirm first, and skills for personal repos only stay out of it.
 - **Update** makes the links match the workflow again after you change it. **Stop Serving…** takes the links and exclude lines away, and the notice too if you haven't changed it.
 
-Repos you haven't served are left alone. Starters still write their own copies, which the repo owns.
+Repos you haven't served are left alone, with one exception: a starter (Playbook › Starters) for a repo that's only yours follows the workflow from the start. Skills a station uses are linked instead of copied, its `AGENTS.md` carries the notice, and the repo shows under Served to repos. Every other skill is copied as before, and the repo owns it. A shared repo's starter copies everything; serve it by hand if you want to.
 
 ## Usage
 

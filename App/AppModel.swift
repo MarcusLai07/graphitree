@@ -711,14 +711,28 @@ final class AppModel {
     }
 
     /// What a repo's starter would hold, from the playbook as it is now.
+    /// A repo that's only the person's follows the workflow from the start: the skills its
+    /// stations name are linked, not copied. A shared one gets copies, and can be served by hand.
     func starter(for repo: Seeds.Repo) -> [Seeds.Item] {
-        Seeds.starter(for: repo.path, root: graphRoot, purpose: repo.skillPurpose, playbook: loadPlaybook(), tools: starterTools())
+        Seeds.starter(for: repo.path, root: graphRoot, purpose: repo.skillPurpose, playbook: loadPlaybook(), tools: starterTools(),
+                      served: repo.isShared ? nil : WorkflowServing.storeURL(outDirectory))
     }
 
     /// Writes a starter. Nothing that's there is overwritten, and nothing is committed.
     func seed(_ repo: Seeds.Repo, items: [Seeds.Item]) -> Result<Seeds.WriteResult, Error> {
         defer { settingsRevision += 1 }
-        return Result { try Seeds.write(items, project: repo.path, folder: repo.folder, tools: starterTools(), root: graphRoot, outDirectory: outDirectory) }
+        let out = outDirectory
+        return Result {
+            if items.contains(where: \.isServed) {
+                // The links need the skills there to point at.
+                let playbook = loadPlaybook()
+                try WorkflowServing.writeStore(workflow: playbook.workflow ?? .standard, playbook: playbook, outDirectory: out)
+            }
+            var result = try Seeds.write(items, project: repo.path, folder: repo.folder, tools: starterTools(), root: graphRoot, outDirectory: out)
+            let path = (graphRoot as NSString).appendingPathComponent(repo.path)
+            result.problems = WorkflowServing.recordStarter(items, written: result, repo: path, outDirectory: out)
+            return result
+        }
     }
 
     @discardableResult
