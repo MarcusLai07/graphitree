@@ -17,7 +17,8 @@ import SwiftUI
 // or `-readsDocsOnRebuild YES`. For the Playbook's libraries: `-playbookLibraryView list`,
 // `-playbookOpen <library name>` to open its card, or `-playbookReview YES` to start reviewing drafts.
 // For the workflow: `-workflowStation <id>` opens a station, and `-workflowSample YES` shows a made-up
-// change in the preview, without asking a model. `-settle 6` is how many seconds to let the panel load, and
+// change in the preview, without asking a model. `serve` renders the sheet for serving the workflow to a
+// made-up repo, with made-up skills, in a temporary folder that's removed after. `-settle 6` is how many seconds to let the panel load, and
 // `-height 2000` makes the picture taller for long panels. Graphitree's
 // saved settings are read but never written: the tool writes only to its own defaults.
 
@@ -47,7 +48,7 @@ func shoot() async throws {
         throw ShotError(message: "usage: GraphitreeShots <window|firstrun|build|folders|playbook|agents|browse> <out.png> [-key value …]")
     }
     let panel: ShellPanel
-    if arguments[1] == "move" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" {
+    if arguments[1] == "move" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" {
         try await shootSheet(arguments[1], output: URL(fileURLWithPath: arguments[2]))
         return
     }
@@ -207,7 +208,14 @@ func shootSheet(_ kind: String, output: URL) async throws {
     let model = AppModel()
     let settle = defaults.double(forKey: "settle") > 0 ? defaults.double(forKey: "settle") : 8
     let view: AnyView
-    if kind == "usagesettings" {
+    var cleanUp: URL?
+    defer { if let cleanUp { try? FileManager.default.removeItem(at: cleanUp) } }
+    if kind == "serve" {
+        let sample = try ServeSample.make()
+        cleanUp = sample.folder
+        view = AnyView(WorkflowServeSheet(path: sample.repo, repo: Seeds.Repo(path: "personal/kiln", folder: "personal", purpose: .personal, state: .notSetUp, isNew: false),
+                                          record: nil, workflow: sample.workflow, done: { _ in }, beforeServing: {}, sample: sample.playbook))
+    } else if kind == "usagesettings" {
         view = AnyView(UsageSettingsView())
     } else if kind == "claudesignin" {
         view = AnyView(ClaudeSignInSheet())
@@ -223,7 +231,7 @@ func shootSheet(_ kind: String, output: URL) async throws {
         view = AnyView(NewFolderSheet(initialName: defaults.string(forKey: "folderName") ?? "", initialRule: defaults.string(forKey: "folderRule") ?? "") { _ in })
     }
     let height = defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : (kind == "claudesignin" ? 400 : 720)
-    let size = NSSize(width: kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
+    let size = NSSize(width: kind == "serve" ? 640 : kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
                       height: kind == "labels" ? 520 : (kind == "usagesettings" ? 640 : height))
     let root = view
         .environment(model)
@@ -263,3 +271,36 @@ app.setActivationPolicy(.accessory)
 let delegate = ShotDelegate()
 app.delegate = delegate
 app.run()
+
+/// A made-up repo with one skill of its own, and a workflow whose stations use made-up skills.
+enum ServeSample {
+    static func make() throws -> (folder: URL, repo: String, workflow: Workflow, playbook: Playbook) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-serve-shot-\(UUID().uuidString)")
+        let repo = folder.appendingPathComponent("personal/kiln")
+        let own = repo.appendingPathComponent(".claude/skills/kiln-review")
+        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        _ = try ProcessRunner.run("/usr/bin/git", ["init", "-q", repo.path], timeout: 30)
+        try "---\nname: kiln-review\ndescription: Review a change against the kiln's firing rules before it merges.\n---\n\nCheck it.\n"
+            .write(to: own.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        func skill(_ name: String, _ about: String, draft: Bool = false) -> PlaybookSkill {
+            var skill = PlaybookSkill(name: name)
+            skill.description = about
+            skill.body = "Steps."
+            skill.drafted = draft
+            return skill
+        }
+        var playbook = Playbook()
+        playbook.skills = [
+            skill("write-spec", "Write the design before building."),
+            skill("plan-slices", "Cut approved work into slices, each with its check."),
+            skill("review-pass", "Review a change before it merges."),
+            skill("glaze-notes", "Notes on glazes.", draft: true),
+        ]
+        var workflow = Workflow.standard
+        for (id, names) in [("shape", ["write-spec"]), ("plan", ["plan-slices", "glaze-notes"]), ("review", ["review-pass"])] {
+            if let index = workflow.index(of: id) { workflow.stations[index].skills = names }
+        }
+        playbook.workflow = workflow
+        return (folder, repo.path, workflow, playbook)
+    }
+}

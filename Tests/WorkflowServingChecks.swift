@@ -1,0 +1,244 @@
+import Foundation
+
+// Checks for serving the workflow to repos: skills on stations, the skills store, which skills a
+// repo gets, the links, the notice and .git/info/exclude, updating and stopping, and what AI tools
+// read. Everything happens in made-up repos in a temporary folder. Called from main.swift.
+
+func workflowServingChecks() throws {
+    let manager = FileManager.default
+    let base = manager.temporaryDirectory.appendingPathComponent("graphitree-serving-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: base) }
+    let out = base.appendingPathComponent("graphify-out")
+    try manager.createDirectory(at: out, withIntermediateDirectories: true)
+    let store = WorkflowServing.storeURL(out)
+
+    func makeRepo(_ name: String) throws -> String {
+        let path = base.appendingPathComponent("personal/\(name)").path
+        try manager.createDirectory(atPath: path, withIntermediateDirectories: true)
+        let made = try ProcessRunner.run("/usr/bin/git", ["init", "-q", path], timeout: 30)
+        check(made.status == 0, "made-up repo \(name) is a git repo")
+        return path
+    }
+    func read(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
+    func write(_ text: String, _ path: String) throws {
+        try manager.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try text.write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    // Skills on stations.
+    let stationJSON = #"{"id":"glaze","name":"Glaze","skills":[" kiln-check ","kiln-check","",3]}"#
+    let readStation = try JSONDecoder().decode(WorkflowStation.self, from: Data(stationJSON.utf8))
+    expectEqual(readStation.skills, [], "a skills list with something unreadable in it reads as none")
+    let tidyJSON = #"{"id":"glaze","name":"Glaze","skills":[" kiln-check ","kiln-check",""]}"#
+    expectEqual(try JSONDecoder().decode(WorkflowStation.self, from: Data(tidyJSON.utf8)).skills, ["kiln-check"], "skill names are trimmed, and blanks and repeats dropped")
+    expectEqual(try JSONDecoder().decode(WorkflowStation.self, from: Data(#"{"id":"glaze","name":"Glaze"}"#.utf8)).skills, [], "a station saved before skills reads with none")
+
+    var spec = PlaybookSkill(name: "write-spec")
+    spec.description = "Write the design before building."
+    spec.body = "Say the problem first."
+    spec.files = [SkillFile(path: "templates/spec.md", text: "# Spec\n")]
+    var slices = PlaybookSkill(name: "plan-slices")
+    slices.description = "Cut approved work into slices."
+    slices.body = "One check per slice."
+    var draft = PlaybookSkill(name: "glaze-notes")
+    draft.description = "Notes on glazes."
+    draft.body = "Body."
+    draft.drafted = true
+    var personal = PlaybookSkill(name: "kiln-habits")
+    personal.description = "How the owner works on personal repos."
+    personal.body = "Body."
+    personal.reach = .personal
+    var claudeOnly = PlaybookSkill(name: "review-pass")
+    claudeOnly.description = "Review a change before merging."
+    claudeOnly.body = "Read the diff."
+    claudeOnly.claudeOnly = true
+    var book = Playbook()
+    book.skills = [spec, slices, draft, personal, claudeOnly]
+    var workflow = Workflow.standard
+    func setSkills(_ id: String, _ names: [String]) {
+        if let index = workflow.index(of: id) { workflow.stations[index].skills = names }
+    }
+    setSkills("shape", ["write-spec", "missing-skill"])
+    setSkills("plan", ["plan-slices", "glaze-notes"])
+    setSkills("build", ["kiln-habits", "review-pass"])
+    setSkills("prove", ["write-spec"])
+    book.workflow = workflow
+
+    check(WorkflowDiff.changes(from: .standard, to: workflow).contains("Shape uses write-spec, missing-skill"), "the diff says which skills a station uses")
+    var renamed = WorkflowChat.modelJSONObject(workflow)
+    var stations = renamed["stations"] as? [[String: Any]] ?? []
+    stations[1]["name"] = "Shaping"
+    renamed["stations"] = stations
+    let renameProposal = WorkflowChat.proposal(from: ["reply": "Renamed it.", "workflow": renamed], base: workflow)
+    expectEqual(renameProposal.workflow?.station("shape")?.skills, ["write-spec", "missing-skill"], "a prompt's change keeps each station's skills, which the model never sees")
+    check(!WorkflowChat.modelJSON(workflow).contains("write-spec"), "the model isn't shown skills")
+
+    // The store.
+    expectEqual(WorkflowServing.servable(workflow, playbook: book).map(\.name), ["write-spec", "plan-slices", "kiln-habits", "review-pass"], "drafts and missing skills aren't served, and a skill on two stations counts once")
+    try WorkflowServing.writeStore(workflow: workflow, playbook: book, outDirectory: out)
+    expectEqual(read(store.appendingPathComponent("write-spec/SKILL.md").path), spec.skillText, "the store holds SKILL.md as a repo gets it")
+    expectEqual(read(store.appendingPathComponent("write-spec/templates/spec.md").path), "# Spec\n", "and the skill's other files")
+    check(!manager.fileExists(atPath: store.appendingPathComponent("glaze-notes").path), "a draft isn't in the store")
+    var fewer = workflow
+    if let index = fewer.index(of: "plan") { fewer.stations[index].skills = [] }
+    try WorkflowServing.writeStore(workflow: fewer, playbook: book, outDirectory: out)
+    check(!manager.fileExists(atPath: store.appendingPathComponent("plan-slices").path), "a skill no station uses leaves the store")
+    try WorkflowServing.writeStore(workflow: workflow, playbook: book, outDirectory: out)
+    expectEqual(((try? manager.contentsOfDirectory(atPath: store.path)) ?? []).filter { $0.hasPrefix(".") }, [], "writing the store leaves nothing half-made")
+
+    // A personal repo with one skill of its own.
+    let kiln = try makeRepo("kiln")
+    try write("---\nname: kiln-review\ndescription: Review changes before merge.\n---\n\nCheck it.\n", kiln + "/.claude/skills/kiln-review/SKILL.md")
+    let own = WorkflowServing.ownSkills(in: kiln, store: store)
+    expectEqual(own.map(\.name), ["kiln-review"], "a repo's own skills are found")
+    expectEqual(own.first?.description, "Review changes before merge.", "with their descriptions")
+
+    let covers = ["kiln-review": "build", "not-a-skill": "plan"]
+    let plan = WorkflowServing.plan(workflow: workflow, playbook: book, repo: kiln, project: "personal/kiln", purpose: .personal, own: own, covers: covers, store: store)
+    expectEqual(plan.serve.map(\.skill), ["write-spec", "plan-slices"], "stations its own skills leave empty get Graphitree's skills")
+    expectEqual(plan.serve.first?.station, "shape", "a skill on two stations is served for the first")
+    expectEqual(plan.serve.first?.links, [
+        WorkflowServing.Link(path: ".agents/skills/write-spec", target: store.appendingPathComponent("write-spec").path),
+        WorkflowServing.Link(path: ".claude/skills/write-spec", target: "../../.agents/skills/write-spec"),
+    ], "each skill is linked for every tool, and for Claude Code through the first link")
+    expectEqual(Set(plan.skipped.map(\.skill)), ["missing-skill", "glaze-notes", "kiln-habits", "review-pass"], "the rest are left out")
+    check(plan.skipped.first { $0.skill == "kiln-habits" }?.reason.contains("covered by this repo's own kiln-review") == true, "a station its own skill covers gets none of Graphitree's")
+    check(plan.skipped.first { $0.skill == "glaze-notes" }?.reason.contains("draft") == true, "a draft is left out, and says why")
+    expectEqual(plan.notice, .create("AGENTS.md"), "a repo with no agent file gets a new AGENTS.md")
+    expectEqual(plan.exclude, [".agents/skills/write-spec", ".claude/skills/write-spec", ".agents/skills/plan-slices", ".claude/skills/plan-slices", "AGENTS.md"], "the links and the new file are kept out of git")
+
+    let uncovered = WorkflowServing.plan(workflow: workflow, playbook: book, repo: kiln, project: "personal/kiln", purpose: .personal, own: own, covers: [:], store: store)
+    expectEqual(uncovered.serve.map(\.skill), ["write-spec", "plan-slices", "kiln-habits", "review-pass"], "with no station covered, it gets every ready skill")
+    expectEqual(uncovered.serve.last?.links, [WorkflowServing.Link(path: ".claude/skills/review-pass", target: store.appendingPathComponent("review-pass").path)], "a skill for Claude Code alone is linked only for it")
+    let theirs = WorkflowServing.plan(workflow: workflow, playbook: book, repo: kiln, project: "personal/kiln", purpose: nil, own: own, covers: [:], store: store)
+    check(theirs.skipped.first { $0.skill == "kiln-habits" }?.reason.contains("personal repos only") == true, "a skill for personal repos stays out of someone else's")
+
+    // Serving it.
+    let served = try WorkflowServing.apply(plan, repo: kiln, covers: ["kiln-review": "build"], previous: nil, now: Date(timeIntervalSince1970: 1_800_000_000))
+    expectEqual(served.problems, [], "serving a made-up repo goes cleanly")
+    expectEqual(try manager.destinationOfSymbolicLink(atPath: kiln + "/.agents/skills/write-spec"), store.appendingPathComponent("write-spec").path, "the link points at the store")
+    expectEqual(read(kiln + "/.claude/skills/write-spec/SKILL.md"), spec.skillText, "Claude Code's link reaches the skill")
+    expectEqual(read(kiln + "/AGENTS.md"), WorkflowServing.noticeText + "\n", "the new AGENTS.md holds the notice")
+    check(WorkflowServing.noticeText.contains("`graphitree workflow`") && WorkflowServing.noticeText.contains("`get_workflow`"), "the notice points at the live workflow")
+    expectEqual(served.record.links, plan.exclude.filter { $0 != "AGENTS.md" }, "the record lists the links")
+    check(served.record.madeNoticeFile && served.record.notice == "AGENTS.md", "the record says Graphitree made AGENTS.md")
+    let exclude = read(try WorkflowServing.excludeURL(repo: kiln).path) ?? ""
+    check(exclude.contains(WorkflowServing.excludeHeader + "\n/.agents/skills/write-spec\n") && exclude.contains("/AGENTS.md\n"), ".git/info/exclude lists them")
+    let status = try ProcessRunner.run("/usr/bin/git", ["-C", kiln, "status", "--porcelain", "--untracked-files=all"], timeout: 30).output
+    check(!status.contains("write-spec") && !status.contains("plan-slices") && !status.contains("AGENTS.md"), "git doesn't see what was served")
+    check(status.contains("kiln-review"), "but still sees the repo's own files")
+    expectEqual(WorkflowServing.ownSkills(in: kiln, store: store).map(\.name), ["kiln-review"], "served links don't count as the repo's own skills")
+
+    var serving = WorkflowServing.Book()
+    serving.repos[WorkflowServing.standard(kiln)] = served.record
+    try WorkflowServing.save(serving, to: out)
+    expectEqual(WorkflowServing.load(from: out), serving, "the record of served repos reads back")
+    expectEqual(WorkflowServing.load(from: out).repo(containing: kiln + "/src/app")?.path, WorkflowServing.standard(kiln), "a folder inside a served repo finds it")
+    check(WorkflowServing.load(from: out).repo(containing: kiln + "-glaze") == nil, "a folder that only starts with its name doesn't")
+    try Data("not json".utf8).write(to: out.appendingPathComponent(WorkflowServing.recordName))
+    expectEqual(WorkflowServing.load(from: out).repos.count, 0, "an unreadable record reads as no repos")
+    try WorkflowServing.save(serving, to: out)
+
+    let again = WorkflowServing.plan(workflow: workflow, playbook: book, repo: kiln, project: "personal/kiln", purpose: .personal, own: own, covers: served.record.covers, store: store)
+    expectEqual(again.notice, .present("AGENTS.md"), "the notice is written once")
+    expectEqual(WorkflowServing.waiting(served.record, plan: again), [], "a freshly served repo has nothing waiting")
+    expectEqual(WorkflowServing.broken(served.record, plan: again, repo: kiln), [], "and no broken links")
+
+    // Live: a change in the Playbook reaches the repo.
+    var changed = book
+    changed.skills[0].body = "Say the problem first, then the data model."
+    try WorkflowServing.writeStore(workflow: workflow, playbook: changed, outDirectory: out)
+    check(read(kiln + "/.agents/skills/write-spec/SKILL.md")?.contains("then the data model") == true, "a Playbook change reaches the served repo with no copying")
+
+    // Update: a skill taken off its station.
+    let trimmed = WorkflowServing.plan(workflow: fewer, playbook: book, repo: kiln, project: "personal/kiln", purpose: .personal, own: own, covers: served.record.covers, store: store)
+    expectEqual(WorkflowServing.waiting(served.record, plan: trimmed), ["Take away plan-slices"], "what Update would do is said in words")
+    let updated = try WorkflowServing.apply(trimmed, repo: kiln, covers: served.record.covers, previous: served.record)
+    check(!WorkflowServing.exists(kiln + "/.agents/skills/plan-slices") && !WorkflowServing.exists(kiln + "/.claude/skills/plan-slices"), "Update takes the links away")
+    let excludeAfter = read(try WorkflowServing.excludeURL(repo: kiln).path) ?? ""
+    check(!excludeAfter.contains("plan-slices") && excludeAfter.contains("/AGENTS.md"), "and their exclude lines, keeping the rest")
+    check(updated.record.notice == "AGENTS.md" && updated.record.madeNoticeFile, "an update keeps what it knew about the notice")
+    try manager.removeItem(atPath: kiln + "/.agents/skills/write-spec")
+    expectEqual(WorkflowServing.broken(updated.record, plan: trimmed, repo: kiln), [".agents/skills/write-spec", ".claude/skills/write-spec"], "a link that's gone counts as broken, and so does one that goes through it")
+
+    // Stopping.
+    let notes = WorkflowServing.stop(updated.record, repo: kiln)
+    expectEqual(notes, [], "stopping goes cleanly")
+    check(!WorkflowServing.exists(kiln + "/.claude/skills/write-spec") && !WorkflowServing.exists(kiln + "/AGENTS.md"), "stopping takes the links and its own AGENTS.md away")
+    check(manager.fileExists(atPath: kiln + "/.claude/skills/kiln-review/SKILL.md"), "the repo's own skill stays")
+    let excludeStopped = read(try WorkflowServing.excludeURL(repo: kiln).path) ?? ""
+    check(!excludeStopped.contains("Graphitree"), "and .git/info/exclude is as it was")
+
+    // A repo with its own AGENTS.md and a skill of the same name as one of Graphitree's.
+    let glaze = try makeRepo("glaze")
+    let rules = "# Glaze\n\nRun the tests before you push.\n"
+    try write(rules, glaze + "/AGENTS.md")
+    try write("---\nname: write-spec\ndescription: This repo's own spec skill.\n---\n\nIts way.\n", glaze + "/.agents/skills/write-spec/SKILL.md")
+    let glazeOwn = WorkflowServing.ownSkills(in: glaze, store: store)
+    let glazePlan = WorkflowServing.plan(workflow: workflow, playbook: book, repo: glaze, project: "personal/glaze", purpose: .personal, own: glazeOwn, covers: [:], store: store)
+    check(glazePlan.skipped.first { $0.skill == "write-spec" }?.reason.contains("its own skill with that name") == true, "a skill of the same name is never linked over")
+    expectEqual(glazePlan.notice, .append("AGENTS.md"), "an AGENTS.md there gets the notice at its end")
+    check(!glazePlan.exclude.contains("AGENTS.md"), "an AGENTS.md that was there isn't hidden from git")
+    let glazeServed = try WorkflowServing.apply(glazePlan, repo: glaze, covers: [:], previous: nil)
+    expectEqual(read(glaze + "/AGENTS.md"), rules + "\n" + WorkflowServing.noticeText + "\n", "the notice follows the repo's own text after a blank line")
+    expectEqual(read(glaze + "/.agents/skills/write-spec/SKILL.md")?.contains("Its way."), true, "the repo's own skill is untouched")
+    _ = WorkflowServing.stop(glazeServed.record, repo: glaze)
+    expectEqual(read(glaze + "/AGENTS.md"), rules, "stopping takes the notice back out")
+    let reserved = try WorkflowServing.apply(glazePlan, repo: glaze, covers: [:], previous: nil)
+    try (read(glaze + "/AGENTS.md") ?? "").replacingOccurrences(of: "Before you start a task", with: "Before each task").write(toFile: glaze + "/AGENTS.md", atomically: true, encoding: .utf8)
+    check(WorkflowServing.stop(reserved.record, repo: glaze).first?.contains("was changed, so it stays") == true, "a notice the person changed stays, and says so")
+
+    let quartz = try makeRepo("quartz")
+    try write("# Quartz\n", quartz + "/CLAUDE.md")
+    expectEqual(WorkflowServing.plan(workflow: workflow, playbook: book, repo: quartz, project: "personal/quartz", purpose: .personal, own: [], covers: [:], store: store).notice,
+                .append("CLAUDE.md"), "with only CLAUDE.md, the notice goes there")
+    try write("x", quartz + "/.agents/skills/plan-slices")
+    let taken = WorkflowServing.plan(workflow: workflow, playbook: book, repo: quartz, project: "personal/quartz", purpose: .personal, own: [], covers: [:], store: store)
+    check(taken.skipped.first { $0.skill == "plan-slices" }?.reason.contains("Something is already at .agents/skills/plan-slices") == true, "a file in the way is left alone")
+
+    // What AI tools read.
+    let text = WorkflowServing.text(workflow, playbook: book)
+    check(text.hasPrefix("# How work moves\n") && text.contains("## 2. Shape\nDecide what to build before building it.\nLeaves when "), "the workflow reads as stations in order, each with its job and gate")
+    check(text.contains("Skills: `write-spec` (Write the design before building.)"), "a station names its skills, with what each is for")
+    check(!text.contains("glaze-notes") && !text.contains("missing-skill"), "drafts and missing skills aren't named")
+    check(text.contains("## Routes by size\n- Quick (Clear, small and reversible): Orient, Build, Prove."), "routes list their stations")
+    let inRepo = WorkflowServing.text(workflow, playbook: book, covers: ["kiln-review": "build"], linked: ["write-spec"])
+    check(inRepo.contains("Skills: this repo's own `kiln-review`."), "inside a served repo, its own skill comes first")
+    check(!inRepo.contains("plan-slices"), "and only Graphitree's skills that are linked in are named")
+
+    try PlaybookFile.save(book, to: out)
+    try WorkflowServing.save(serving, to: out)
+    let tools = GraphitreeTools(source: GraphSource(outDirectory: out), cwd: kiln + "/src")
+    check(tools.workflow().contains("Skills: this repo's own `kiln-review`."), "graphitree workflow knows which served repo it runs in")
+    let server = MCPServer(tools: tools)
+    check(server.handle(line: #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)?.contains(#""name":"get_workflow""#) == true, "get_workflow is listed")
+    let reply = server.handle(["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "get_workflow", "arguments": [:]]])
+    let content = ((reply?["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String
+    check(content?.hasPrefix("# How work moves") == true, "get_workflow answers through MCP")
+    var plain = book
+    plain.workflow = nil
+    try PlaybookFile.save(plain, to: out)
+    check(GraphitreeTools(source: GraphSource(outDirectory: out), cwd: "/").workflow().contains("## 9. After it ships"), "with no workflow saved, tools read the default")
+
+    // Suggesting which station a repo's skills cover.
+    let found = WorkflowChat.coverage(from: ["covers": [
+        ["skill": "kiln-review", "station": "review"],
+        ["skill": "kiln-lint", "station": ""],
+        ["skill": "made-up", "station": "build"],
+        ["skill": "kiln-lint", "station": "nowhere"],
+    ]], skills: [
+        WorkflowServing.OwnSkill(name: "kiln-review", description: "", path: ".claude/skills/kiln-review"),
+        WorkflowServing.OwnSkill(name: "kiln-lint", description: "", path: ".agents/skills/kiln-lint"),
+    ], workflow: workflow)
+    expectEqual(found, ["kiln-review": "review"], "only real skills and stations come back from a suggestion")
+    expectEqual(WorkflowChat.looseObject("```json\n{\"covers\": []}\n```", keys: ["covers"])["covers"] as? [String], [], "a fenced answer is read")
+    let coverageSchema = String(decoding: try JSONSerialization.data(withJSONObject: WorkflowChat.coverageSchemaObject), as: UTF8.self)
+    let coverageArguments = WorkflowChat.cliArguments(request: "Which?", system: "s", schema: coverageSchema)
+    if let tools = coverageArguments.firstIndex(of: "--tools") {
+        expectEqual(coverageArguments[tools + 1], "", "the suggestion runs Claude Code with no tools")
+    } else {
+        check(false, "the suggestion runs Claude Code with no tools")
+    }
+    check(WorkflowChat.coverageInstructions(workflow, skills: [WorkflowServing.OwnSkill(name: "kiln-review", description: "Review changes.", path: "")], asksForJSON: true)
+        .contains("- kiln-review: Review changes."), "the model is told each skill's description")
+}

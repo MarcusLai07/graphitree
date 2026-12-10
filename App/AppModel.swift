@@ -645,6 +645,8 @@ final class AppModel {
         } catch {
             return error.localizedDescription
         }
+        // Repos the workflow is served to link to these skills, so they change with the playbook.
+        WorkflowServing.refreshStore(outDirectory: directory)
         if directory.standardizedFileURL == playbookDirectory.standardizedFileURL { refreshAgentGuideIfPresent() }
         return nil
     }

@@ -19,8 +19,8 @@ func workflowChecks() throws {
     expectEqual(standard.returns.count, 4, "the default has four paths back")
     expectEqual(standard.routes.map(\.name), ["Quick", "A change", "A project"], "the default has three routes by size")
     expectEqual(standard.routes.last?.stations, standard.stations.map(\.id), "a project goes through every station")
-    let defaultText = try String(decoding: JSONEncoder().encode(standard), as: UTF8.self).lowercased()
-    check(!defaultText.contains("skill"), "the default line names no skills")
+    let defaultText = try String(decoding: JSONEncoder().encode(standard), as: UTF8.self).lowercased().replacingOccurrences(of: #""skills":[]"#, with: "")
+    check(standard.stations.allSatisfy { $0.skills.isEmpty } && !defaultText.contains("skill"), "the default line names no skills")
 
     // Reading and writing.
     let encoder = JSONEncoder()

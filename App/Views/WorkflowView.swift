@@ -19,6 +19,8 @@ struct WorkflowView: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var isDirty = false
     @State private var backup = PlaybookBackupSettings()
+    /// The Playbook's skills, which stations can name.
+    @State private var playbookSkills: [PlaybookSkill] = []
 
     @State private var selected: String?
     @State private var pendingRemoval: String?
@@ -82,6 +84,7 @@ struct WorkflowView: View {
                         routesSection
                     }
                     .disabled(!canSave)
+                    WorkflowServeView(workflow: workflow, canServe: canSave && isLoaded, saveNow: saveNow)
                     WorkflowSkillsView(workflow: workflow)
                 }
                 .disabled(!isLoaded)
@@ -152,6 +155,7 @@ struct WorkflowView: View {
                 }
                 .buttonStyle(SoftButtonStyle())
             }
+            stationSkills(station)
             if !entries.isEmpty {
                 Text("Ways in here: " + entries.map(\.name).joined(separator: ", ") + ". Change them under Ways In.")
                     .font(.callout)
@@ -160,6 +164,55 @@ struct WorkflowView: View {
         }
         .modifier(RowCard(padding: 16))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.gold.opacity(0.3)))
+    }
+
+    /// The Playbook skills to use at a station, which repos it's served to get.
+    private func stationSkills(_ station: WorkflowStation) -> some View {
+        let byName = Dictionary(playbookSkills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let addable = playbookSkills.filter { !station.skills.contains($0.name) && PlaybookSkill.isValidName($0.name) }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Skills").font(.subheadline.weight(.semibold))
+            Text(playbookSkills.isEmpty
+                 ? "Skills come from Playbook › Skills. Add one there, then pick it here."
+                 : "Playbook skills to use here. A repo you serve the workflow to gets them when its own skills leave this station empty.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            FlowLayout(spacing: 6) {
+                ForEach(station.skills, id: \.self) { name in
+                    let skill = byName[name]
+                    let note = skill == nil ? "not in the Playbook" : skill?.drafted == true ? "draft" : skill?.isReady == false ? "not ready" : nil
+                    Button {
+                        edit { book in
+                            if let at = book.index(of: station.id) { book.stations[at].skills.removeAll { $0 == name } }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(name)
+                            if let note { Text(note).foregroundStyle(Palette.coral) }
+                            Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(ChipStyle(isOn: false))
+                    .help(note.map { "\(name) isn't served while it's \($0 == "draft" ? "a draft" : $0). Click to take it off \(station.name)." } ?? "Take \(name) off \(station.name)")
+                }
+                if !addable.isEmpty {
+                    Menu {
+                        ForEach(addable) { skill in
+                            Button(skill.drafted ? "\(skill.name) (draft)" : skill.name) {
+                                edit { book in
+                                    if let at = book.index(of: station.id) { book.stations[at].skills.append(skill.name) }
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Add Skill", systemImage: "plus")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+            }
+        }
     }
 
     private func stepRow(station: String, step: WorkflowStep, number: Int, count: Int) -> some View {
@@ -653,6 +706,7 @@ struct WorkflowView: View {
         let book = PlaybookFile.load(from: directory)
         workflow = book.workflow ?? .standard
         isCustom = book.workflow != nil
+        playbookSkills = book.skills
         backup = PlaybookBackupStore.load(for: directory)
         isLoaded = true
         // GraphitreeShots opens a station, or shows a sample preview, with these.
@@ -709,6 +763,14 @@ struct WorkflowView: View {
         var book = PlaybookFile.load(from: loadedFrom)
         book.workflow = isCustom ? workflow : nil
         if let error = model.savePlaybook(book, in: loadedFrom) { message = "Couldn't save the workflow: \(error)" }
+    }
+
+    /// Saves an edit that's waiting, so what's served matches what's on screen.
+    private func saveNow() {
+        guard saveTask != nil else { return }
+        saveTask?.cancel()
+        saveTask = nil
+        save()
     }
 
     /// Saves anything waiting, and backs the playbook up when it's set to and something changed.

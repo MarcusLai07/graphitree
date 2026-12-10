@@ -43,6 +43,18 @@ struct GraphitreeTools {
         return PlaybookPicks.habitsText(playbook)
     }
 
+    /// The owner's workflow. Inside a repo it's served to, it also says which of the repo's own
+    /// skills to use where, and lists only Graphitree's skills that are linked in.
+    func workflow() -> String {
+        let book = playbook
+        let workflow = book.workflow ?? .standard
+        let served = WorkflowServing.load(from: source.outDirectory).repo(containing: cwd)
+        log("workflow", "", found: workflow.stations.count)
+        guard let served else { return WorkflowServing.text(workflow, playbook: book) }
+        let linked = Set(served.repo.links.map { ($0 as NSString).lastPathComponent })
+        return WorkflowServing.text(workflow, playbook: book, covers: served.repo.covers, linked: linked)
+    }
+
     func playbookText() -> String {
         let url = source.outDirectory.appendingPathComponent(PlaybookFile.markdownName)
         return (try? String(contentsOf: url, encoding: .utf8)) ?? "The owner hasn't written a playbook yet."
@@ -154,6 +166,7 @@ final class MCPServer {
         tool("get_stack", "The owner's default stack for new work: platforms, languages, framework, UI components, styling, back end, data, sign-in, hosting, testing and AI. Some folders have their own answers.",
              ["folder": ("string", "Optional: the main folder the work is in, such as \"work\", for its own answers.")], required: []),
         tool("how_owner_works", "How the owner likes to work: what they build, who uses it, what to always and never do, design taste, and how they work with AI.", [:], required: []),
+        tool("get_workflow", "The owner's workflow: the stations work moves through from an idea to production, what each is for, when work may leave it, its steps, and the skill to use there, plus ways work gets on, paths back and which stations a task of each size goes through. Call it before starting a task in a repo that follows it.", [:], required: []),
         tool("read_playbook", "The owner's whole playbook as markdown: rules for AI tools, every library with when to use it, the stack and working notes.", [:], required: []),
         tool("ask_graph", "Search the owner's code knowledge graph for the functions, classes and files involved in a question, each with its file and line. Read only what it names.",
              ["question": ("string", "The task or question in your own words."),
@@ -228,6 +241,7 @@ final class MCPServer {
             case "get_stack": return (tools.stack(folder: text("folder")), false)
             case "how_owner_works": return (tools.habits(), false)
             case "read_playbook": return (tools.playbookText(), false)
+            case "get_workflow": return (tools.workflow(), false)
             case "list_folders": return (tools.folders(), false)
             case "ask_graph":
                 guard let question = text("question") else { return ("Ask a question.", true) }

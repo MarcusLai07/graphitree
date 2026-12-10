@@ -54,6 +54,14 @@ struct WorkflowLineView: View {
         }
     }
 
+    /// "4 steps · 1 skill" under a station, or nil when it has neither.
+    static func counts(_ station: WorkflowStation) -> String? {
+        var parts: [String] = []
+        if !station.steps.isEmpty { parts.append("\(station.steps.count) step\(station.steps.count == 1 ? "" : "s")") }
+        if !station.skills.isEmpty { parts.append("\(station.skills.count) skill\(station.skills.count == 1 ? "" : "s")") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     private func stationLabel(_ station: WorkflowStation, width: CGFloat, isSelected: Bool) -> some View {
         let isMarked = marked.contains(station.id)
         let isHovered = hovered == station.id && select != nil
@@ -70,8 +78,8 @@ struct WorkflowLineView: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .frame(width: width)
-            if !station.steps.isEmpty {
-                Text("\(station.steps.count) step\(station.steps.count == 1 ? "" : "s")")
+            if let counts = Self.counts(station) {
+                Text(counts)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)

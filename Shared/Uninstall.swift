@@ -41,6 +41,8 @@ struct UninstallPlan: Equatable, Sendable {
     var graphFolder: String
     var hasGraphFolder: Bool
     var hasPlaybook: Bool
+    /// Repos the workflow is served to, whose links and notice stay.
+    var servedRepos = 0
     /// First run installed graphify. It stays, but the confirmation says how to remove it.
     var installedGraphify = false
 
@@ -140,6 +142,7 @@ struct UninstallPlan: Equatable, Sendable {
             graphFolder: graphFolder,
             hasGraphFolder: exists(graphFolder),
             hasPlaybook: exists((graphFolder as NSString).appendingPathComponent(PlaybookFile.jsonName)),
+            servedRepos: WorkflowServing.load(from: URL(fileURLWithPath: graphFolder)).repos.count,
             installedGraphify: installedGraphify
         )
     }
@@ -193,6 +196,9 @@ struct UninstallPlan: Equatable, Sendable {
             lines.append("graphify, and the skills it added to your AI tools")
         }
         if hasPlaybook { lines.append("Playbook lines in your repos' AGENTS.md or CLAUDE.md, which are part of each repo") }
+        if servedRepos > 0 {
+            lines.append("The workflow's links and notice in the \(servedRepos) repo\(servedRepos == 1 ? "" : "s") it's served to. The notice names the graphitree command, which goes. To take them out first, use Stop Serving in Workflow.")
+        }
         return lines
     }
 

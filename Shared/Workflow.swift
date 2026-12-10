@@ -25,6 +25,9 @@ struct WorkflowStation: Codable, Identifiable, Equatable, Hashable, Sendable {
     /// When work leaves the station, written to follow "Leaves when".
     var gate = ""
     var steps: [WorkflowStep] = []
+    /// Playbook skills to use at this station, by name. They're what Graphitree serves to repos
+    /// whose own skills leave the station empty.
+    var skills: [String] = []
 }
 
 /// Where a kind of work gets on the line, such as a bug report at Build.
@@ -249,6 +252,12 @@ extension WorkflowStation {
         job = values.workflowValue(.job, or: "")
         gate = values.workflowValue(.gate, or: "")
         steps = values.readableItems(.steps, as: WorkflowStep.self)
+        var names: [String] = []
+        for name in values.workflowValue(.skills, or: [String]()) {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !names.contains(trimmed) { names.append(trimmed) }
+        }
+        skills = names
     }
 }
 
@@ -404,6 +413,14 @@ enum WorkflowDiff {
             if before.job != station.job { lines.append("\(station.name)'s job: \(station.job.isEmpty ? "removed" : station.job)") }
             if before.gate != station.gate { lines.append("\(station.name) leaves when \(station.gate.isEmpty ? "(no gate)" : station.gate)") }
             if let steps = stepChanges(before.steps, station.steps) { lines.append("\(station.name): \(steps)") }
+            let added = station.skills.filter { !before.skills.contains($0) }
+            let dropped = before.skills.filter { !station.skills.contains($0) }
+            if !added.isEmpty || !dropped.isEmpty {
+                var parts: [String] = []
+                if !added.isEmpty { parts.append("uses \(added.joined(separator: ", "))") }
+                if !dropped.isEmpty { parts.append("no longer uses \(dropped.joined(separator: ", "))") }
+                lines.append("\(station.name) " + parts.joined(separator: " and "))
+            }
         }
 
         func entryKey(_ entry: WorkflowEntry) -> String { PlaybookLibrary.key(entry.name) }

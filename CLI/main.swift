@@ -10,6 +10,7 @@ graphitree: your code knowledge base and playbook, for you and your AI tools.
   graphitree stack                 The default stack for new work
   graphitree how                   How the owner likes to work
   graphitree playbook              The whole playbook
+  graphitree workflow              The owner's workflow: stations, gates and the skills to use
   graphitree ask "<question>"      The code involved in a task. Inside a labelled folder, asks
                                    that folder's graph
       --all                        Ask the whole graph
@@ -232,6 +233,8 @@ do {
         print(tools.habits())
     case "playbook":
         print(tools.playbookText(), terminator: "")
+    case "workflow":
+        print(tools.workflow(), terminator: "")
     case "ask":
         guard !text.isEmpty else { fail("ask a question, such as: graphitree ask \"where are payments handled\"") }
         print(try tools.ask(text, folder: options["--folder"], graph: options["--in"], wholeGraph: flags.contains("--all"), ignoresCuts: flags.contains("--all"), budget: options["--budget"].flatMap(Int.init)))

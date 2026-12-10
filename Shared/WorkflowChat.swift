@@ -88,12 +88,16 @@ enum WorkflowChat {
     // MARK: Sending
 
     static func cliArguments(request: String, workflow: Workflow) -> [String] {
+        cliArguments(request: request, system: instructions(workflow, asksForJSON: false), schema: schema)
+    }
+
+    static func cliArguments(request: String, system: String, schema: String) -> [String] {
         [
             "-p", request,
-            "--system-prompt", instructions(workflow, asksForJSON: false),
+            "--system-prompt", system,
             "--output-format", "json",
             "--json-schema", schema,
-            // The workflow is all it needs, so it gets no tools at all.
+            // What it's told is all it needs, so it gets no tools at all.
             "--tools", "",
             "--permission-mode", "dontAsk",
             "--setting-sources", "project",
@@ -108,10 +112,29 @@ enum WorkflowChat {
         engine: ChatEngine,
         onProcess: @escaping @Sendable (Process) -> Void = { _ in }
     ) async throws -> WorkflowProposal {
+        let object = try await requestObject(
+            request, system: { instructions(workflow, asksForJSON: $0) }, schema: schemaObject,
+            keys: ["reply", "workflow"], engine: engine, onProcess: onProcess
+        )
+        return proposal(from: object, base: workflow)
+    }
+
+    /// Sends one request and returns the JSON object the model answered with. An answer in plain
+    /// text comes back as `["reply": text]`. `system` is told whether it must ask for JSON itself,
+    /// for servers that can't be given the schema.
+    static func requestObject(
+        _ request: String,
+        system: @escaping @Sendable (Bool) -> String,
+        schema schemaObject: [String: Any],
+        keys: [String],
+        engine: ChatEngine,
+        onProcess: @escaping @Sendable (Process) -> Void = { _ in }
+    ) async throws -> [String: Any] {
         switch engine.backend {
         case .claudeCode(let command):
-            let arguments = cliArguments(request: request, workflow: workflow)
-            return try await withCheckedThrowingContinuation { continuation in
+            let data = (try? JSONSerialization.data(withJSONObject: schemaObject, options: [.sortedKeys])) ?? Data()
+            let arguments = cliArguments(request: request, system: system(false), schema: String(decoding: data, as: UTF8.self))
+            let output: String = try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
                         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-workflow-\(UUID().uuidString)")
@@ -123,12 +146,13 @@ enum WorkflowChat {
                             let errors = result.errors.trimmingCharacters(in: .whitespacesAndNewlines)
                             throw PlaybookError(message: errors.isEmpty ? "Claude Code stopped with exit \(result.status)." : errors)
                         }
-                        continuation.resume(returning: try parseCLI(result.output, base: workflow))
+                        continuation.resume(returning: result.output)
                     } catch {
                         continuation.resume(throwing: error)
                     }
                 }
             }
+            return try cliObject(output, keys: keys)
         case .anthropic(let key, let model):
             var headers = ["x-api-key": key, "anthropic-version": "2026-10-21"]
             for structured in [true, false] {
@@ -136,7 +160,7 @@ enum WorkflowChat {
                 var body: [String: Any] = [
                     "model": model,
                     "max_tokens": 16_000,
-                    "system": instructions(workflow, asksForJSON: !structured),
+                    "system": system(!structured),
                     "messages": [["role": "user", "content": request]],
                 ]
                 if structured {
@@ -150,18 +174,18 @@ enum WorkflowChat {
                     throw PlaybookError(message: "The model declined to answer that. Try asking another way.")
                 }
                 let text = (object["content"] as? [[String: Any]] ?? []).filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined()
-                return parseLoose(text, base: workflow)
+                return looseObject(text, keys: keys)
             }
             throw PlaybookError(message: "The Anthropic API didn't accept the request.")
         case .openAI(let url, let headers, let model):
             let messages: [[String: Any]] = [
-                ["role": "system", "content": instructions(workflow, asksForJSON: true)],
+                ["role": "system", "content": system(true)],
                 ["role": "user", "content": request],
             ]
             let (status, object) = try await PlaybookChat.post(url, headers: headers, body: ["model": model, "messages": messages])
             guard (200..<300).contains(status) else { throw PlaybookError(message: PlaybookChat.apiError(object, status: status)) }
             let message = ((object["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]) ?? [:]
-            return parseLoose((message["content"] as? String) ?? "", base: workflow)
+            return looseObject((message["content"] as? String) ?? "", keys: keys)
         }
     }
 
@@ -169,6 +193,16 @@ enum WorkflowChat {
 
     /// Claude Code's JSON result: `structured_output`, or JSON in `result` as a fallback.
     static func parseCLI(_ output: String, base: Workflow) throws -> WorkflowProposal {
+        proposal(from: try cliObject(output, keys: ["reply", "workflow"]), base: base)
+    }
+
+    /// A reply that should be JSON but may come wrapped in a code fence or prose. Plain text still
+    /// shows as the reply, with no change.
+    static func parseLoose(_ text: String, base: Workflow) -> WorkflowProposal {
+        proposal(from: looseObject(text, keys: ["reply", "workflow"]), base: base)
+    }
+
+    static func cliObject(_ output: String, keys: [String]) throws -> [String: Any] {
         guard let data = output.data(using: .utf8),
               let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw PlaybookError(message: "Claude Code's reply wasn't JSON.")
@@ -176,22 +210,19 @@ enum WorkflowChat {
         if envelope["is_error"] as? Bool == true {
             throw PlaybookError(message: (envelope["result"] as? String) ?? "Claude Code reported an error.")
         }
-        if let object = envelope["structured_output"] as? [String: Any] {
-            return proposal(from: object, base: base)
-        }
-        return parseLoose((envelope["result"] as? String) ?? "", base: base)
+        if let object = envelope["structured_output"] as? [String: Any] { return object }
+        return looseObject((envelope["result"] as? String) ?? "", keys: keys)
     }
 
-    /// A reply that should be JSON but may come wrapped in a code fence or prose. Plain text still
-    /// shows as the reply, with no change.
-    static func parseLoose(_ text: String, base: Workflow) -> WorkflowProposal {
+    /// The JSON object in a reply that should be JSON, with one of `keys`. Otherwise the text as `reply`.
+    static func looseObject(_ text: String, keys: [String]) -> [String: Any] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let start = trimmed.firstIndex(of: "{"), let end = trimmed.lastIndex(of: "}"), start < end,
            let data = String(trimmed[start...end]).data(using: .utf8),
-           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], object["reply"] != nil || object["workflow"] != nil {
-            return proposal(from: object, base: base)
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], keys.contains(where: { object[$0] != nil }) {
+            return object
         }
-        return WorkflowProposal(reply: trimmed)
+        return ["reply": trimmed]
     }
 
     /// The reply, and the workflow it carries cleaned up and compared with `base`.
@@ -226,6 +257,8 @@ enum WorkflowChat {
         func key(_ text: String) -> String { PlaybookLibrary.key(text) }
         for index in result.stations.indices {
             guard let before = base.station(result.stations[index].id) else { continue }
+            // The model never sees skills, so a station keeps the ones it had.
+            result.stations[index].skills = before.skills
             let steps = Dictionary(before.steps.map { (key($0.name), $0.id) }, uniquingKeysWith: { first, _ in first })
             for step in result.stations[index].steps.indices {
                 if let id = steps[key(result.stations[index].steps[step].name)] { result.stations[index].steps[step].id = id }
@@ -245,5 +278,62 @@ enum WorkflowChat {
         }
         // Two items given the same id by name (a repeated name) get fresh ones again.
         return result.withUniqueIDs()
+    }
+
+    // MARK: Which station a repo's own skills cover
+
+    static func coverageInstructions(_ workflow: Workflow, skills: [WorkflowServing.OwnSkill], asksForJSON: Bool) -> String {
+        var lines: [String] = []
+        lines.append("You match a code repo's own AI skills to the stations of the owner's workflow in Graphitree, a Mac app. A skill covers a station when it does that station's job, so the owner's own skill for that station isn't needed in this repo. Most skills cover one station; many cover none, such as a skill for one library or one file format.")
+        lines.append("")
+        lines.append("Answer with covers: one item per skill, in the order given, with skill (its exact name) and station (a station id from the list, or \"\" when it covers none). Only say a skill covers a station when its description clearly does that station's job.")
+        if asksForJSON { lines.append("Answer with one JSON object and nothing else: {\"covers\": [{\"skill\": string, \"station\": string}]}.") }
+        lines.append("")
+        lines.append("Stations:")
+        for station in workflow.stations {
+            lines.append("- \(station.id): \(station.name). \(station.job) Leaves when \(station.gate)")
+        }
+        lines.append("")
+        lines.append("The repo's skills:")
+        for skill in skills {
+            lines.append("- \(skill.name): \(skill.description.isEmpty ? "(no description)" : skill.description)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static var coverageSchemaObject: [String: Any] {
+        let item: [String: Any] = [
+            "type": "object", "additionalProperties": false,
+            "properties": ["skill": ["type": "string"], "station": ["type": "string"]],
+            "required": ["skill", "station"],
+        ]
+        return ["type": "object", "additionalProperties": false, "properties": ["covers": ["type": "array", "items": item]], "required": ["covers"]]
+    }
+
+    /// The model's guess at which station each of the repo's skills covers, for the owner to check.
+    static func suggestCoverage(
+        _ skills: [WorkflowServing.OwnSkill],
+        workflow: Workflow,
+        engine: ChatEngine,
+        onProcess: @escaping @Sendable (Process) -> Void = { _ in }
+    ) async throws -> [String: String] {
+        guard !skills.isEmpty else { return [:] }
+        let object = try await requestObject(
+            "Which station does each skill cover?", system: { coverageInstructions(workflow, skills: skills, asksForJSON: $0) },
+            schema: coverageSchemaObject, keys: ["covers"], engine: engine, onProcess: onProcess
+        )
+        return coverage(from: object, skills: skills, workflow: workflow)
+    }
+
+    /// Skill name to station id, for skills and stations that exist. A skill that covers none is left out.
+    static func coverage(from object: [String: Any], skills: [WorkflowServing.OwnSkill], workflow: Workflow) -> [String: String] {
+        let names = Set(skills.map(\.name))
+        var result: [String: String] = [:]
+        for item in (object["covers"] as? [[String: Any]]) ?? [] {
+            guard let skill = item["skill"] as? String, names.contains(skill),
+                  let station = item["station"] as? String, workflow.station(station) != nil else { continue }
+            result[skill] = station
+        }
+        return result
     }
 }
