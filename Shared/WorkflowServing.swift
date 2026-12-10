@@ -33,6 +33,12 @@ enum WorkflowServing {
         var madeNoticeFile = false
         /// Lines added to `.git/info/exclude`.
         var excluded: [String] = []
+        /// The repo's path under the root, such as `personal/kiln`, and the id of the purpose skills
+        /// go by, so the links can be kept current without asking whose it is again.
+        var project: String?
+        var skillPurpose: String?
+
+        var purpose: FolderPurpose? { skillPurpose.flatMap { id in FolderPurpose.defaults.first { $0.id == id } } }
     }
 
     struct Book: Codable, Equatable, Sendable {
@@ -123,11 +129,49 @@ enum WorkflowServing {
         }
     }
 
-    /// Rewrites the store from the saved playbook, once any repo is served.
+    /// Rewrites the store from the saved playbook, once any repo is served, and keeps every served
+    /// repo's links current.
     static func refreshStore(outDirectory: URL) {
         guard !load(from: outDirectory).repos.isEmpty else { return }
         let playbook = PlaybookFile.load(from: outDirectory)
-        try? writeStore(workflow: playbook.workflow ?? .standard, playbook: playbook, outDirectory: outDirectory)
+        let workflow = playbook.workflow ?? .standard
+        guard (try? writeStore(workflow: workflow, playbook: playbook, outDirectory: outDirectory)) != nil else { return }
+        keepCurrent(workflow: workflow, playbook: playbook, outDirectory: outDirectory)
+    }
+
+    /// Links each served repo to the skills its stations use now, and takes away links to skills
+    /// they no longer use. Only links change: a notice the person took out stays out, and the
+    /// station each repo's own skills cover stays as they set it. Returns problems by repo.
+    @discardableResult
+    static func keepCurrent(workflow: Workflow, playbook: Playbook, outDirectory: URL) -> [String: [String]] {
+        let store = storeURL(outDirectory)
+        var book = load(from: outDirectory)
+        var problems: [String: [String]] = [:]
+        var changed = false
+        for (path, record) in book.repos.sorted(by: { $0.key < $1.key }) {
+            guard FileManager.default.fileExists(atPath: path) else {
+                problems[path] = ["It isn't there any more."]
+                continue
+            }
+            var plan = self.plan(workflow: workflow, playbook: playbook, repo: path, project: record.project ?? "", purpose: record.purpose,
+                                 own: ownSkills(in: path, store: store), covers: record.covers, store: store)
+            guard !waiting(record, plan: plan).isEmpty else { continue }
+            plan.notice = .present(record.notice ?? Seeds.agentsFile)
+            do {
+                let outcome = try apply(plan, repo: path, covers: record.covers, previous: record)
+                var updated = outcome.record
+                updated.servedAt = record.servedAt
+                updated.project = record.project
+                updated.skillPurpose = record.skillPurpose
+                book.repos[path] = updated
+                changed = true
+                if !outcome.problems.isEmpty { problems[path] = outcome.problems }
+            } catch {
+                problems[path] = [error.localizedDescription]
+            }
+        }
+        if changed { try? save(book, to: outDirectory) }
+        return problems
     }
 
     // MARK: A repo's own skills
@@ -438,7 +482,7 @@ enum WorkflowServing {
     /// After a starter that follows the workflow is written: keeps its served links out of git,
     /// and records the repo as served, so Workflow lists it and Update and Stop Serving work.
     /// AGENTS.md is the repo's own, so Stop Serving takes out only the notice. Returns problems.
-    static func recordStarter(_ items: [Seeds.Item], written: Seeds.WriteResult, repo: String, outDirectory: URL, now: Date = .now) -> [String] {
+    static func recordStarter(_ items: [Seeds.Item], written: Seeds.WriteResult, repo: String, project: String? = nil, purpose: FolderPurpose? = nil, outDirectory: URL, now: Date = .now) -> [String] {
         let linked = Set(written.linked)
         let links = items.filter { $0.isServed && linked.contains($0.path) }.map(\.path)
         let hasNotice = written.written.contains(Seeds.agentsFile) && items.contains { item in
@@ -447,7 +491,7 @@ enum WorkflowServing {
         }
         guard !links.isEmpty || hasNotice else { return [] }
         var problems: [String] = []
-        var record = Repo(servedAt: now, links: links, notice: hasNotice ? Seeds.agentsFile : nil)
+        var record = Repo(servedAt: now, links: links, notice: hasNotice ? Seeds.agentsFile : nil, project: project, skillPurpose: purpose?.id)
         do {
             try setExcluded(links, previous: [], repo: repo)
             record.excluded = links

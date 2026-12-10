@@ -119,7 +119,7 @@ A station can name skills from Playbook › Skills. **Serve to a Repo…** makes
 - The links are listed in the repo's `.git/info/exclude`, so git doesn't see them.
 - A notice is written once into `AGENTS.md`, or into `CLAUDE.md` when that's the only one. It tells AI tools to run `graphitree workflow` or call the MCP tool `get_workflow`, which always answer with the workflow as it is now. Inside a served repo they also say which of its own skills to use where. A repo with no agent file gets an `AGENTS.md` that's also kept out of git.
 - A shared repo (a Work or Client folder, or a remote under someone else's GitHub account) asks you to confirm first, and skills for personal repos only stay out of it.
-- **Update** makes the links match the workflow again after you change it. **Stop Serving…** takes the links and exclude lines away, and the notice too if you haven't changed it.
+- Served repos keep up on their own. Each time the workflow or the Playbook is saved, a skill added to a station is linked in every served repo, and one taken off is unlinked. Only links change: a notice you took out stays out. **Update** remakes a link that broke. **Stop Serving…** takes the links and exclude lines away, and the notice too if you haven't changed it.
 
 Repos you haven't served are left alone, with one exception: a starter (Playbook › Starters) for a repo that's only yours follows the workflow from the start. Skills a station uses are linked instead of copied, its `AGENTS.md` carries the notice, and the repo shows under Served to repos. Every other skill is copied as before, and the repo owns it. A shared repo's starter copies everything; serve it by hand if you want to.
 

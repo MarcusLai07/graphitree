@@ -21,6 +21,8 @@ struct WorkflowView: View {
     @State private var backup = PlaybookBackupSettings()
     /// The Playbook's skills, which stations can name.
     @State private var playbookSkills: [PlaybookSkill] = []
+    /// Goes up after each save, which also brings served repos up to date.
+    @State private var saves = 0
 
     @State private var selected: String?
     @State private var pendingRemoval: String?
@@ -84,7 +86,7 @@ struct WorkflowView: View {
                         routesSection
                     }
                     .disabled(!canSave)
-                    WorkflowServeView(workflow: workflow, canServe: canSave && isLoaded, saveNow: saveNow)
+                    WorkflowServeView(workflow: workflow, canServe: canSave && isLoaded, saved: saves, saveNow: saveNow)
                     WorkflowSkillsView(workflow: workflow)
                 }
                 .disabled(!isLoaded)
@@ -763,6 +765,7 @@ struct WorkflowView: View {
         var book = PlaybookFile.load(from: loadedFrom)
         book.workflow = isCustom ? workflow : nil
         if let error = model.savePlaybook(book, in: loadedFrom) { message = "Couldn't save the workflow: \(error)" }
+        saves += 1
     }
 
     /// Saves an edit that's waiting, so what's served matches what's on screen.

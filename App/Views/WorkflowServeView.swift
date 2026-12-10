@@ -7,6 +7,8 @@ struct WorkflowServeView: View {
     @Environment(AppModel.self) private var model
     let workflow: Workflow
     let canServe: Bool
+    /// Goes up after each save, when served repos have been brought up to date.
+    let saved: Int
     /// Saves an edit that's waiting, so what's served matches what's on screen.
     let saveNow: () -> Void
 
@@ -39,7 +41,7 @@ struct WorkflowServeView: View {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Served to repos").font(.headline)
-                    Text("Repos that follow this workflow. Their AI tools read it with `graphitree workflow` or the MCP tool `get_workflow`, and get Graphitree's skills for the stations their own skills leave empty, as links kept out of git. Nothing is copied in, so a change here reaches them all.")
+                    Text("Repos that follow this workflow. Their AI tools read it with `graphitree workflow` or the MCP tool `get_workflow`, and get Graphitree's skills for the stations their own skills leave empty, as links kept out of git. Nothing is copied in, and the links follow each saved change, so a change here reaches them all.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -58,7 +60,7 @@ struct WorkflowServeView: View {
             }
         }
         .task { await load() }
-        .onChange(of: workflow) { recompute() }
+        .onChange(of: saved) { recompute() }
         .sheet(item: $target) { target in
             WorkflowServeSheet(path: target.path, repo: target.repo, record: target.record, workflow: workflow) { outcome in
                 self.target = nil
@@ -121,10 +123,10 @@ struct WorkflowServeView: View {
                     Text("shared").font(.caption).foregroundStyle(Palette.coral)
                 }
                 Spacer(minLength: 8)
-                if !row.waiting.isEmpty || !row.broken.isEmpty {
+                if !row.broken.isEmpty {
                     Button("Update") { update(row) }
                         .buttonStyle(GoldButtonStyle())
-                        .help("Make the links match the workflow again")
+                        .help("Make the broken links again")
                 }
                 Button("Change…") { target = Target(path: row.path, repo: row.repo, record: row.record) }
                     .buttonStyle(SoftButtonStyle())
@@ -138,13 +140,13 @@ struct WorkflowServeView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !row.broken.isEmpty {
-                Text("Broken: " + row.broken.joined(separator: ", ") + ". Update makes them again.")
+                Text("Broken: " + row.broken.joined(separator: ", ") + ". Update makes them again, unless something else is there now.")
                     .font(.callout)
                     .foregroundStyle(Palette.coral)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !row.waiting.isEmpty {
-                Text("Waiting: " + row.waiting.joined(separator: ". ") + ".")
+                Text("When the workflow is saved: " + row.waiting.joined(separator: ". ") + ".")
                     .font(.callout)
                     .foregroundStyle(Palette.gold)
                     .fixedSize(horizontal: false, vertical: true)
@@ -193,7 +195,7 @@ struct WorkflowServeView: View {
 
     private func update(_ row: Row) {
         saveNow()
-        message = WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, plan: row.plan, covers: row.record.covers, previous: row.record)
+        message = WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, repo: row.repo, plan: row.plan, covers: row.record.covers, previous: row.record)
             ?? "Updated \(row.repo.path)."
         recompute()
     }
@@ -217,13 +219,16 @@ struct WorkflowServeView: View {
 enum WorkflowServeActions {
     /// Writes the skills the workflow uses, makes the plan so, and records the repo. Returns what
     /// went wrong, or nil.
-    static func serve(model: AppModel, workflow: Workflow, path: String, plan: WorkflowServing.Plan, covers: [String: String], previous: WorkflowServing.Repo?) -> String? {
+    static func serve(model: AppModel, workflow: Workflow, path: String, repo: Seeds.Repo, plan: WorkflowServing.Plan, covers: [String: String], previous: WorkflowServing.Repo?) -> String? {
         let out = model.outDirectory
         do {
             try WorkflowServing.writeStore(workflow: workflow, playbook: PlaybookFile.load(from: model.playbookDirectory), outDirectory: out)
             let outcome = try WorkflowServing.apply(plan, repo: path, covers: covers, previous: previous)
             var book = WorkflowServing.load(from: out)
-            book.repos[path] = outcome.record
+            var record = outcome.record
+            record.project = repo.path
+            record.skillPurpose = repo.skillPurpose?.id
+            book.repos[path] = record
             try WorkflowServing.save(book, to: out)
             return outcome.problems.isEmpty ? nil : outcome.problems.joined(separator: " ")
         } catch {
@@ -478,7 +483,7 @@ struct WorkflowServeSheet: View {
         stopSuggesting()
         beforeServing()
         replan()
-        let problem = WorkflowServeActions.serve(model: model, workflow: workflow, path: path, plan: plan, covers: covers, previous: record)
+        let problem = WorkflowServeActions.serve(model: model, workflow: workflow, path: path, repo: repo, plan: plan, covers: covers, previous: record)
         close(problem ?? (record == nil ? "Served the workflow to \(repo.path)." : "Updated \(repo.path)."))
     }
 

@@ -328,3 +328,74 @@ func workflowStarterChecks() throws {
     let glazeItems = Seeds.starter(for: glaze, root: root.path, purpose: .personal, playbook: book, tools: tools, served: store)
     check(glazeItems.filter(\.isServed).allSatisfy(\.isTaken), "a served skill whose folder is there is left alone, Claude Code's link too")
 }
+
+/// Served repos follow each saved change to which skills the stations use.
+func workflowKeepCurrentChecks() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent("graphitree-keep-current-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: root) }
+    let out = root.appendingPathComponent("graphify-out")
+    try manager.createDirectory(at: out, withIntermediateDirectories: true)
+    let store = WorkflowServing.storeURL(out)
+    let repo = root.appendingPathComponent("personal/kiln").path
+    try manager.createDirectory(atPath: repo, withIntermediateDirectories: true)
+    _ = try ProcessRunner.run("/usr/bin/git", ["init", "-q", repo], timeout: 30)
+
+    func skill(_ name: String, reach: PlaybookSkill.Reach = .everywhere) -> PlaybookSkill {
+        var skill = PlaybookSkill(name: name)
+        skill.description = "What \(name) is for."
+        skill.body = "Steps."
+        skill.reach = reach
+        return skill
+    }
+    var book = Playbook()
+    book.skills = [skill("write-spec"), skill("plan-slices"), skill("kiln-habits", reach: .personal)]
+    var workflow = Workflow.standard
+    func use(_ station: String, _ names: [String]) {
+        if let index = workflow.index(of: station) { workflow.stations[index].skills = names }
+        book.workflow = workflow
+    }
+    use("shape", ["write-spec"])
+    try PlaybookFile.save(book, to: out)
+
+    try WorkflowServing.writeStore(workflow: workflow, playbook: book, outDirectory: out)
+    let plan = WorkflowServing.plan(workflow: workflow, playbook: book, repo: repo, project: "personal/kiln", purpose: .personal, own: [], covers: [:], store: store)
+    var record = try WorkflowServing.apply(plan, repo: repo, covers: [:], previous: nil, now: Date(timeIntervalSince1970: 1_800_000_000)).record
+    record.project = "personal/kiln"
+    record.skillPurpose = FolderPurpose.personal.id
+    var serving = WorkflowServing.Book()
+    serving.repos[WorkflowServing.standard(repo)] = record
+    try WorkflowServing.save(serving, to: out)
+    expectEqual(WorkflowServing.load(from: out).repos.values.first?.purpose?.id, "personal", "a served repo remembers the purpose its skills go by")
+
+    use("plan", ["plan-slices"])
+    use("build", ["kiln-habits"])
+    try PlaybookFile.save(book, to: out)
+    WorkflowServing.refreshStore(outDirectory: out)
+    check(WorkflowServing.exists(repo + "/.agents/skills/plan-slices") && WorkflowServing.exists(repo + "/.claude/skills/plan-slices"), "a skill added to a station reaches the served repo when it's saved")
+    check(WorkflowServing.exists(repo + "/.agents/skills/kiln-habits"), "a skill for personal repos reaches a personal one")
+    let current = WorkflowServing.load(from: out).repos[WorkflowServing.standard(repo)]
+    check(current?.links.contains(".agents/skills/plan-slices") == true && current?.project == "personal/kiln" && current?.servedAt == record.servedAt, "the record follows, keeping what it knew")
+    let exclude = (try? String(contentsOf: try WorkflowServing.excludeURL(repo: repo), encoding: .utf8)) ?? ""
+    check(exclude.contains("/.agents/skills/plan-slices\n"), "and the new links are kept out of git")
+
+    try manager.removeItem(atPath: repo + "/AGENTS.md")
+    use("shape", [])
+    try PlaybookFile.save(book, to: out)
+    WorkflowServing.refreshStore(outDirectory: out)
+    check(!WorkflowServing.exists(repo + "/.agents/skills/write-spec") && !WorkflowServing.exists(repo + "/.claude/skills/write-spec"), "a skill taken off its station leaves the served repo")
+    check(!WorkflowServing.exists(repo + "/AGENTS.md"), "keeping links current never writes the notice back")
+
+    serving = WorkflowServing.load(from: out)
+    serving.repos["/made/up/gone"] = WorkflowServing.Repo(servedAt: record.servedAt)
+    try WorkflowServing.save(serving, to: out)
+    let problems = WorkflowServing.keepCurrent(workflow: workflow, playbook: book, outDirectory: out)
+    expectEqual(problems["/made/up/gone"], ["It isn't there any more."], "a served repo that's gone is reported, not fixed")
+    expectEqual(problems[WorkflowServing.standard(repo)], nil, "and a repo that's current is left alone")
+
+    let older = #"{"servedAt":"2027-01-15T08:00:00Z","covers":{},"links":[],"madeNoticeFile":false,"excluded":[]}"#
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let read = try decoder.decode(WorkflowServing.Repo.self, from: Data(older.utf8))
+    check(read.project == nil && read.purpose == nil, "a record saved before purposes were kept still reads")
+}
