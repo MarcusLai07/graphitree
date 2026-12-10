@@ -399,3 +399,94 @@ func workflowKeepCurrentChecks() throws {
     let read = try decoder.decode(WorkflowServing.Repo.self, from: Data(older.utf8))
     check(read.project == nil && read.purpose == nil, "a record saved before purposes were kept still reads")
 }
+
+/// Finished skills come into the Playbook from a folder, each on the station that uses it.
+func workflowSkillImportChecks() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent("graphitree-skill-import-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: root) }
+    func write(_ text: String, _ path: String) throws {
+        let url = root.appendingPathComponent(path)
+        try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+    try write("---\nname: write-spec\ndescription: Write the design before building.\n---\n\nSay the problem first.\n", "made/write-spec/SKILL.md")
+    try write("Fill in each heading.\n", "made/write-spec/templates/spec.md")
+    try Data([0x89, 0x50, 0x00, 0x01]).write(to: root.appendingPathComponent("made/write-spec/diagram.png"))
+    try write("---\nname: plan-slices\ndescription: Cut approved work into slices.\n---\n\nOne check per slice.\n", "made/plan-slices/SKILL.md")
+    try write("Notes, not a skill.\n", "made/notes/readme.md")
+
+    let found = WorkflowSkillImport.find(in: root.appendingPathComponent("made").path, source: "made")
+    expectEqual(found.map(\.skill.name), ["plan-slices", "write-spec"], "a folder of skills gives each one, and skips folders without a SKILL.md")
+    let spec = found.first { $0.skill.name == "write-spec" }
+    expectEqual(spec?.skill.description, "Write the design before building.", "a found skill keeps its description")
+    expectEqual(spec?.skill.body, "Say the problem first.", "and its text")
+    expectEqual(spec?.skill.files, [SkillFile(path: "templates/spec.md", text: "Fill in each heading.\n")], "and its other text files")
+    expectEqual(spec?.leftOut, ["diagram.png"], "a file that isn't text is left behind, and said so")
+    check(spec?.skill.drafted == false && spec?.skill.source == "made", "an added skill is ready, with where it came from")
+    expectEqual(WorkflowSkillImport.find(in: root.appendingPathComponent("made/write-spec").path, source: "made").map(\.skill.name), ["write-spec"],
+                "a skill's own folder gives that skill")
+
+    // A repo: its skills folders are read, a skill linked into two counts once, and served links aren't its own.
+    let out = root.appendingPathComponent("graphify-out")
+    let store = WorkflowServing.storeURL(out)
+    try write("---\nname: kiln-review\ndescription: Review a change.\n---\n\nCheck it.\n", "repo/.agents/skills/kiln-review/SKILL.md")
+    try manager.createDirectory(at: root.appendingPathComponent("repo/.claude/skills"), withIntermediateDirectories: true)
+    try manager.createSymbolicLink(atPath: root.appendingPathComponent("repo/.claude/skills/kiln-review").path, withDestinationPath: "../../.agents/skills/kiln-review")
+    try write("---\nname: served-one\ndescription: Graphitree's.\n---\n\nServed.\n", "graphify-out/served/skills/served-one/SKILL.md")
+    try manager.createSymbolicLink(atPath: root.appendingPathComponent("repo/.agents/skills/served-one").path, withDestinationPath: store.appendingPathComponent("served-one").path)
+    let inRepo = WorkflowSkillImport.find(in: root.appendingPathComponent("repo").path, source: "personal/kiln", store: store)
+    expectEqual(inRepo.map(\.skill.name), ["kiln-review"], "a repo gives its own skills once, and not the ones Graphitree serves it")
+    expectEqual(inRepo.first?.path, ".agents/skills/kiln-review", "with where each one is")
+
+    try write("---\nname: Release Notes\ndescription: Write release notes.\n---\n\nList the changes.\n", "odd/release/SKILL.md")
+    expectEqual(WorkflowSkillImport.find(in: root.appendingPathComponent("odd").path, source: "odd").first?.skill.name, "release",
+                "a name the standard doesn't allow falls back to the folder's name")
+
+    // Adding: new skills go in and on their stations; a name that's taken is kept unless replaced.
+    var book = Playbook()
+    var older = PlaybookSkill(name: "plan-slices")
+    older.description = "An older version."
+    older.reach = .personal
+    book.skills = [older]
+    var workflow = Workflow.standard
+    if let index = workflow.index(of: "shape") { workflow.stations[index].skills = ["write-spec"] }
+    let kept = WorkflowSkillImport.add(found, stations: ["write-spec": "shape", "plan-slices": "plan"], replacing: [], to: book, workflow: workflow)
+    expectEqual(kept.added, ["write-spec"], "a new skill is added")
+    expectEqual(kept.kept, ["plan-slices"], "a skill the Playbook has is kept unless replaced")
+    expectEqual(kept.playbook.skills.first { $0.name == "plan-slices" }?.description, "An older version.", "so its text stays as it was")
+    expectEqual(kept.workflow.station("shape")?.skills, ["write-spec"], "a station that names the skill already doesn't name it twice")
+    expectEqual(kept.workflow.station("plan")?.skills, ["plan-slices"], "the kept skill still goes on the station picked")
+    let replaced = WorkflowSkillImport.add(found, stations: [:], replacing: ["plan-slices"], to: book, workflow: workflow)
+    let swapped = replaced.playbook.skills.first { $0.name == "plan-slices" }
+    check(swapped?.description == "Cut approved work into slices." && swapped?.id == older.id && swapped?.reach == .personal,
+          "replacing takes the new text and keeps the Playbook's id and reach")
+    expectEqual(replaced.workflow, workflow, "with no station picked, the line doesn't change")
+    expectEqual(WorkflowSkillImport.summary(kept, stations: ["write-spec": "shape", "plan-slices": "plan"]),
+                "Added write-spec to the Playbook, kept the Playbook's plan-slices. On stations now: write-spec at Shape and plan-slices at Plan.",
+                "what was added, kept and placed, in words")
+    expectEqual(WorkflowSkillImport.summary(replaced, stations: [:]),
+                "Added write-spec to the Playbook, replaced plan-slices. None is on a station, so they go only into new repos' starters.",
+                "and when none is on a station")
+
+    // From the folder to a served repo: once added and saved, the repo gets the skill on its station.
+    try manager.createDirectory(at: out, withIntermediateDirectories: true)
+    let served = root.appendingPathComponent("personal/glaze").path
+    try manager.createDirectory(atPath: served, withIntermediateDirectories: true)
+    _ = try ProcessRunner.run("/usr/bin/git", ["init", "-q", served], timeout: 30)
+    var serving = WorkflowServing.Book()
+    serving.repos[WorkflowServing.standard(served)] = WorkflowServing.Repo(servedAt: Date(timeIntervalSince1970: 1_800_000_000), project: "personal/glaze", skillPurpose: "personal")
+    try WorkflowServing.save(serving, to: out)
+    var saved = kept.playbook
+    saved.workflow = kept.workflow
+    try PlaybookFile.save(saved, to: out)
+    WorkflowServing.refreshStore(outDirectory: out)
+    let linked = try? String(contentsOfFile: served + "/.agents/skills/write-spec/templates/spec.md", encoding: .utf8)
+    expectEqual(linked, "Fill in each heading.\n", "an added skill on a station reaches a served repo, files and all")
+
+    for kind in WorkflowPrompts.Kind.allCases {
+        check(WorkflowPrompts.prompt(kind, for: .standard).contains("\"\(WorkflowPrompts.addSkillsName)\""), "\(kind.title): says how finished skills come into the Playbook")
+    }
+    check(WorkflowChat.coverageInstructions(.standard, skills: [], asksForJSON: false, forPlaybook: true).contains("adding to their Playbook"),
+          "Suggest Stations asks which station uses a skill being added")
+}

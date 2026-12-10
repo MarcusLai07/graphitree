@@ -87,7 +87,7 @@ struct WorkflowView: View {
                     }
                     .disabled(!canSave)
                     WorkflowServeView(workflow: workflow, canServe: canSave && isLoaded, saved: saves, saveNow: saveNow)
-                    WorkflowSkillsView(workflow: workflow)
+                    WorkflowSkillsView(workflow: workflow, playbookSkills: playbookSkills, canAdd: canSave && isLoaded, add: addSkills)
                 }
                 .disabled(!isLoaded)
                 .padding(18)
@@ -766,6 +766,33 @@ struct WorkflowView: View {
         book.workflow = isCustom ? workflow : nil
         if let error = model.savePlaybook(book, in: loadedFrom) { message = "Couldn't save the workflow: \(error)" }
         saves += 1
+    }
+
+    /// Adds skills to the Playbook and names each on its station, in one save, so served repos get
+    /// them at once. playbook.json is read again first, so nothing else in it changes.
+    private func addSkills(_ chosen: [WorkflowSkillImport.Found], stations: [String: String], replacing: Set<String>) -> String {
+        guard canSave, let loadedFrom else { return "Nothing was added: the workflow can't be saved right now." }
+        saveNow()
+        guard !PlaybookFile.isUnreadable(in: loadedFrom) else {
+            canSave = false
+            return "Nothing was added: Graphitree can't read \(PlaybookFile.jsonName) any more. Open the Playbook to see what happened."
+        }
+        var book = PlaybookFile.load(from: loadedFrom)
+        let outcome = WorkflowSkillImport.add(chosen, stations: stations, replacing: replacing, to: book, workflow: workflow)
+        let changesLine = outcome.workflow != workflow
+        book.skills = outcome.playbook.skills
+        book.workflow = changesLine || isCustom ? outcome.workflow : nil
+        if let error = model.savePlaybook(book, in: loadedFrom) { return "Nothing was added: \(error)" }
+        if changesLine {
+            workflow = outcome.workflow
+            isCustom = true
+            // Undoing an earlier change now would take these skills off their stations too.
+            undo = nil
+        }
+        isDirty = true
+        playbookSkills = book.skills
+        saves += 1
+        return WorkflowSkillImport.summary(outcome, stations: stations)
     }
 
     /// Saves an edit that's waiting, so what's served matches what's on screen.

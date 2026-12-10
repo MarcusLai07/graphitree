@@ -18,7 +18,8 @@ import SwiftUI
 // `-playbookOpen <library name>` to open its card, or `-playbookReview YES` to start reviewing drafts.
 // For the workflow: `-workflowStation <id>` opens a station, and `-workflowSample YES` shows a made-up
 // change in the preview, without asking a model. `serve` renders the sheet for serving the workflow to a
-// made-up repo, with made-up skills, in a temporary folder that's removed after. `-settle 6` is how many seconds to let the panel load, and
+// made-up repo, with made-up skills, in a temporary folder that's removed after. `skillimport` renders adding
+// made-up skills from a temporary folder to the Playbook. `-settle 6` is how many seconds to let the panel load, and
 // `-height 2000` makes the picture taller for long panels. Graphitree's
 // saved settings are read but never written: the tool writes only to its own defaults.
 
@@ -48,7 +49,7 @@ func shoot() async throws {
         throw ShotError(message: "usage: GraphitreeShots <window|firstrun|build|folders|playbook|agents|browse> <out.png> [-key value …]")
     }
     let panel: ShellPanel
-    if arguments[1] == "move" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" {
+    if arguments[1] == "move" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" || arguments[1] == "skillimport" {
         try await shootSheet(arguments[1], output: URL(fileURLWithPath: arguments[2]))
         return
     }
@@ -215,6 +216,25 @@ func shootSheet(_ kind: String, output: URL) async throws {
         cleanUp = sample.folder
         view = AnyView(WorkflowServeSheet(path: sample.repo, repo: Seeds.Repo(path: "personal/kiln", folder: "personal", purpose: .personal, state: .notSetUp, isNew: false),
                                           record: nil, workflow: sample.workflow, done: { _ in }, beforeServing: {}, sample: sample.playbook))
+    } else if kind == "skillimport" {
+        let sample = try ServeSample.make()
+        cleanUp = sample.folder
+        let made = sample.folder.appendingPathComponent("made")
+        for (name, about, extra) in [("write-spec", "Write the design before building: the problem, the options and the one picked.", "templates/spec.md"),
+                                     ("review-pass", "Review a change against the plan before it merges.", ""),
+                                     ("kiln-firing", "Firing schedules for the kiln's controller.", "")] {
+            let folder = made.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try "---\nname: \(name)\ndescription: \(about)\n---\n\nSteps.\n".write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+            if !extra.isEmpty {
+                try FileManager.default.createDirectory(at: folder.appendingPathComponent(extra).deletingLastPathComponent(), withIntermediateDirectories: true)
+                try "Fill in each heading.\n".write(to: folder.appendingPathComponent(extra), atomically: true, encoding: .utf8)
+            }
+        }
+        var workflow = Workflow.standard
+        if let index = workflow.index(of: "shape") { workflow.stations[index].skills = ["write-spec"] }
+        view = AnyView(WorkflowSkillImportSheet(folder: made, workflow: workflow, playbookSkills: sample.playbook.skills.filter { $0.name == "review-pass" },
+                                                add: { _, _, _ in "" }, done: { _ in }))
     } else if kind == "usagesettings" {
         view = AnyView(UsageSettingsView())
     } else if kind == "claudesignin" {
@@ -231,7 +251,7 @@ func shootSheet(_ kind: String, output: URL) async throws {
         view = AnyView(NewFolderSheet(initialName: defaults.string(forKey: "folderName") ?? "", initialRule: defaults.string(forKey: "folderRule") ?? "") { _ in })
     }
     let height = defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : (kind == "claudesignin" ? 400 : 720)
-    let size = NSSize(width: kind == "serve" ? 640 : kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
+    let size = NSSize(width: kind == "serve" || kind == "skillimport" ? 640 : kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
                       height: kind == "labels" ? 520 : (kind == "usagesettings" ? 640 : height))
     let root = view
         .environment(model)

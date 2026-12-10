@@ -2379,6 +2379,7 @@ try workflowChecks()
 try workflowServingChecks()
 try workflowStarterChecks()
 try workflowKeepCurrentChecks()
+try workflowSkillImportChecks()
 
 // MARK: - AI connections
 

@@ -282,9 +282,15 @@ enum WorkflowChat {
 
     // MARK: Which station a repo's own skills cover
 
-    static func coverageInstructions(_ workflow: Workflow, skills: [WorkflowServing.OwnSkill], asksForJSON: Bool) -> String {
+    /// `forPlaybook` is for skills the owner is adding to the Playbook, where the station is the one
+    /// that uses the skill, rather than a repo's own skills, which cover a station.
+    static func coverageInstructions(_ workflow: Workflow, skills: [WorkflowServing.OwnSkill], asksForJSON: Bool, forPlaybook: Bool = false) -> String {
         var lines: [String] = []
-        lines.append("You match a code repo's own AI skills to the stations of the owner's workflow in Graphitree, a Mac app. A skill covers a station when it does that station's job, so the owner's own skill for that station isn't needed in this repo. Most skills cover one station; many cover none, such as a skill for one library or one file format.")
+        if forPlaybook {
+            lines.append("You match AI skills the owner is adding to their Playbook in Graphitree, a Mac app, to the stations of their workflow. A skill fits a station when it does that station's job: every repo that follows the workflow then gets it at that station. Most skills fit one station; many fit none, such as a skill for one library or one file format.")
+        } else {
+            lines.append("You match a code repo's own AI skills to the stations of the owner's workflow in Graphitree, a Mac app. A skill covers a station when it does that station's job, so the owner's own skill for that station isn't needed in this repo. Most skills cover one station; many cover none, such as a skill for one library or one file format.")
+        }
         lines.append("")
         lines.append("Answer with covers: one item per skill, in the order given, with skill (its exact name) and station (a station id from the list, or \"\" when it covers none). Only say a skill covers a station when its description clearly does that station's job.")
         if asksForJSON { lines.append("Answer with one JSON object and nothing else: {\"covers\": [{\"skill\": string, \"station\": string}]}.") }
@@ -294,7 +300,7 @@ enum WorkflowChat {
             lines.append("- \(station.id): \(station.name). \(station.job) Leaves when \(station.gate)")
         }
         lines.append("")
-        lines.append("The repo's skills:")
+        lines.append(forPlaybook ? "The skills:" : "The repo's skills:")
         for skill in skills {
             lines.append("- \(skill.name): \(skill.description.isEmpty ? "(no description)" : skill.description)")
         }
@@ -314,12 +320,13 @@ enum WorkflowChat {
     static func suggestCoverage(
         _ skills: [WorkflowServing.OwnSkill],
         workflow: Workflow,
+        forPlaybook: Bool = false,
         engine: ChatEngine,
         onProcess: @escaping @Sendable (Process) -> Void = { _ in }
     ) async throws -> [String: String] {
         guard !skills.isEmpty else { return [:] }
         let object = try await requestObject(
-            "Which station does each skill cover?", system: { coverageInstructions(workflow, skills: skills, asksForJSON: $0) },
+            "Which station does each skill cover?", system: { coverageInstructions(workflow, skills: skills, asksForJSON: $0, forPlaybook: forPlaybook) },
             schema: coverageSchemaObject, keys: ["covers"], engine: engine, onProcess: onProcess
         )
         return coverage(from: object, skills: skills, workflow: workflow)

@@ -30,6 +30,8 @@ enum WorkflowPrompts {
 
     /// The name of the box that takes a pasted request, as the prompts call it.
     static let changeBoxName = "Change the workflow"
+    /// The button that brings finished skills into the Playbook, each on its station.
+    static let addSkillsName = "Add Skills from a Folder…"
 
     static func prompt(_ kind: Kind, for workflow: Workflow) -> String {
         switch kind {
@@ -74,7 +76,7 @@ enum WorkflowPrompts {
         1. Ask me where to look: a skills marketplace or repo I name, skills already on this machine, or your own suggestions. Don't install anything yet.
         2. Read each candidate's SKILL.md and its licence before recommending it. For each, give me one line: what it does, which station it fits, and anything it does without asking, such as pushing, deploying or deleting.
         3. Show me a table of my stations with the skills that fit each, and mark the stations with none.
-        4. Ask where to install the ones I pick (this repo only, or my user level for every repo) and for which AI tools. Install only what I pick, and leave each skill's text as it is. Where a skill and this repo's own instructions or skills disagree, the repo's own win: tell me where that happens.
+        4. Ask where to install the ones I pick: this repo only, my user level for every repo, or a folder for Graphitree, which adds them to my Playbook with "\(addSkillsName)" and serves each one to every repo that follows this workflow, at the station I pick. Ask for which AI tools too. Install only what I pick, each in its own folder with its SKILL.md and files, and leave each skill's text as it is. Where a skill and this repo's own instructions or skills disagree, the repo's own win: tell me where that happens.
         5. Check that each installed skill loads, and tell me how you checked.
         6. Then ask whether my workflow should change to fit the skills I picked: a station they expect that my line doesn't have, a gate they draw differently, or steps inside a station. If I want changes, write them as one short request I can paste into Graphitree's "\(changeBoxName)" box. Don't edit the skills to fit the workflow, and don't edit Graphitree's files.
 
@@ -95,7 +97,7 @@ enum WorkflowPrompts {
         4. Test after, with the same tasks. If my version drops a behaviour the original had, put it back or tell me why it's gone.
         5. Keep a rule that changes nothing as a floor. A line that makes no difference on today's model stays, for weaker models and other agents. Remove one only when a test shows it does harm, and note the no-ops in the test notes.
         6. Keep it generic and credited. No names, paths or text from other projects; examples use made-up names. The description says when to use the skill. Record where it came from, and keep its licence notice. Text under a share-alike licence is for reading only: take ideas from it in your own words, never its text.
-        7. Show me the diff, the cuts and the test results before saving the skill where I keep my skills.
+        7. Show me the diff, the cuts and the test results before saving the skill where I keep my skills, in its own folder with its SKILL.md and files. Tell me that folder: I add it to my Playbook in Graphitree with "\(addSkillsName)" and pick its station, and every repo that follows this workflow gets it.
         8. Then ask whether my workflow should change to fit the skills: a station they expect that my line doesn't have, a gate they draw differently, or steps inside a station. If I want changes, write them as one short request I can paste into Graphitree's "\(changeBoxName)" box. Don't edit Graphitree's files.
 
         Don't commit or push anything.

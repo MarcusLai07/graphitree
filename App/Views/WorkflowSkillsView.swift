@@ -7,12 +7,24 @@ import SwiftUI
 struct WorkflowSkillsView: View {
     @Environment(AppModel.self) private var model
     let workflow: Workflow
+    let playbookSkills: [PlaybookSkill]
+    let canAdd: Bool
+    /// Adds skills to the Playbook, each on its station, and returns what to tell the person.
+    let add: ([WorkflowSkillImport.Found], [String: String], Set<String>) -> String
+
+    /// What a folder is being picked for.
+    private enum FolderUse: Equatable {
+        case start(WorkflowPrompts.Kind)
+        case addSkills
+    }
 
     @State private var shown: Set<WorkflowPrompts.Kind> = []
     /// The person's own edits to a prompt. Without one, the prompt follows the workflow.
     @State private var edited: [WorkflowPrompts.Kind: String] = [:]
     @State private var copied: WorkflowPrompts.Kind?
-    @State private var choosingFolderFor: WorkflowPrompts.Kind?
+    @State private var choosingFolder: FolderUse?
+    @State private var importing: PickedFolder?
+    @State private var addedNote: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -26,11 +38,46 @@ struct WorkflowSkillsView: View {
             ForEach(WorkflowPrompts.Kind.allCases) { kind in
                 card(kind)
             }
+            addCard
         }
-        .fileImporter(isPresented: Binding(get: { choosingFolderFor != nil }, set: { if !$0 { choosingFolderFor = nil } }), allowedContentTypes: [.folder]) { result in
-            if case .success(let folder) = result, let kind = choosingFolderFor { start(kind, in: folder) }
-            choosingFolderFor = nil
+        .fileImporter(isPresented: Binding(get: { choosingFolder != nil }, set: { if !$0 { choosingFolder = nil } }), allowedContentTypes: [.folder]) { result in
+            if case .success(let folder) = result {
+                switch choosingFolder {
+                case .start(let kind): start(kind, in: folder)
+                case .addSkills: importing = PickedFolder(url: folder)
+                case nil: break
+                }
+            }
+            choosingFolder = nil
         }
+        .sheet(item: $importing) { picked in
+            WorkflowSkillImportSheet(folder: picked.url, workflow: workflow, playbookSkills: playbookSkills, add: add) { message in
+                importing = nil
+                if let message { addedNote = message }
+            }
+        }
+    }
+
+    /// Where finished skills come back: into the Playbook, each on the station that uses it.
+    private var addCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Bring finished skills in").font(.body.weight(.semibold))
+                    Text("When your tool has saved the skills you picked or made, add them to your Playbook and pick the station each one is for. Every repo that follows this workflow gets them, and a change to one reaches them all.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button("Add Skills from a Folder…") { choosingFolder = .addSkills }
+                    .buttonStyle(SoftButtonStyle())
+                    .disabled(!canAdd)
+                    .help("Pick a skill's folder, a folder of skills, or a repo, and check each one before it's added")
+            }
+            if let addedNote {
+                Text(addedNote).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .modifier(RowCard(padding: 14))
     }
 
     private func card(_ kind: WorkflowPrompts.Kind) -> some View {
@@ -48,7 +95,7 @@ struct WorkflowSkillsView: View {
                     }
                     Button(copied == kind ? "Copied" : "Copy") { copy(kind) }
                     if claudeCommand != nil {
-                        Button("Start in Terminal…") { choosingFolderFor = kind }
+                        Button("Start in Terminal…") { choosingFolder = .start(kind) }
                             .help("Pick the repo or folder, and Terminal opens Claude Code there with this prompt")
                     }
                 }
