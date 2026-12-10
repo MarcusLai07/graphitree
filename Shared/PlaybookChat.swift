@@ -649,7 +649,7 @@ enum PlaybookChat {
         return parseLoose((message["content"] as? String) ?? "")
     }
 
-    private static func post(_ address: String, headers: [String: String], body: [String: Any]) async throws -> (Int, [String: Any]) {
+    static func post(_ address: String, headers: [String: String], body: [String: Any]) async throws -> (Int, [String: Any]) {
         guard let url = URL(string: address) else { throw PlaybookError(message: "The server address \(address) isn't valid.") }
         var request = URLRequest(url: url, timeoutInterval: 300)
         request.httpMethod = "POST"
@@ -661,7 +661,7 @@ enum PlaybookChat {
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, object)
     }
 
-    private static func apiError(_ object: [String: Any], status: Int) -> String {
+    static func apiError(_ object: [String: Any], status: Int) -> String {
         if let error = object["error"] as? [String: Any], let message = error["message"] as? String { return "The model's server said: \(message)" }
         if let message = object["error"] as? String { return "The model's server said: \(message)" }
         return "The model's server answered with HTTP \(status)."

@@ -606,9 +606,11 @@ final class AppModel {
 
     /// Opens Terminal on a command that needs the person, such as signing in through the browser.
     /// A small script file is opened rather than Terminal scripted, so no permission is asked.
-    func runInTerminal(_ command: String) {
-        let script = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-sign-in.command")
-        let text = "#!/bin/zsh -l\nclear\n\(command)\necho\necho 'Done. Go back to Graphitree, which checks again.'\n"
+    /// `closing` is shown once the command ends; nil shows nothing.
+    func runInTerminal(_ command: String, name: String = "graphitree-sign-in", closing: String? = "Done. Go back to Graphitree, which checks again.") {
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).command")
+        var text = "#!/bin/zsh -l\nclear\n\(command)\n"
+        if let closing { text += "echo\necho \(UpdateAgent.shellQuoted(closing))\n" }
         do {
             try text.write(to: script, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)

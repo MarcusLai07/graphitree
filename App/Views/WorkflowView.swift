@@ -1,0 +1,740 @@
+import SwiftUI
+
+/// The workflow: how work moves from idea to production, as one line of stations the person can
+/// change by hand or by asking their AI model. It's saved in playbook.json, so it's backed up with
+/// the playbook and stays with this graph.
+struct WorkflowView: View {
+    @Environment(AppModel.self) private var model
+    let openModels: () -> Void
+
+    @State private var workflow = Workflow.standard
+    /// False while the workflow is Graphitree's default, which isn't written to playbook.json.
+    @State private var isCustom = false
+    /// The graph folder the workflow came from. Saves go back there.
+    @State private var loadedFrom: URL?
+    @State private var isLoaded = false
+    /// False when playbook.json can't be read: saving would set it aside, so nothing is saved.
+    @State private var canSave = true
+    @State private var message: String?
+    @State private var saveTask: Task<Void, Never>?
+    @State private var isDirty = false
+    @State private var backup = PlaybookBackupSettings()
+
+    @State private var selected: String?
+    @State private var pendingRemoval: String?
+    @State private var isConfirmingReset = false
+
+    // Changing it by prompt
+    @State private var request = ""
+    @FocusState private var isTyping: Bool
+    @State private var isAsking = false
+    @State private var askStarted: Date?
+    @State private var askTask: Task<Void, Never>?
+    @State private var askProcess: ChatProcess?
+    @State private var askError: String?
+    @State private var proposal: WorkflowProposal?
+    /// The workflow the proposal was made from, to tell when it changed while the model answered.
+    @State private var proposalBase: Workflow?
+    @State private var undo: UndoPoint?
+
+    private struct UndoPoint {
+        let workflow: Workflow
+        let wasCustom: Bool
+        /// What was done, shown beside Undo.
+        var done = "Applied."
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PanelHeader(title: "Workflow", subtitle: "How work moves from idea to production") {
+                if isCustom {
+                    Button("Reset…") { isConfirmingReset = true }
+                        .buttonStyle(SoftButtonStyle())
+                        .disabled(!canSave)
+                        .help("Put Graphitree's default workflow back")
+                }
+            }
+            Rectangle().fill(Palette.hairline).frame(height: 1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(isCustom
+                             ? "Your workflow. Click a station to change it, or ask your AI model to change it for you."
+                             : "Graphitree's default workflow, with no skills in it. Make it yours: click a station to change it, or ask your AI model to change it for you.")
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let message {
+                            Text(message).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    WorkflowLineView(workflow: workflow, selected: selected) { id in
+                        withAnimation(.easeOut(duration: 0.15)) { selected = selected == id ? nil : id }
+                    }
+                    .padding(.vertical, 10)
+                    .cardSurface()
+                    if let id = selected, workflow.station(id) != nil {
+                        stationEditor(id).disabled(!canSave)
+                    }
+                    changeBox
+                    Group {
+                        entriesSection
+                        returnsSection
+                        routesSection
+                    }
+                    .disabled(!canSave)
+                    WorkflowSkillsView(workflow: workflow)
+                }
+                .disabled(!isLoaded)
+                .padding(18)
+                .frame(maxWidth: 1080, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .task { await load() }
+        .onDisappear { finishEditing() }
+        .confirmationDialog("Put Graphitree's default workflow back?", isPresented: $isConfirmingReset) {
+            Button("Reset Workflow", role: .destructive) { reset() }
+        } message: {
+            Text("Your stations, ways in, paths back and routes are replaced by the default. Undo brings yours back until you close Workflow.")
+        }
+        .confirmationDialog(removalTitle, isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
+            Button("Remove", role: .destructive) {
+                if let id = pendingRemoval { remove(id) }
+            }
+        } message: {
+            Text(removalMessage)
+        }
+    }
+
+    // MARK: - A station
+
+    private func stationEditor(_ id: String) -> some View {
+        let index = workflow.index(of: id) ?? 0
+        let station = workflow.stations[index]
+        let entries = workflow.entries(at: id)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Text("Station \(index + 1) of \(workflow.stations.count)").font(.headline)
+                Spacer(minLength: 8)
+                Button("Move Left", systemImage: "arrow.left") { edit { $0.moveStation(id, by: -1) } }
+                    .labelStyle(.iconOnly)
+                    .disabled(index == 0)
+                    .help("Move Left")
+                Button("Move Right", systemImage: "arrow.right") { edit { $0.moveStation(id, by: 1) } }
+                    .labelStyle(.iconOnly)
+                    .disabled(index == workflow.stations.count - 1)
+                    .help("Move Right")
+                Button("Add Before") { addStation(at: index) }
+                Button("Add After") { addStation(at: index + 1) }
+                Button("Remove…") { pendingRemoval = id }
+                    .disabled(workflow.stations.count == 1)
+                    .help(workflow.stations.count == 1 ? "A workflow needs one station" : "Remove this station")
+                Button("Close", systemImage: "xmark") { selected = nil }
+                    .labelStyle(.iconOnly)
+                    .help("Close")
+            }
+            .buttonStyle(SoftButtonStyle())
+            field("Name", text: stationBinding(id, \.name), prompt: "Design, Review…")
+            field("Job", text: stationBinding(id, \.job), prompt: "What this station is for, in one line")
+            field("Leaves when", text: stationBinding(id, \.gate), prompt: "the slice's test and the whole suite pass.")
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Steps, in order").font(.subheadline.weight(.semibold))
+                if station.steps.isEmpty {
+                    Text("No steps. A station can list its steps when the order matters.").font(.callout).foregroundStyle(.secondary)
+                }
+                ForEach(Array(station.steps.enumerated()), id: \.element.id) { number, step in
+                    stepRow(station: id, step: step, number: number, count: station.steps.count)
+                }
+                Button("Add Step", systemImage: "plus") {
+                    edit { book in
+                        if let at = book.index(of: id) { book.stations[at].steps.append(WorkflowStep(name: "")) }
+                    }
+                }
+                .buttonStyle(SoftButtonStyle())
+            }
+            if !entries.isEmpty {
+                Text("Ways in here: " + entries.map(\.name).joined(separator: ", ") + ". Change them under Ways In.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .modifier(RowCard(padding: 16))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.gold.opacity(0.3)))
+    }
+
+    private func stepRow(station: String, step: WorkflowStep, number: Int, count: Int) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("\(number + 1)")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 18, alignment: .trailing)
+                .padding(.top, 7)
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("Step name", text: stepBinding(station, step.id, \.name))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.weight(.medium))
+                TextField("What happens", text: stepBinding(station, step.id, \.what), axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout)
+                    .lineLimit(1...4)
+            }
+            VStack(spacing: 4) {
+                Button("Move Up", systemImage: "chevron.up") { moveStep(station, step.id, by: -1) }
+                    .disabled(number == 0)
+                Button("Move Down", systemImage: "chevron.down") { moveStep(station, step.id, by: 1) }
+                    .disabled(number == count - 1)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            Button("Remove Step", systemImage: "trash") {
+                edit { book in
+                    if let at = book.index(of: station) { book.stations[at].steps.removeAll { $0.id == step.id } }
+                }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .padding(.top, 5)
+            .help("Remove Step")
+        }
+    }
+
+    // MARK: - Changing it by prompt
+
+    private var changeBox: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Change the workflow", detail: engineDetail)
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Add a Design station between Shape and Plan…", text: $request, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                    .lineLimit(1...5)
+                    .focused($isTyping)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(isTyping ? 0.16 : 0.07)))
+                    .onSubmit(ask)
+                    .disabled(!canAsk || !canSave)
+                Button("Send", systemImage: "arrow.up", action: ask)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(GoldButtonStyle())
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(isAsking || !canAsk || !canSave || request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("Send (⌘↩)")
+            }
+            if !canAsk {
+                HStack(spacing: 10) {
+                    Text("Connect Claude Code, an API key or a model on this Mac to change the workflow by prompt.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button("Open AI Models", action: openModels).buttonStyle(SoftButtonStyle())
+                }
+            }
+            if isAsking {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let seconds = Int(context.date.timeIntervalSince(askStarted ?? context.date))
+                        Text("\(engineName) is working on it… \(seconds) s")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Button("Stop") { stopAsking() }.buttonStyle(SoftButtonStyle())
+                }
+            }
+            if let askError {
+                Text(askError).font(.callout).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true)
+            }
+            if let proposal { proposalCard(proposal) }
+            if let undo, proposal == nil {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.jade)
+                    Text(undo.done).font(.callout)
+                    Button("Undo") { undoLast(undo) }.buttonStyle(SoftButtonStyle())
+                }
+            }
+        }
+    }
+
+    private func proposalCard(_ proposal: WorkflowProposal) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !proposal.reply.isEmpty {
+                Text(proposal.reply).fixedSize(horizontal: false, vertical: true)
+            }
+            if let proposed = proposal.workflow {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("What changes").font(.subheadline.weight(.semibold))
+                    ForEach(Array(proposal.changes.enumerated()), id: \.offset) { _, change in
+                        Label(change, systemImage: "circle.fill")
+                            .labelStyle(BulletLabelStyle())
+                            .font(.callout)
+                    }
+                }
+                if !proposal.removed.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Left out, because they name a station that isn't on the line").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(Array(proposal.removed.enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                WorkflowLineView(workflow: proposed, marked: Set(proposed.stations.map(\.id)).subtracting(workflow.stations.map(\.id)))
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if let proposalBase, proposalBase != workflow {
+                    Text("You changed the workflow while the model was answering. Applying replaces those changes.")
+                        .font(.callout).foregroundStyle(Palette.gold)
+                }
+                HStack(spacing: 8) {
+                    Button("Apply") { apply(proposed) }.buttonStyle(GoldButtonStyle())
+                    Button("Discard") { self.proposal = nil }.buttonStyle(SoftButtonStyle())
+                }
+            } else {
+                if !proposal.removed.isEmpty {
+                    Text(proposal.removed.joined(separator: "\n")).font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Dismiss") { self.proposal = nil }.buttonStyle(SoftButtonStyle())
+            }
+        }
+        .modifier(RowCard(padding: 14))
+    }
+
+    private var engineName: String {
+        if case .success(let engine) = model.chatEngine() { return engine.name }
+        return "The model"
+    }
+
+    private var canAsk: Bool {
+        if case .success = model.chatEngine() { return true }
+        return false
+    }
+
+    private var engineDetail: String {
+        guard case .success(let engine) = model.chatEngine() else {
+            return "Say what to change, and your AI model sends back the whole workflow with the change in it."
+        }
+        let billing: String
+        switch engine.billing {
+        case .plan: billing = "on your plan"
+        case .apiAccount: billing = "billed to your API account"
+        case .thisMac: billing = "on this Mac"
+        }
+        return "Say what to change, and \(engine.name) (\(billing)) sends back the whole workflow with the change in it. You see what changes before anything is saved."
+    }
+
+    private func ask() {
+        let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isAsking, canSave else { return }
+        guard case .success(let engine) = model.chatEngine() else { return }
+        let process = ChatProcess()
+        let base = workflow
+        askProcess = process
+        isAsking = true
+        askStarted = .now
+        askError = nil
+        proposal = nil
+        undo = nil
+        askTask = Task {
+            do {
+                let answer = try await WorkflowChat.send(text, workflow: base, engine: engine) { process.started($0) }
+                proposal = answer
+                proposalBase = base
+                if answer.workflow != nil { request = "" }
+                if answer.workflow == nil && answer.reply.isEmpty { askError = "No answer came back." }
+            } catch {
+                if !process.wasStopped && !Task.isCancelled { askError = error.localizedDescription }
+            }
+            isAsking = false
+            askStarted = nil
+            askProcess = nil
+            askTask = nil
+        }
+    }
+
+    private func stopAsking() {
+        askProcess?.stop()
+        askTask?.cancel()
+    }
+
+    private func apply(_ proposed: Workflow) {
+        undo = UndoPoint(workflow: workflow, wasCustom: isCustom)
+        edit { $0 = proposed }
+        proposal = nil
+        proposalBase = nil
+        if let selected, workflow.station(selected) == nil { self.selected = nil }
+    }
+
+    private func undoLast(_ point: UndoPoint) {
+        undo = nil
+        if point.wasCustom {
+            edit { $0 = point.workflow }
+        } else {
+            workflow = point.workflow
+            isCustom = false
+            isDirty = true
+            saveSoon()
+        }
+        if let selected, workflow.station(selected) == nil { self.selected = nil }
+    }
+
+    // MARK: - Ways in, paths back, routes
+
+    private var entriesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Ways in", detail: "Where each kind of work gets on the line, and what to watch for. One that can arrive at any station shows only here.")
+            ForEach(workflow.entries) { entry in
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            TextField("What arrives", text: entryBinding(entry.id, \.name))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.callout.weight(.medium))
+                            stationPicker("Gets on at", selection: entryStation(entry.id), allowsAny: true)
+                                .frame(width: 210)
+                        }
+                        TextField("What to watch for", text: entryBinding(entry.id, \.watch), axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout)
+                            .lineLimit(1...4)
+                    }
+                    removeButton("Remove Way In") { edit { $0.entries.removeAll { $0.id == entry.id } } }
+                }
+                .modifier(RowCard(padding: 10))
+            }
+            Button("Add Way In", systemImage: "plus") {
+                edit { $0.entries.append(WorkflowEntry(name: "", station: selected ?? $0.stations.first?.id)) }
+            }
+            .buttonStyle(SoftButtonStyle())
+        }
+    }
+
+    private var returnsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Paths back", detail: "Where work goes back to when a gate isn't met, drawn dashed under the line.")
+            ForEach(workflow.returns) { path in
+                HStack(spacing: 8) {
+                    stationPicker("From", selection: returnStation(path.id, \.from), allowsAny: false).frame(width: 190)
+                    Text("back to").foregroundStyle(.secondary)
+                    stationPicker("To", selection: returnStation(path.id, \.to), allowsAny: false).frame(width: 190)
+                    TextField("When, such as \"a check fails\"", text: returnBinding(path.id))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout)
+                    if path.from == path.to {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(Palette.gold).help("A path back goes to another station")
+                    }
+                    removeButton("Remove Path Back") { edit { $0.returns.removeAll { $0.id == path.id } } }
+                }
+                .modifier(RowCard(padding: 10))
+            }
+            Button("Add Path Back", systemImage: "plus") {
+                edit { book in
+                    guard let last = book.stations.last?.id, let first = book.stations.first?.id else { return }
+                    book.returns.append(WorkflowReturn(from: last, to: first))
+                }
+            }
+            .buttonStyle(SoftButtonStyle())
+            .disabled(workflow.stations.count < 2)
+        }
+    }
+
+    private var routesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Routes by size", detail: "Which stations a task goes through, by how big it is. Click a station to add it to a route or take it out.")
+            ForEach(workflow.routes) { route in
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            TextField("Size", text: routeBinding(route.id, \.name))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.callout.weight(.medium))
+                                .frame(width: 180)
+                            TextField("When a task is this size", text: routeBinding(route.id, \.when))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.callout)
+                        }
+                        FlowLayout(spacing: 6) {
+                            ForEach(workflow.stations) { station in
+                                let isOn = route.stations.contains(station.id)
+                                Button(station.name.isEmpty ? "Untitled" : station.name) { toggle(station.id, in: route.id) }
+                                    .buttonStyle(ChipStyle(isOn: isOn))
+                                    .accessibilityAddTraits(isOn ? .isSelected : [])
+                            }
+                        }
+                    }
+                    removeButton("Remove Route") { edit { $0.routes.removeAll { $0.id == route.id } } }
+                }
+                .modifier(RowCard(padding: 10))
+            }
+            Button("Add Route", systemImage: "plus") {
+                edit { $0.routes.append(WorkflowRoute(name: "", stations: $0.stations.map(\.id))) }
+            }
+            .buttonStyle(SoftButtonStyle())
+        }
+    }
+
+    private func sectionTitle(_ title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.headline)
+            Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func field(_ title: String, text: Binding<String>, prompt: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline.weight(.semibold))
+            TextField(prompt, text: text, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...4)
+        }
+    }
+
+    private func stationPicker(_ title: String, selection: Binding<String?>, allowsAny: Bool) -> some View {
+        Picker(title, selection: selection) {
+            if allowsAny { Text("Any station").tag(String?.none) }
+            ForEach(workflow.stations) { station in
+                Text(station.name.isEmpty ? "Untitled" : station.name).tag(Optional(station.id))
+            }
+        }
+        .labelsHidden()
+    }
+
+    private func removeButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: "trash", action: action)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .padding(.top, 4)
+            .help(title)
+    }
+
+    // MARK: - Bindings
+
+    private func stationBinding(_ id: String, _ key: WritableKeyPath<WorkflowStation, String>) -> Binding<String> {
+        Binding {
+            workflow.station(id)?[keyPath: key] ?? ""
+        } set: { value in
+            edit { book in
+                if let index = book.index(of: id) { book.stations[index][keyPath: key] = value }
+            }
+        }
+    }
+
+    private func stepBinding(_ station: String, _ step: String, _ key: WritableKeyPath<WorkflowStep, String>) -> Binding<String> {
+        Binding {
+            workflow.station(station)?.steps.first { $0.id == step }?[keyPath: key] ?? ""
+        } set: { value in
+            edit { book in
+                guard let index = book.index(of: station), let at = book.stations[index].steps.firstIndex(where: { $0.id == step }) else { return }
+                book.stations[index].steps[at][keyPath: key] = value
+            }
+        }
+    }
+
+    private func entryBinding(_ id: String, _ key: WritableKeyPath<WorkflowEntry, String>) -> Binding<String> {
+        Binding {
+            workflow.entries.first { $0.id == id }?[keyPath: key] ?? ""
+        } set: { value in
+            edit { book in
+                if let index = book.entries.firstIndex(where: { $0.id == id }) { book.entries[index][keyPath: key] = value }
+            }
+        }
+    }
+
+    private func entryStation(_ id: String) -> Binding<String?> {
+        Binding {
+            workflow.entries.first { $0.id == id }?.station
+        } set: { value in
+            edit { book in
+                if let index = book.entries.firstIndex(where: { $0.id == id }) { book.entries[index].station = value }
+            }
+        }
+    }
+
+    private func returnStation(_ id: String, _ key: WritableKeyPath<WorkflowReturn, String>) -> Binding<String?> {
+        Binding {
+            workflow.returns.first { $0.id == id }?[keyPath: key]
+        } set: { value in
+            guard let value else { return }
+            edit { book in
+                if let index = book.returns.firstIndex(where: { $0.id == id }) { book.returns[index][keyPath: key] = value }
+            }
+        }
+    }
+
+    private func returnBinding(_ id: String) -> Binding<String> {
+        Binding {
+            workflow.returns.first { $0.id == id }?.label ?? ""
+        } set: { value in
+            edit { book in
+                if let index = book.returns.firstIndex(where: { $0.id == id }) { book.returns[index].label = value }
+            }
+        }
+    }
+
+    private func routeBinding(_ id: String, _ key: WritableKeyPath<WorkflowRoute, String>) -> Binding<String> {
+        Binding {
+            workflow.routes.first { $0.id == id }?[keyPath: key] ?? ""
+        } set: { value in
+            edit { book in
+                if let index = book.routes.firstIndex(where: { $0.id == id }) { book.routes[index][keyPath: key] = value }
+            }
+        }
+    }
+
+    // MARK: - Edits
+
+    private func addStation(at index: Int) {
+        var id = ""
+        edit { id = $0.insertStation(named: "New station", at: index) }
+        selected = id
+    }
+
+    private func moveStep(_ station: String, _ step: String, by offset: Int) {
+        edit { book in
+            guard let index = book.index(of: station), let from = book.stations[index].steps.firstIndex(where: { $0.id == step }) else { return }
+            let to = from + offset
+            guard book.stations[index].steps.indices.contains(to) else { return }
+            book.stations[index].steps.swapAt(from, to)
+        }
+    }
+
+    private func toggle(_ station: String, in route: String) {
+        edit { book in
+            guard let index = book.routes.firstIndex(where: { $0.id == route }) else { return }
+            if book.routes[index].stations.contains(station) {
+                book.routes[index].stations.removeAll { $0 == station }
+            } else {
+                book.routes[index].stations.append(station)
+                let order = Dictionary(uniqueKeysWithValues: book.stations.enumerated().map { ($0.element.id, $0.offset) })
+                book.routes[index].stations.sort { (order[$0] ?? 0) < (order[$1] ?? 0) }
+            }
+        }
+    }
+
+    private var removalTitle: String {
+        "Remove \(workflow.name(of: pendingRemoval))?"
+    }
+
+    private var removalMessage: String {
+        guard let id = pendingRemoval else { return "" }
+        let attached = workflow.attached(to: id)
+        var parts: [String] = []
+        if !attached.entries.isEmpty { parts.append("its ways in (" + attached.entries.map(\.name).joined(separator: ", ") + ")") }
+        if !attached.returns.isEmpty { parts.append("the paths back to or from it (" + attached.returns.map { $0.label.isEmpty ? "unnamed" : $0.label }.joined(separator: ", ") + ")") }
+        let routes = workflow.routes.filter { $0.stations.contains(id) }.map(\.name)
+        if !routes.isEmpty { parts.append("its place in " + routes.joined(separator: ", ")) }
+        return parts.isEmpty ? "Nothing else on the line uses it." : "This also removes " + parts.joined(separator: ", ") + "."
+    }
+
+    private func remove(_ id: String) {
+        pendingRemoval = nil
+        if selected == id { selected = nil }
+        edit { $0.removeStation(id) }
+    }
+
+    private func reset() {
+        undo = UndoPoint(workflow: workflow, wasCustom: isCustom, done: "Graphitree's default workflow is back.")
+        workflow = .standard
+        isCustom = false
+        selected = nil
+        proposal = nil
+        isDirty = true
+        saveSoon()
+    }
+
+    // MARK: - Loading and saving
+
+    private func load() async {
+        let directory = model.playbookDirectory
+        loadedFrom = directory
+        if PlaybookFile.isUnreadable(in: directory) {
+            canSave = false
+            message = "Graphitree can't read \(PlaybookFile.jsonName), so this shows the default workflow and changes aren't saved. Open the Playbook to see what happened."
+        }
+        let book = PlaybookFile.load(from: directory)
+        workflow = book.workflow ?? .standard
+        isCustom = book.workflow != nil
+        backup = PlaybookBackupStore.load(for: directory)
+        isLoaded = true
+        // GraphitreeShots opens a station, or shows a sample preview, with these.
+        if let id = UserDefaults.standard.string(forKey: "workflowStation"), workflow.station(id) != nil { selected = id }
+        if UserDefaults.standard.bool(forKey: "workflowSample") { showSample() }
+    }
+
+    /// A preview with a made-up change, so the preview can be checked without asking a model.
+    private func showSample() {
+        var proposed = workflow
+        let id = proposed.insertStation(named: "Design", at: min(2, proposed.stations.count))
+        if let index = proposed.index(of: id) {
+            proposed.stations[index].job = "Mockups and the screens' contract, before the plan."
+            proposed.stations[index].gate = "you approve the mockups."
+        }
+        if let route = proposed.routes.indices.last { proposed.routes[route].stations.append(id) }
+        proposed = proposed.cleaned().workflow
+        proposal = WorkflowProposal(
+            reply: "Added a Design station between Shape and Plan, and put it in the project route.",
+            workflow: proposed,
+            changes: WorkflowDiff.changes(from: workflow, to: proposed)
+        )
+        proposalBase = workflow
+        request = "Add a Design station between Shape and Plan"
+    }
+
+    /// Changes the workflow and saves shortly after, so typing doesn't write the file on every key.
+    private func edit(_ change: (inout Workflow) -> Void) {
+        guard canSave else { return }
+        change(&workflow)
+        isCustom = true
+        isDirty = true
+        saveSoon()
+    }
+
+    private func saveSoon() {
+        saveTask?.cancel()
+        saveTask = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            save()
+            saveTask = nil
+        }
+    }
+
+    /// Writes only the workflow: playbook.json is read again first, so nothing else in it changes.
+    private func save() {
+        guard canSave, let loadedFrom else { return }
+        guard !PlaybookFile.isUnreadable(in: loadedFrom) else {
+            canSave = false
+            message = "Graphitree can't read \(PlaybookFile.jsonName) any more, so this change wasn't saved. Open the Playbook to see what happened."
+            return
+        }
+        var book = PlaybookFile.load(from: loadedFrom)
+        book.workflow = isCustom ? workflow : nil
+        if let error = model.savePlaybook(book, in: loadedFrom) { message = "Couldn't save the workflow: \(error)" }
+    }
+
+    /// Saves anything waiting, and backs the playbook up when it's set to and something changed.
+    private func finishEditing() {
+        stopAsking()
+        guard isLoaded else { return }
+        if saveTask != nil {
+            saveTask?.cancel()
+            saveTask = nil
+            save()
+        }
+        guard isDirty, canSave, backup.github, !backup.remote.isEmpty, !backup.account.isEmpty, let loadedFrom else { return }
+        let model = model
+        let remote = backup.remote
+        let account = backup.account
+        // The outcome, a stop included, lands in the graph's backup settings for next time.
+        Task { _ = await model.backUpPlaybook(remote: remote, createNamed: nil, account: account, from: loadedFrom) }
+    }
+}
+
+/// A small dot before the text, for a list of changes.
+private struct BulletLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            configuration.icon.font(.system(size: 5)).foregroundStyle(.secondary)
+            configuration.title.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

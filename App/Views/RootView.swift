@@ -12,6 +12,8 @@ enum ShellPanel: Hashable {
     case usage
     case playbook
     case insights
+    /// How work moves from idea to production.
+    case workflow
 }
 
 struct RootView: View {
@@ -119,6 +121,8 @@ struct PanelContent: View {
             PlaybookView(openModels: { open(.agents) })
         case .insights:
             InsightsView(openPlaybook: { open(.playbook) })
+        case .workflow:
+            WorkflowView(openModels: { open(.agents) })
         }
     }
 }

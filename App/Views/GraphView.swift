@@ -184,6 +184,7 @@ struct GraphView: View {
         case "playbook": panel = .playbook
         case "insights": panel = .insights
         case "usage": panel = .usage
+        case "workflow": panel = .workflow
         default:
             // Someone new gets the setup once, before they've saved one or seen it.
             if !UserDefaults.standard.bool(forKey: "setupSeen") && !model.isSetUp {
@@ -1096,6 +1097,7 @@ struct GraphView: View {
             PaletteItem(id: "browse", title: "Browse All Nodes", subtitle: "In Folders", symbol: "list.bullet.indent", run: { review = nil; panel = .folders(.browse) }),
             PaletteItem(id: "build", title: model.isSetUp ? "Rebuild Graph" : "Set Up and Build", subtitle: "Pick the AI model, what graphify reads and how much AI tools get back, then build", symbol: "hammer", run: { review = nil; askSession = nil; panel = .build }),
             PaletteItem(id: "rules", title: "Show Cleanup Rules", subtitle: "\(snapshot.rules.count.formatted()) saved, listed in Build", symbol: "checklist", run: { review = nil; askSession = nil; panel = .build }),
+            PaletteItem(id: "workflow", title: "Workflow", subtitle: "How work moves from idea to production, and prompts for skills", symbol: "point.3.connected.trianglepath.dotted", run: { review = nil; askSession = nil; panel = .workflow }),
             PaletteItem(id: "folders", title: "Folders", subtitle: "Browse nodes, arrange and back up folders, and tidy up", symbol: "folder", run: { review = nil; askSession = nil; panel = .folders(nil) }),
             PaletteItem(id: "insights", title: "Insights", subtitle: "What AI tools asked, what found nothing, jobs with no pick", symbol: "chart.bar.xaxis", run: { review = nil; askSession = nil; panel = .insights }),
             PaletteItem(id: "map", title: "Map a Folder…", subtitle: "Open or build the graph for any folder", symbol: "folder.badge.plus", run: { isChoosingFolder = true }),

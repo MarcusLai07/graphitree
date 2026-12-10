@@ -30,6 +30,8 @@ struct NavigationRail: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: 1) {
                 buildRow
+                row("Workflow", symbol: "point.3.connected.trianglepath.dotted", target: .workflow)
+                    .help("How work moves from idea to production, and prompts for skills")
                 row("Folders", symbol: "folder", target: .folders(nil), isOn: isFoldersOpen)
                     .help("Browse every node, arrange folders and back them up")
                 row("AI Models", symbol: "brain.head.profile", target: .agents) { builderBadge }

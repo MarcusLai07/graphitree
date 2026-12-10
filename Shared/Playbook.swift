@@ -292,6 +292,9 @@ struct Playbook: Codable, Equatable, Sendable {
     var rules: [PlaybookRule] = []
     /// Skills new repos get, in the owner's order.
     var skills: [PlaybookSkill] = []
+    /// How work moves from idea to production. Nil until the owner changes it, which means
+    /// Graphitree's default line (`Workflow.standard`).
+    var workflow: Workflow?
 
     /// The stack for new work in a folder: its own answers where it has them, the rest from everywhere.
     func stack(for folder: String?) -> [String: StackAnswer] {
@@ -314,7 +317,7 @@ struct Playbook: Codable, Equatable, Sendable {
     var isEmpty: Bool {
         libraries.isEmpty && stack.values.allSatisfy(\.isEmpty)
             && habits.values.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            && rules.isEmpty && skills.isEmpty
+            && rules.isEmpty && skills.isEmpty && workflow == nil
     }
 
     /// Libraries grouped by task, tasks in alphabetical order with untitled ones last. Within a
@@ -521,6 +524,7 @@ extension Playbook {
             }
         }
         self.skills = skills
+        workflow = values.value(.workflow, or: nil)
     }
 }
 

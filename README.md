@@ -97,6 +97,16 @@ The window's toolbar switches between two canvases.
 
 **React · Web** tries web libraries. **SwiftUI · Mac** tries SwiftUI and Swift Charts, and warns when a choice needs a newer macOS than the app supports.
 
+## Workflow
+
+Workflow shows how work moves from an idea to production, as one line of stations: Orient, Shape, Plan, Build, Prove, Review, Integrate, Ship and After it ships. Each station has a job and a gate for when work leaves it, and some list their steps. Ways in are drawn in orange above the line, and paths back are dashed below it. Routes by size say which stations a quick fix, a change or a project goes through. The default line has no skills in it, so anyone can start from it.
+
+- **By hand:** click a station to rename it, change its job, gate and steps, move it, add one beside it, or remove it. Removing a station also removes its ways in and paths back, after you confirm. Ways in, paths back and routes are edited in lists under the line.
+- **By prompt:** say what to change in **Change the workflow**. The model Build uses (Claude Code, an API key or a model on this Mac) sends back the whole workflow with the change. You see what changes and the new line before choosing Apply or Discard, and Undo works until you close Workflow. Claude Code runs with no tools for this.
+- **Skills:** two ready prompts with your workflow written in. **Use skills as they are** finds skills for your stations and installs the ones you pick without changing them. **Make skills your own** saves the original, tests before and after, and records every cut. Copy one into your AI tool, or use **Start in Terminal…** to pick a folder and open Claude Code there. The prompt goes through a temporary file, which is removed when Claude Code exits. Either prompt ends by asking whether your workflow should change, as a request you paste into Change the workflow.
+
+The workflow is kept in the graph's `playbook.json` as `workflow`, so it's backed up with the playbook. Until you change it, nothing is written and you get Graphitree's current default. **Reset…** puts the default back. AI tools don't read the workflow yet: it isn't in `PLAYBOOK.md` or the MCP tools.
+
 ## Usage
 
 The Usage page, under AI Models in the rail, is ported from [Claude Usage](https://github.com/MarcusLai07/claude-usage-widget). It shows the AI tools AI Models lists under Connected, today Claude and Codex, and a switch in its header picks one when there's more than one. A tool that isn't listed there doesn't show on the page, in the menu bar, on the widgets or in alerts.

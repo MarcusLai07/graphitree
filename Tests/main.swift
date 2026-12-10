@@ -76,6 +76,39 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--stack" {
     exit(0)
 }
 
+// `--workflow-ask "<request>"` sends one request about the default workflow to Claude Code, the way
+// Workflow's Change the workflow box does, and prints the reply and what would change. Nothing is saved.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-ask" {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    guard case .success(let engine) = ChatEngine.engine(for: "claude-code", home: home, store: .standard) else {
+        print("Claude Code isn't installed where Graphitree looks for it.")
+        exit(2)
+    }
+    let request = CommandLine.arguments[2]
+    let outcome = try onBackgroundQueue { () -> Result<WorkflowProposal, Error> in
+        let done = DispatchSemaphore(value: 0)
+        var result: Result<WorkflowProposal, Error> = .failure(PlaybookError(message: "No answer"))
+        Task.detached {
+            do { result = .success(try await WorkflowChat.send(request, workflow: .standard, engine: engine)) } catch { result = .failure(error) }
+            done.signal()
+        }
+        done.wait()
+        return result
+    }
+    switch outcome {
+    case .success(let proposal):
+        print("reply: \(proposal.reply)")
+        print("changes:")
+        for change in proposal.changes { print("  - \(change)") }
+        for line in proposal.removed { print("  left out: \(line)") }
+        print("stations: " + (proposal.workflow?.stations.map { "\($0.name) [\($0.id)]" }.joined(separator: ", ") ?? "unchanged"))
+        exit(0)
+    case .failure(let error):
+        print("error: \(error.localizedDescription)")
+        exit(1)
+    }
+}
+
 // `--memory <root>` prints where Claude Code's memory would be copied, read-only: nothing is written.
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--memory" {
     let root = CommandLine.arguments[2]
@@ -2339,6 +2372,10 @@ try moveChecks()
 try memoryChecks()
 try memoryMoveChecks()
 try seedChecks()
+
+// MARK: - Workflow
+
+try workflowChecks()
 
 // MARK: - AI connections
 

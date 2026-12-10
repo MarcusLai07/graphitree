@@ -402,6 +402,7 @@ enum PlaybookBackup {
         let answered = playbook.stack.values.filter { !$0.isEmpty }.count
         var parts = ["\(playbook.libraries.count) librar\(playbook.libraries.count == 1 ? "y" : "ies")", "\(answered) stack answer\(answered == 1 ? "" : "s")"]
         if !playbook.rules.isEmpty { parts.append("\(playbook.rules.count) rule\(playbook.rules.count == 1 ? "" : "s")") }
+        if let workflow = playbook.workflow { parts.append("a workflow of \(workflow.stations.count) station\(workflow.stations.count == 1 ? "" : "s")") }
         if let saved = playbook.updatedAt {
             let formatter = RelativeDateTimeFormatter()
             formatter.unitsStyle = .full

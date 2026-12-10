@@ -12,10 +12,12 @@ import SwiftUI
 //
 // `firstrun` renders the "Connect an AI model" screen a new install opens on.
 //
-// Panels: build, folders, playbook, agents, browse, insights, usage. The panels' own launch options pick the
+// Panels: build, workflow, folders, playbook, agents, browse, insights, usage. The panels' own launch options pick the
 // state, such as `-buildMode home`, `-setupStep noise`, `-playbookTab stack`, `-agentsTab keys`
 // or `-readsDocsOnRebuild YES`. For the Playbook's libraries: `-playbookLibraryView list`,
-// `-playbookOpen <library name>` to open its card, or `-playbookReview YES` to start reviewing drafts. `-settle 6` is how many seconds to let the panel load, and
+// `-playbookOpen <library name>` to open its card, or `-playbookReview YES` to start reviewing drafts.
+// For the workflow: `-workflowStation <id>` opens a station, and `-workflowSample YES` shows a made-up
+// change in the preview, without asking a model. `-settle 6` is how many seconds to let the panel load, and
 // `-height 2000` makes the picture taller for long panels. Graphitree's
 // saved settings are read but never written: the tool writes only to its own defaults.
 
@@ -76,6 +78,7 @@ func shoot() async throws {
     case "tidy": panel = .folders(.tidy)
     case "insights": panel = .insights
     case "usage": panel = .usage
+    case "workflow": panel = .workflow
     default: throw ShotError(message: "unknown panel \(arguments[1])")
     }
     let output = URL(fileURLWithPath: arguments[2])
