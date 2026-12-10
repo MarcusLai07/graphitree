@@ -136,9 +136,12 @@ enum GraphQuery {
 
 extension GraphIndex {
     /// Matches each returned node to the index by label and file, preferring the same line.
+    /// Each index node is listed once: graphify can return several nodes with one label and no
+    /// file, such as a `CGSize` stub from each file that uses it, and they all match the same row.
     func resolve(_ answer: QueryAnswer) throws -> [AnswerItem] {
         try queue.read { db in
             var items: [AnswerItem] = []
+            var matched = Set<String>()
             for (index, node) in answer.nodes.enumerated() {
                 let row = try Row.fetchOne(db, sql: """
                     SELECT n.id, n.project, n.noise_kind, n.hidden, COALESCE(f.is_missing, 0) FROM nodes n
@@ -147,6 +150,7 @@ extension GraphIndex {
                     ORDER BY COALESCE(n.source_location, '') = ? DESC LIMIT 1
                     """, arguments: [node.label, node.path, node.location])
                 let nodeID: String? = row?[0]
+                if let nodeID, !matched.insert(nodeID).inserted { continue }
                 let noiseKind: String? = row?[2]
                 items.append(AnswerItem(
                     id: nodeID ?? "unmatched:\(index)",

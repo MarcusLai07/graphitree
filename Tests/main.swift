@@ -981,6 +981,18 @@ let answerScene = GraphScene.answer(question: "where is json used", found: parse
 expectEqual(answerScene.nodes.first { $0.ring == 0 }?.unit, "nodes found", "the answer centre counts what was found")
 expectEqual(Set(answerScene.nodes.filter { $0.ring == 1 }.map(\.label)), ["work/one", "personal/two"], "ring one holds the projects the answer reached")
 expectEqual(answerScene.nodes.first { $0.label == "user" }?.noise, 1, "generated nodes in an answer are drawn as noise")
+// graphify can return several nodes that match one index node, like a type stub from each file.
+let repeatedAnswer = QueryAnswer.parse("""
+NODE a [src=work/one/src/a.ts loc= community=0]
+NODE a [src=work/one/src/a.ts loc= community=Other]
+NODE ghost [src=work/one/src/nowhere.ts loc=L1 community=]
+NODE ghost [src=work/one/src/nowhere.ts loc=L1 community=]
+""")
+let repeatedItems = try sceneWorkspace.resolve(repeatedAnswer)
+expectEqual(repeatedItems.filter { $0.nodeID == "a" }.count, 1, "nodes that match the same index node are listed once")
+expectEqual(repeatedItems.filter { $0.nodeID == nil }.count, 2, "unmatched nodes are each kept")
+let repeatedScene = GraphScene.answer(question: "where is a", found: nil, items: repeatedItems)
+expectEqual(Set(repeatedScene.nodes.map(\.id)).count, repeatedScene.nodes.count, "an answer scene never repeats a node")
 
 // The agent guide, and the pointers that lead each tool to it.
 let guideSnapshot = try sceneWorkspace.snapshot()

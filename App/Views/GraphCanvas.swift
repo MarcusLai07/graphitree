@@ -54,6 +54,8 @@ enum GraphCanvasEvent {
     case clear
     case drill(String)
     case failed(String)
+    /// A scene was drawn in full, so an earlier failure no longer covers what's on screen.
+    case rendered
 }
 
 /// Draws a `GraphScene`. Everything renderer-specific stays behind this view and its events,
@@ -178,20 +180,32 @@ struct GraphCanvas: NSViewRepresentable {
             (try? JSONEncoder().encode(text)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
         }
 
+        /// Runs a call into the page. A call that throws reports WebKit's own message for it: the page's
+        /// error listener only ever sees "Script error.", because the script is a file URL.
+        private func run(_ script: String) {
+            webView?.evaluateJavaScript(script) { [weak self] _, error in
+                guard let error = error as NSError?,
+                      error.domain == WKError.errorDomain,
+                      error.code == WKError.Code.javaScriptExceptionOccurred.rawValue else { return }
+                let message = error.userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
+                self?.onEvent?(.failed(message))
+            }
+        }
+
         private func flush() {
-            guard isReady, let webView else { return }
+            guard isReady, webView != nil else { return }
             // Insets go first, so the first drawing already centres in the free space.
             if sentInsets != insets, let data = try? JSONEncoder().encode(insets), let json = String(data: data, encoding: .utf8) {
                 sentInsets = insets
-                webView.evaluateJavaScript("window.studio.setInsets(\(json)); void 0")
+                run("window.studio.setInsets(\(json)); void 0")
             }
             if sentReducesMotion != reducesMotion {
                 sentReducesMotion = reducesMotion
-                webView.evaluateJavaScript("window.studio.setMotion(\(!reducesMotion)); void 0")
+                run("window.studio.setMotion(\(!reducesMotion)); void 0")
             }
             if sentReviewing != isReviewing {
                 sentReviewing = isReviewing
-                webView.evaluateJavaScript("window.studio.setReviewing(\(isReviewing)); void 0")
+                run("window.studio.setReviewing(\(isReviewing)); void 0")
             }
             if let scene, renderedSceneID != sceneID,
                let data = try? JSONEncoder().encode(scene),
@@ -200,38 +214,38 @@ struct GraphCanvas: NSViewRepresentable {
                 renderedRingScene = scene.nodes.contains { $0.ring != nil }
                 sentIsolation = nil
                 sentLayout = layout
-                webView.evaluateJavaScript("window.studio.render(\(json), \(literal(layout.rawValue)), \(isReviewing)); void 0")
+                run("window.studio.render(\(json), \(literal(layout.rawValue)), \(isReviewing)); void 0")
             } else if sentLayout != layout, renderedSceneID != nil, layout.needsRingScene == renderedRingScene {
                 // Switching to or from Rings waits for its own scene instead of re-laying the old one.
                 sentLayout = layout
-                webView.evaluateJavaScript("window.studio.setLayout(\(literal(layout.rawValue))); void 0")
+                run("window.studio.setLayout(\(literal(layout.rawValue))); void 0")
             }
             if sentLabels != showsLabels {
                 sentLabels = showsLabels
-                webView.evaluateJavaScript("window.studio.setLabels(\(showsLabels)); void 0")
+                run("window.studio.setLabels(\(showsLabels)); void 0")
             }
             // Focus waits until the drawn scene contains the node.
             if let focus, sentFocus != focus, renderedSceneID == sceneID,
                scene?.nodes.contains(where: { $0.id == focus.id }) == true {
                 sentFocus = focus
-                webView.evaluateJavaScript("window.studio.focus(\(literal(focus.id)), \(focus.movesCamera)); void 0")
+                run("window.studio.focus(\(literal(focus.id)), \(focus.movesCamera)); void 0")
             }
             if sentIsolation != isolatedGroup {
                 sentIsolation = isolatedGroup
-                webView.evaluateJavaScript("window.studio.isolate(\(isolatedGroup.map(String.init) ?? "null")); void 0")
+                run("window.studio.isolate(\(isolatedGroup.map(String.init) ?? "null")); void 0")
             }
             if sentSpotlight != .some(spotlight) {
                 sentSpotlight = .some(spotlight)
                 let ids = spotlight.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) } ?? "null"
-                webView.evaluateJavaScript("window.studio.spotlight(\(ids)); void 0")
+                run("window.studio.spotlight(\(ids)); void 0")
             }
             if sentFit != fitRequest {
                 sentFit = fitRequest
-                webView.evaluateJavaScript("window.studio.fit(); void 0")
+                run("window.studio.fit(); void 0")
             }
             if let zoom, sentZoom != zoom {
                 sentZoom = zoom
-                webView.evaluateJavaScript("window.studio.zoom(\(zoom.zoomsIn)); void 0")
+                run("window.studio.zoom(\(zoom.zoomsIn)); void 0")
             }
         }
 
@@ -247,6 +261,8 @@ struct GraphCanvas: NSViewRepresentable {
                 onEvent?(.clear)
             case "drill":
                 if let id = body["id"] as? String { onEvent?(.drill(id)) }
+            case "rendered":
+                onEvent?(.rendered)
             case "error":
                 onEvent?(.failed(body["message"] as? String ?? "The graph couldn't be drawn."))
             default:

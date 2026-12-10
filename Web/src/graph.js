@@ -1064,18 +1064,23 @@ function render(scene, layoutName, entrance) {
   slotByGroup = new Map(scene.groups.map((group) => [group.id, group.slot]));
   labelByGroup = new Map(scene.groups.map((group) => [group.id, group.label]));
 
+  // A repeated ID would make graphology throw halfway through, leaving half a scene, so each
+  // node is drawn once, as edges are.
+  const seen = new Set();
+  const nodes = scene.nodes.filter((node) => !seen.has(node.id) && seen.add(node.id));
+
   graph.clear();
   // Each ring is sized on its own, so a few projects aren't shrunk by thousands of communities.
   const rings = new Map();
-  for (const node of scene.nodes) {
+  for (const node of nodes) {
     const key = node.ring ?? "all";
     const entry = rings.get(key) ?? { maximum: 1, count: 0 };
     entry.maximum = Math.max(entry.maximum, node.value);
     entry.count += 1;
     rings.set(key, entry);
   }
-  const count = Math.max(scene.nodes.length, 1);
-  scene.nodes.forEach((node, index) => {
+  const count = Math.max(nodes.length, 1);
+  nodes.forEach((node, index) => {
     const ring = rings.get(node.ring ?? "all");
     // Seeding each group near its own angle keeps force clusters from starting tangled.
     const angle = (node.group + index / count) * GOLDEN_ANGLE;
@@ -1116,7 +1121,7 @@ function render(scene, layoutName, entrance) {
     });
   }
 
-  buildOverlayData(scene.nodes);
+  buildOverlayData(nodes);
 
   applyLayout(layoutName || layout, false);
   renderer.setGraphState({ hasFocus: false });

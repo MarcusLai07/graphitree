@@ -716,19 +716,18 @@ struct GraphView: View {
 
     private func handle(_ event: GraphCanvasEvent) {
         // Review scenes are one finding, so clicks there don't select or drill.
-        if isLocked {
-            if case .failed(let message) = event { failure = message }
-            return
-        }
         switch event {
         case .select(let id):
-            selectedID = id
+            if !isLocked { selectedID = id }
         case .clear:
-            selectedID = nil
+            if !isLocked { selectedID = nil }
         case .drill(let id):
-            drill(into: id)
+            if !isLocked { drill(into: id) }
         case .failed(let message):
             failure = message
+        case .rendered:
+            // A failure covers the canvas only until the next scene is drawn in full.
+            failure = nil
         }
     }
 
