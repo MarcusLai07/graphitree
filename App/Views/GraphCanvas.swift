@@ -80,6 +80,11 @@ struct GraphCanvas: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(context.coordinator, name: "studio")
+        let page = Bundle.main.url(forResource: "graph", withExtension: "html")
+        if let page {
+            let server = CanvasPageServer(directory: page.deletingLastPathComponent())
+            configuration.setURLSchemeHandler(server, forURLScheme: CanvasPageServer.scheme)
+        }
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.setValue(false, forKey: "drawsBackground")
         webView.appearance = NSAppearance(named: .darkAqua)
@@ -87,8 +92,8 @@ struct GraphCanvas: NSViewRepresentable {
         webView.isInspectable = true
         #endif
         context.coordinator.webView = webView
-        if let url = Bundle.main.url(forResource: "graph", withExtension: "html") {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        if page != nil {
+            webView.load(URLRequest(url: CanvasPageServer.pageURL))
         }
         return webView
     }

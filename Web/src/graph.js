@@ -88,8 +88,8 @@ function colourFor(node) {
   if (node.ring === 0) return theme.hub;
   if (node.ghost) return theme.ghost;
   if (isDust(node)) return theme.dust;
-  const slot = slotByGroup.get(node.group);
-  return slot === undefined || slot < 0 ? theme.other : theme.series[slot];
+  // A slot past the series, like the notes one, is drawn as `other`, as `Palette.series` does.
+  return theme.series[slotByGroup.get(node.group)] ?? theme.other;
 }
 
 // Something that is entirely generated code is drawn as dust, not as a real item.
