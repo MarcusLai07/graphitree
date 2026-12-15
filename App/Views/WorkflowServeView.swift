@@ -413,7 +413,7 @@ struct WorkflowServeSheet: View {
             }
             ForEach(plan.serve) { item in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(item.skill), at \(workflow.name(of: item.station))").font(.body.weight(.medium))
+                    Text("\(item.skill), \(item.use.words(in: workflow))").font(.body.weight(.medium))
                     Text(item.links.map(\.path).joined(separator: " and ")).font(.callout.monospaced()).foregroundStyle(.secondary)
                 }
             }

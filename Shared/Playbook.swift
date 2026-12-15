@@ -194,6 +194,10 @@ extension Playbook {
                 workflow.stations[index].skills[at] = name
             }
         }
+        if let at = workflow.always.firstIndex(of: known) {
+            if workflow.always.contains(name) { workflow.always.remove(at: at) } else { workflow.always[at] = name }
+        }
+        if workflow.team.leadSkill == known { workflow.team.leadSkill = name }
         self.workflow = workflow
         return true
     }

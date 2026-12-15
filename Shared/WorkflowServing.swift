@@ -37,6 +37,8 @@ enum WorkflowServing {
         /// go by, so the links can be kept current without asking whose it is again.
         var project: String?
         var skillPurpose: String?
+        /// Whether this repo runs as a team, when it differs from the workflow: nil follows it.
+        var team: Bool?
 
         var purpose: FolderPurpose? { skillPurpose.flatMap { id in FolderPurpose.defaults.first { $0.id == id } } }
     }
@@ -57,9 +59,11 @@ enum WorkflowServing {
         /// The served repo `path` is in, if any, with its key.
         func repo(containing path: String) -> (path: String, repo: Repo)? {
             let here = WorkflowServing.standard(path)
-            return repos.filter { here == $0.key || here.hasPrefix($0.key + "/") }
-                .max { $0.key.count < $1.key.count }
-                .map { ($0.key, $0.value) }
+            let found = repos.filter { here == $0.key || here.hasPrefix($0.key + "/") }.max { $0.key.count < $1.key.count }
+            if let found { return (found.key, found.value) }
+            // A worktree outside the repo's folder follows the repo it belongs to.
+            guard let main = WorkflowServing.mainCheckout(of: here), let record = repos[main] else { return nil }
+            return (main, record)
         }
     }
 
@@ -77,6 +81,23 @@ enum WorkflowServing {
         try encoder.encode(book).write(to: outDirectory.appendingPathComponent(recordName), options: .atomic)
     }
 
+    /// The main checkout of the git worktree `path` is in, read from the worktree's `.git` file, or
+    /// nil when it isn't in one.
+    static func mainCheckout(of path: String) -> String? {
+        var folder = URL(fileURLWithPath: path).standardizedFileURL
+        while folder.path != "/" {
+            let git = folder.appendingPathComponent(".git")
+            if let text = try? String(contentsOf: git, encoding: .utf8) {
+                // `gitdir: /repo/.git/worktrees/name`. A submodule's says `.git/modules/…` instead.
+                guard let range = text.range(of: "/.git/worktrees/"), text.hasPrefix("gitdir: ") else { return nil }
+                return standard(String(text[text.index(text.startIndex, offsetBy: 8)..<range.lowerBound]))
+            }
+            if FileManager.default.fileExists(atPath: git.path) { return nil }
+            folder.deleteLastPathComponent()
+        }
+        return nil
+    }
+
     static func standard(_ path: String) -> String {
         URL(fileURLWithPath: path).standardizedFileURL.path
     }
@@ -87,16 +108,37 @@ enum WorkflowServing {
         outDirectory.appendingPathComponent(storeFolder, isDirectory: true)
     }
 
-    /// The Playbook skills the workflow's stations use that are ready to serve, in line order.
+    /// Where the workflow uses a skill.
+    enum Use: Equatable, Hashable, Sendable {
+        case always
+        case lead
+        case station(String)
+
+        /// To follow the skill's name, such as "at Shape".
+        func words(in workflow: Workflow) -> String {
+            switch self {
+            case .always: return "for all work"
+            case .lead: return "for the lead"
+            case .station(let id): return "at \(workflow.name(of: id))"
+            }
+        }
+    }
+
+    /// Every skill the workflow names, once each, with where it's used first: for all work, then
+    /// each station in line order, then the lead's. The lead's is served whether or not the
+    /// workflow runs as a team now, so switching doesn't change a repo's links.
+    static func uses(_ workflow: Workflow) -> [(skill: String, use: Use)] {
+        var seen = Set<String>()
+        let all = workflow.always.map { ($0, Use.always) }
+            + workflow.stations.flatMap { station in station.skills.map { ($0, Use.station(station.id)) } }
+            + [workflow.team.leadSkill].compactMap { $0 }.map { ($0, Use.lead) }
+        return all.filter { seen.insert($0.0).inserted }.map { (skill: $0.0, use: $0.1) }
+    }
+
+    /// The Playbook skills the workflow uses that are ready to serve.
     static func servable(_ workflow: Workflow, playbook: Playbook) -> [PlaybookSkill] {
         let byName = Dictionary(playbook.skills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        var seen = Set<String>()
-        var skills: [PlaybookSkill] = []
-        for name in workflow.stations.flatMap(\.skills) where !seen.contains(name) {
-            seen.insert(name)
-            if let skill = byName[name], skill.isReady { skills.append(skill) }
-        }
-        return skills
+        return uses(workflow).compactMap { byName[$0.skill] }.filter(\.isReady)
     }
 
     /// Writes every servable skill into the store, and takes away the folders of skills that are
@@ -219,8 +261,8 @@ enum WorkflowServing {
 
     struct Planned: Identifiable, Equatable, Sendable {
         var skill: String
-        /// The station that uses it first.
-        var station: String
+        /// Where the workflow uses it first.
+        var use: Use
         var links: [Link]
         var id: String { skill }
     }
@@ -271,46 +313,43 @@ enum WorkflowServing {
         for (skill, station) in covers where ownNames.contains(skill) && workflow.station(station) != nil {
             coveredBy[station, default: []].append(skill)
         }
-        var seen = Set<String>()
-        for station in workflow.stations {
-            for name in station.skills where !seen.contains(name) {
-                seen.insert(name)
-                guard let skill = byName[name] else {
-                    plan.skipped.append(Skipped(skill: name, reason: "It isn't in the Playbook's skills."))
-                    continue
-                }
-                if skill.drafted {
-                    plan.skipped.append(Skipped(skill: name, reason: "It's a draft. Check it in Playbook › Skills first."))
-                    continue
-                }
-                if let problem = skill.problems.first {
-                    plan.skipped.append(Skipped(skill: name, reason: problem))
-                    continue
-                }
-                if let mine = coveredBy[station.id] {
-                    plan.skipped.append(Skipped(skill: name, reason: "\(station.name) is covered by this repo's own \(mine.sorted().joined(separator: ", "))."))
-                    continue
-                }
-                if ownNames.contains(name) {
-                    plan.skipped.append(Skipped(skill: name, reason: "This repo has its own skill with that name."))
-                    continue
-                }
-                if !skill.reaches(project, purpose: purpose) {
-                    let reason = skill.reach == .personal ? "It's for personal repos only." : "It's only for the repos it names."
-                    plan.skipped.append(Skipped(skill: name, reason: reason))
-                    continue
-                }
-                let target = store.appendingPathComponent(name).path
-                let links: [Link] = skill.claudeOnly
-                    ? [Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: target)]
-                    : [Link(path: "\(Seeds.skillsFolder)/\(name)", target: target),
-                       Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: "../../\(Seeds.skillsFolder)/\(name)")]
-                if let taken = links.first(where: { !isLink($0, in: repo) && exists((repo as NSString).appendingPathComponent($0.path)) }) {
-                    plan.skipped.append(Skipped(skill: name, reason: "Something is already at \(taken.path)."))
-                    continue
-                }
-                plan.serve.append(Planned(skill: name, station: station.id, links: links))
+        for (name, use) in uses(workflow) {
+            guard let skill = byName[name] else {
+                plan.skipped.append(Skipped(skill: name, reason: "It isn't in the Playbook's skills."))
+                continue
             }
+            if skill.drafted {
+                plan.skipped.append(Skipped(skill: name, reason: "It's a draft. Check it in Playbook › Skills first."))
+                continue
+            }
+            if let problem = skill.problems.first {
+                plan.skipped.append(Skipped(skill: name, reason: problem))
+                continue
+            }
+            // The lead's skill reaches a repo even where the repo's own skill covers its station.
+            if name != workflow.team.leadSkill, case .station(let id) = use, let mine = coveredBy[id] {
+                plan.skipped.append(Skipped(skill: name, reason: "\(workflow.name(of: id)) is covered by this repo's own \(mine.sorted().joined(separator: ", "))."))
+                continue
+            }
+            if ownNames.contains(name) {
+                plan.skipped.append(Skipped(skill: name, reason: "This repo has its own skill with that name."))
+                continue
+            }
+            if !skill.reaches(project, purpose: purpose) {
+                let reason = skill.reach == .personal ? "It's for personal repos only." : "It's only for the repos it names."
+                plan.skipped.append(Skipped(skill: name, reason: reason))
+                continue
+            }
+            let target = store.appendingPathComponent(name).path
+            let links: [Link] = skill.claudeOnly
+                ? [Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: target)]
+                : [Link(path: "\(Seeds.skillsFolder)/\(name)", target: target),
+                   Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: "../../\(Seeds.skillsFolder)/\(name)")]
+            if let taken = links.first(where: { !isLink($0, in: repo) && exists((repo as NSString).appendingPathComponent($0.path)) }) {
+                plan.skipped.append(Skipped(skill: name, reason: "Something is already at \(taken.path)."))
+                continue
+            }
+            plan.serve.append(Planned(skill: name, use: use, links: links))
         }
         let agents = (repo as NSString).appendingPathComponent(Seeds.agentsFile)
         let claude = (repo as NSString).appendingPathComponent(Seeds.claudeFile)
@@ -367,6 +406,7 @@ enum WorkflowServing {
         // A repo that moved or went away gets nothing: making the links would make its old folder again.
         guard isThere(repo) else { throw SeedError(message: goneMessage(repo)) }
         var outcome = Outcome(record: Repo(servedAt: now, covers: covers))
+        outcome.record.team = previous?.team
         let wanted = Set(plan.links.map(\.path))
         for path in (previous?.links ?? []) where !wanted.contains(path) {
             removeLink(path, in: repo)
@@ -479,6 +519,22 @@ enum WorkflowServing {
         try (kept.joined(separator: "\n") + (kept.isEmpty ? "" : "\n")).write(to: url, atomically: true, encoding: .utf8)
     }
 
+    // MARK: The work mode
+
+    /// Whether a served repo runs as a team: its own choice, or the workflow's.
+    static func isTeam(_ workflow: Workflow, repo: Repo?) -> Bool {
+        repo?.team ?? workflow.team.isOn
+    }
+
+    /// Sets how one served repo runs, or nil to follow the workflow. Its links stay as they are,
+    /// and its sessions read the change the next time they read the workflow.
+    static func setTeam(_ team: Bool?, repo: String, outDirectory: URL) throws {
+        var book = load(from: outDirectory)
+        guard book.repos[standard(repo)] != nil else { return }
+        book.repos[standard(repo)]?.team = team
+        try save(book, to: outDirectory)
+    }
+
     // MARK: Moves
 
     /// Whether the repo's folder is still where its record says.
@@ -577,12 +633,38 @@ enum WorkflowServing {
 
     /// The workflow for an AI tool. Inside a served repo, `own` and `covers` say which of the
     /// repo's own skills to use at which station, and `linked` which of Graphitree's are linked in.
-    static func text(_ workflow: Workflow, playbook: Playbook, covers: [String: String] = [:], linked: Set<String>? = nil) -> String {
+    /// `team` says whether the repo runs as a team, when it's set apart from the workflow.
+    static func text(_ workflow: Workflow, playbook: Playbook, covers: [String: String] = [:], linked: Set<String>? = nil, own: Set<String> = [], team: Bool? = nil) -> String {
         let skills = Dictionary(playbook.skills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         var lines: [String] = []
         lines.append("# How work moves")
         lines.append("")
         lines.append("The owner's workflow, from an idea to production. Work goes through these stations in order; its size decides which ones (see Routes by size). At each station, do its job, and don't move on until its gate is met.")
+        /// Skills an agent here can load: Graphitree's that are ready and linked in.
+        func usable(_ names: [String]) -> [String] {
+            names.filter { name in
+                guard let skill = skills[name], skill.isReady else { return false }
+                return linked.map { $0.contains(name) } ?? true
+            }
+        }
+        func listed(_ names: [String]) -> String {
+            names.map { name in
+                let about = skills[name]?.description.components(separatedBy: .newlines).first ?? ""
+                return "`\(name)`" + (about.isEmpty ? "" : " (\(about))")
+            }.joined(separator: "; ") + "."
+        }
+        // These come first: an agent may read only the top of this.
+        if team ?? workflow.team.isOn, !workflow.splitStations.isEmpty {
+            let lead = workflow.team.leadSkill.flatMap { !usable([$0]).isEmpty || own.contains($0) ? $0 : nil }
+            lines.append("")
+            lines += teamLines(workflow, lead: lead)
+        }
+        let always = usable(workflow.always)
+        if !always.isEmpty {
+            lines.append("")
+            lines.append("## For all work")
+            lines.append("Skills: " + listed(always))
+        }
         for (index, station) in workflow.stations.enumerated() {
             lines.append("")
             lines.append("## \(index + 1). \(station.name)")
@@ -600,16 +682,10 @@ enum WorkflowServing {
                 lines.append("")
                 lines.append("Skills: this repo's own " + mine.map { "`\($0)`" }.joined(separator: ", ") + ".")
             } else {
-                let names = station.skills.filter { name in
-                    guard let skill = skills[name], skill.isReady else { return false }
-                    return linked.map { $0.contains(name) } ?? true
-                }
+                let names = usable(station.skills)
                 if !names.isEmpty {
                     lines.append("")
-                    lines.append("Skills: " + names.map { name in
-                        let about = skills[name]?.description.components(separatedBy: .newlines).first ?? ""
-                        return "`\(name)`" + (about.isEmpty ? "" : " (\(about))")
-                    }.joined(separator: "; ") + ".")
+                    lines.append("Skills: " + listed(names))
                 }
             }
         }
@@ -636,5 +712,38 @@ enum WorkflowServing {
             }
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+    /// How a team works, for the session that leads it. With a skill for the lead, the skill says
+    /// how; the wording that names it was tested on two models, so change it with a test. Without
+    /// one, Graphitree's short instructions do.
+    static func teamLines(_ workflow: Workflow, lead: String?) -> [String] {
+        let team = workflow.team
+        func list(_ names: [String]) -> String {
+            names.count <= 1 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        }
+        let reads = workflow.splitStations.contains { $0.split == .read }
+        let lanes = workflow.splitStations.contains { $0.split == .lanes }
+        let places = workflow.splitStations.map { "\($0.name) (\($0.split == .read ? "read-only workers" : "one worker per lane"))" }
+        let workers = "Up to \(team.workers) worker\(team.workers == 1 ? "" : "s") at once. A split is allowed at \(list(places))."
+        let limits = "If you were already told your work mode, follow that. If your brief says you are a worker, ignore this section."
+        if let lead {
+            let host = lanes ? " Host for build workers: \(team.host.rawValue)." : ""
+            return ["## Work mode: team",
+                    "\(workers)\(host) You are the lead: load the `\(lead)` skill first, before you shape, write a plan, build a plan or review. \(limits)"]
+        }
+        var lines = ["## Work mode: team",
+                     "\(workers) You are the lead: you decide, check and write, and your workers look things up or build their part. \(limits)",
+                     "",
+                     "- Split only when it pays: two or more separate areas of about ten files each to look through, a change of more than about a hundred lines to review from several angles, or a plan whose lanes are real work. Otherwise do the work yourself, and don't mention a split.",
+                     "- Workers are subagents, all started in one message. A worker knows nothing of this conversation, so its brief says what to find or build and why, where to look, what to hand back, and that it starts no workers of its own."]
+        if reads {
+            lines.append("- A read-only worker gets one area or one angle, changes nothing, and names the file and line behind each thing it reports. Check what matters yourself, then write one answer from all the reports.")
+        }
+        if lanes {
+            lines.append("- End every plan you write with a Lanes section: each lane's name, its tasks and the files only it changes. Two tasks are in different lanes only when they share no file and neither waits for the other. What the lanes share is a task before them, and what joins them is a task after; both are yours. Write \"Lanes: none\" when fewer than two are left.")
+            lines.append("- To build lanes, make a branch for the task, and build and commit the shared task on it first. Then start one worker per lane, each in its own worktree from that commit and on its own branch. Read each lane's changes and run its tests before you accept it, and send back what fails. Join the accepted lanes on the task's branch and run the whole suite there.")
+            lines.append("- Working as a team is the owner's OK to commit on those branches, and nothing more: no merge into the main branch and no push until they ask.")
+        }
+        return lines
     }
 }

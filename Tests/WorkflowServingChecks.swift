@@ -96,7 +96,7 @@ func workflowServingChecks() throws {
     let covers = ["kiln-review": "build", "not-a-skill": "plan"]
     let plan = WorkflowServing.plan(workflow: workflow, playbook: book, repo: kiln, project: "personal/kiln", purpose: .personal, own: own, covers: covers, store: store)
     expectEqual(plan.serve.map(\.skill), ["write-spec", "plan-slices"], "stations its own skills leave empty get Graphitree's skills")
-    expectEqual(plan.serve.first?.station, "shape", "a skill on two stations is served for the first")
+    expectEqual(plan.serve.first?.use, .station("shape"), "a skill on two stations is served for the first")
     expectEqual(plan.serve.first?.links, [
         WorkflowServing.Link(path: ".agents/skills/write-spec", target: store.appendingPathComponent("write-spec").path),
         WorkflowServing.Link(path: ".claude/skills/write-spec", target: "../../.agents/skills/write-spec"),

@@ -192,3 +192,26 @@ func workflowImportDry(_ folder: String) {
               + (problems.isEmpty ? ", ready" : ", not ready: \(problems.joined(separator: " "))"))
     }
 }
+
+/// `--workflow-text <folder> <skill=station+station,…>` prints what a session reads when the skills
+/// in a folder are on the default workflow's stations, and `team=` how a team is led. It reads only that folder and saves nothing.
+func workflowTextDry(_ folder: String, placing: String) {
+    var playbook = Playbook()
+    playbook.skills = WorkflowSkillImport.find(in: folder, source: folder).map(\.skill)
+    var workflow = Workflow.standard
+    for pair in placing.split(separator: ",") {
+        let parts = pair.split(separator: "=")
+        guard parts.count == 2 else { continue }
+        // `team=short` runs it as a team with Graphitree's instructions, `team=<skill>` with that skill.
+        if parts[0] == "team" {
+            workflow.team.isOn = true
+            workflow.team.leadSkill = parts[1] == "short" ? nil : String(parts[1])
+            continue
+        }
+        for station in parts[1].split(separator: "+") {
+            guard let index = workflow.index(of: String(station)) else { continue }
+            workflow.stations[index].skills.append(String(parts[0]))
+        }
+    }
+    print(WorkflowServing.text(workflow, playbook: playbook), terminator: "")
+}

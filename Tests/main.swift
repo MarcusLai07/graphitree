@@ -84,6 +84,10 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-imp
     workflowImportDry(CommandLine.arguments[2])
     exit(0)
 }
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--workflow-text" {
+    workflowTextDry(CommandLine.arguments[2], placing: CommandLine.arguments[3])
+    exit(0)
+}
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-suggest" {
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     guard case .success(let engine) = ChatEngine.engine(for: "claude-code", home: home, store: .standard) else {
@@ -2417,6 +2421,7 @@ try workflowStarterChecks()
 try workflowKeepCurrentChecks()
 try workflowSkillImportChecks()
 try workflowFollowChecks()
+try workflowTeamChecks()
 
 // MARK: - AI connections
 

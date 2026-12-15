@@ -52,7 +52,9 @@ struct GraphitreeTools {
         log("workflow", "", found: workflow.stations.count)
         guard let served else { return WorkflowServing.text(workflow, playbook: book) }
         let linked = Set(served.repo.links.map { ($0 as NSString).lastPathComponent })
-        return WorkflowServing.text(workflow, playbook: book, covers: served.repo.covers, linked: linked)
+        // A repo can have its own skill with the lead's name, which Graphitree then doesn't link.
+        let own = workflow.team.leadSkill == nil ? [] : Set(WorkflowServing.ownSkills(in: served.path, store: WorkflowServing.storeURL(source.outDirectory)).map(\.name))
+        return WorkflowServing.text(workflow, playbook: book, covers: served.repo.covers, linked: linked, own: own, team: served.repo.team)
     }
 
     func playbookText() -> String {
@@ -166,7 +168,7 @@ final class MCPServer {
         tool("get_stack", "The owner's default stack for new work: platforms, languages, framework, UI components, styling, back end, data, sign-in, hosting, testing and AI. Some folders have their own answers.",
              ["folder": ("string", "Optional: the main folder the work is in, such as \"work\", for its own answers.")], required: []),
         tool("how_owner_works", "How the owner likes to work: what they build, who uses it, what to always and never do, design taste, and how they work with AI.", [:], required: []),
-        tool("get_workflow", "The owner's workflow: the stations work moves through from an idea to production, what each is for, when work may leave it, its steps, and the skill to use there, plus ways work gets on, paths back and which stations a task of each size goes through. Call it before starting a task in a repo that follows it.", [:], required: []),
+        tool("get_workflow", "The owner's workflow: the stations work moves through from an idea to production, what each is for, when work may leave it, its steps, and the skill to use there, plus whether work runs as one session or as a team, ways work gets on, paths back and which stations a task of each size goes through. Call it before starting a task in a repo that follows it.", [:], required: []),
         tool("read_playbook", "The owner's whole playbook as markdown: rules for AI tools, every library with when to use it, the stack and working notes.", [:], required: []),
         tool("ask_graph", "Search the owner's code knowledge graph for the functions, classes and files involved in a question, each with its file and line. Read only what it names.",
              ["question": ("string", "The task or question in your own words."),

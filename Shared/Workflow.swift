@@ -28,6 +28,73 @@ struct WorkflowStation: Codable, Identifiable, Equatable, Hashable, Sendable {
     /// Playbook skills to use at this station, by name. They're what Graphitree serves to repos
     /// whose own skills leave the station empty.
     var skills: [String] = []
+    /// Whether a team may share the station's work. It matters only while the workflow runs as a team.
+    var split = WorkflowSplit.never
+}
+
+/// How a team may share a station's work.
+enum WorkflowSplit: String, Codable, CaseIterable, Identifiable, Sendable {
+    case never
+    /// Workers look things up and report; they change nothing.
+    case read
+    /// One worker per lane of the plan, each building in its own worktree.
+    case lanes
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .never: return "Never split"
+        case .read: return "Read-only workers"
+        case .lanes: return "One worker per lane"
+        }
+    }
+
+    /// Under the station's name on the line.
+    var short: String {
+        switch self {
+        case .never: return ""
+        case .read: return "read-only"
+        case .lanes: return "one per lane"
+        }
+    }
+
+    /// What a station saved before there were teams gets, the same as on Graphitree's default line.
+    static func standard(for station: String) -> WorkflowSplit {
+        switch station {
+        case "shape", "review": return .read
+        case "build": return .lanes
+        default: return .never
+        }
+    }
+}
+
+/// How work runs: one session does it all (the default), or the session the person opens leads
+/// and shares some stations' work with workers.
+struct WorkflowTeam: Codable, Equatable, Sendable {
+    /// What starts the workers that build lanes. The raw values are what the workflow tells the lead.
+    enum Host: String, Codable, CaseIterable, Identifiable, Sendable {
+        case auto, subagents, herdr, sessions
+
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .auto: return "Automatic"
+            case .subagents: return "Subagents"
+            case .herdr: return "Herdr tabs"
+            case .sessions: return "Claude app sessions"
+            }
+        }
+    }
+
+    static let workerRange = 1...5
+
+    var isOn = false
+    /// The most workers at once.
+    var workers = 3
+    var host = Host.auto
+    /// The Playbook skill that says how to lead, or nil for Graphitree's short instructions.
+    var leadSkill: String?
 }
 
 /// Where a kind of work gets on the line, such as a bug report at Build.
@@ -65,6 +132,12 @@ struct Workflow: Codable, Equatable, Sendable {
     var entries: [WorkflowEntry] = []
     var returns: [WorkflowReturn] = []
     var routes: [WorkflowRoute] = []
+    /// Playbook skills for all work, at no station of their own, such as house rules.
+    var always: [String] = []
+    var team = WorkflowTeam()
+
+    /// The stations a team may split, in line order.
+    var splitStations: [WorkflowStation] { stations.filter { $0.split != .never } }
 
     func station(_ id: String?) -> WorkflowStation? {
         guard let id else { return nil }
@@ -216,6 +289,16 @@ extension KeyedDecodingContainer {
         (try? decodeIfPresent(T.self, forKey: key)) ?? fallback
     }
 
+    /// A list of names, trimmed, without blanks or repeats.
+    fileprivate func workflowNames(_ key: Key) -> [String] {
+        var names: [String] = []
+        for name in workflowValue(key, or: [String]()) {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !names.contains(trimmed) { names.append(trimmed) }
+        }
+        return names
+    }
+
     /// The items of a list that can be read, skipping the rest.
     fileprivate func readableItems<T: Decodable>(_ key: Key, as: T.Type) -> [T] {
         guard var list = try? nestedUnkeyedContainer(forKey: key) else { return [] }
@@ -252,12 +335,19 @@ extension WorkflowStation {
         job = values.workflowValue(.job, or: "")
         gate = values.workflowValue(.gate, or: "")
         steps = values.readableItems(.steps, as: WorkflowStep.self)
-        var names: [String] = []
-        for name in values.workflowValue(.skills, or: [String]()) {
-            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, !names.contains(trimmed) { names.append(trimmed) }
-        }
-        skills = names
+        skills = values.workflowNames(.skills)
+        split = values.workflowValue(.split, or: WorkflowSplit.standard(for: id))
+    }
+}
+
+extension WorkflowTeam {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        isOn = values.workflowValue(.isOn, or: false)
+        workers = min(max(values.workflowValue(.workers, or: 3), Self.workerRange.lowerBound), Self.workerRange.upperBound)
+        host = values.workflowValue(.host, or: .auto)
+        let skill: String? = values.workflowValue(.leadSkill, or: nil)
+        leadSkill = (skill?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) ? nil : skill
     }
 }
 
@@ -300,6 +390,8 @@ extension Workflow {
         entries = values.readableItems(.entries, as: WorkflowEntry.self)
         returns = values.readableItems(.returns, as: WorkflowReturn.self)
         routes = values.readableItems(.routes, as: WorkflowRoute.self)
+        always = values.workflowNames(.always)
+        team = values.workflowValue(.team, or: WorkflowTeam())
         self = withUniqueIDs()
     }
 }
@@ -323,7 +415,7 @@ extension Workflow {
                                 step("shape", 2, "Ideas and requirements", "Bring your ideas, drawings and screenshots, or ask for two to four options with a pick and the requirements each would set."),
                                 step("shape", 3, "Draw the flow", "A flow with branches or hand-offs gets drawn, and edits to the drawing are decisions."),
                                 step("shape", 4, "Spec and data model", "The design: the main points first, details after, the data model, and open questions to answer."),
-                            ]),
+                            ], split: .read),
             WorkflowStation(id: "plan", name: "Plan", job: "Turn the approved design into slices.",
                             gate: "you approve the phases.",
                             steps: [
@@ -335,11 +427,11 @@ extension Workflow {
                                 step("plan", 6, "Self-review", "Against the design: every requirement has a task, names match, and the likely failures are tested."),
                             ]),
             WorkflowStation(id: "build", name: "Build", job: "One slice at a time, test first.",
-                            gate: "the slice's test and the whole suite pass."),
+                            gate: "the slice's test and the whole suite pass.", split: .lanes),
             WorkflowStation(id: "prove", name: "Prove", job: "Evidence, not a feeling.",
                             gate: "every check passes and each claim has fresh output."),
             WorkflowStation(id: "review", name: "Review", job: "Fresh eyes, against the spec.",
-                            gate: "the verdict is \"Ship\"."),
+                            gate: "the verdict is \"Ship\".", split: .read),
             WorkflowStation(id: "integrate", name: "Integrate", job: "Only this change, with its evidence.",
                             gate: "the change is merged."),
             WorkflowStation(id: "ship", name: "Ship", job: "A person runs production; the agent prepares it.",
@@ -421,6 +513,17 @@ enum WorkflowDiff {
                 if !dropped.isEmpty { parts.append("no longer uses \(dropped.joined(separator: ", "))") }
                 lines.append("\(station.name) " + parts.joined(separator: " and "))
             }
+            if before.split != station.split { lines.append("\(station.name) in a team: \(station.split.title.lowercased())") }
+        }
+        let allWork = new.always.filter { !old.always.contains($0) }
+        let noLonger = old.always.filter { !new.always.contains($0) }
+        if !allWork.isEmpty { lines.append("For all work: \(allWork.joined(separator: ", "))") }
+        if !noLonger.isEmpty { lines.append("No longer for all work: \(noLonger.joined(separator: ", "))") }
+        if old.team.isOn != new.team.isOn { lines.append(new.team.isOn ? "Runs as a team" : "Runs as one session") }
+        if old.team.workers != new.team.workers { lines.append("Most workers at once: \(new.team.workers)") }
+        if old.team.host != new.team.host { lines.append("Lane workers run in: \(new.team.host.title)") }
+        if old.team.leadSkill != new.team.leadSkill {
+            lines.append("How to lead: " + (new.team.leadSkill ?? "Graphitree's short instructions"))
         }
 
         func entryKey(_ entry: WorkflowEntry) -> String { PlaybookLibrary.key(entry.name) }

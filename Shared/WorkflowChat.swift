@@ -254,11 +254,14 @@ enum WorkflowChat {
     /// one in `base` take its id back, so an applied change keeps what's open on screen.
     static func keepingIDs(of base: Workflow, in workflow: Workflow) -> Workflow {
         var result = workflow
+        result.always = base.always
+        result.team = base.team
         func key(_ text: String) -> String { PlaybookLibrary.key(text) }
         for index in result.stations.indices {
             guard let before = base.station(result.stations[index].id) else { continue }
-            // The model never sees skills, so a station keeps the ones it had.
+            // The model never sees skills or how a team works, so a station keeps what it had.
             result.stations[index].skills = before.skills
+            result.stations[index].split = before.split
             let steps = Dictionary(before.steps.map { (key($0.name), $0.id) }, uniquingKeysWith: { first, _ in first })
             for step in result.stations[index].steps.indices {
                 if let id = steps[key(result.stations[index].steps[step].name)] { result.stations[index].steps[step].id = id }
