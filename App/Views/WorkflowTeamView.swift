@@ -61,6 +61,7 @@ struct WorkflowTeamSettings: View {
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
+                        .frame(height: 24)
                     }
                 }
             }

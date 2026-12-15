@@ -16,7 +16,7 @@ import SwiftUI
 // state, such as `-buildMode home`, `-setupStep noise`, `-playbookTab stack`, `-agentsTab keys`
 // or `-readsDocsOnRebuild YES`. For the Playbook's libraries: `-playbookLibraryView list`,
 // `-playbookOpen <library name>` to open its card, or `-playbookReview YES` to start reviewing drafts.
-// For the workflow: `-workflowStation <id>` opens a station, and `-workflowSample YES` shows a made-up
+// For the workflow: `-workflowTab repos` opens a tab, `-workflowStation <id>` a station, and `-workflowSample YES` shows a made-up
 // change in the preview, without asking a model. `commit` renders the sheet for committing the notice in the
 // graph's repos, so point `-graphOutDirectory` at a made-up one. `serve` renders the sheet for serving the workflow to a
 // made-up repo, with made-up skills, in a temporary folder that's removed after. `skillimport` renders adding

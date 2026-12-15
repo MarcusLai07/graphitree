@@ -9,6 +9,8 @@ struct WorkflowSkillsView: View {
     let workflow: Workflow
     let playbookSkills: [PlaybookSkill]
     let canAdd: Bool
+    /// The panel's, so an edited prompt is still there after a look at another tab.
+    @Binding var draft: Draft
     /// Adds skills to the Playbook, each on its station, and returns what to tell the person.
     let add: ([WorkflowSkillImport.Found], [String: String], Set<String>, Workflow?) -> String
 
@@ -18,20 +20,23 @@ struct WorkflowSkillsView: View {
         case addSkills
     }
 
-    @State private var shown: Set<WorkflowPrompts.Kind> = []
-    /// The person's own edits to a prompt. Without one, the prompt follows the workflow.
-    @State private var edited: [WorkflowPrompts.Kind: String] = [:]
+    struct Draft {
+        var shown: Set<WorkflowPrompts.Kind> = []
+        /// The person's own edits to a prompt. Without one, the prompt follows the workflow.
+        var edited: [WorkflowPrompts.Kind: String] = [:]
+        var addedNote: String?
+    }
+
     @State private var copied: WorkflowPrompts.Kind?
     /// Kept apart from whether the picker shows: SwiftUI says it closed before it gives the folder.
     @State private var folderUse = FolderUse.addSkills
     @State private var isChoosingFolder = false
     @State private var importing: PickedFolder?
-    @State private var addedNote: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Skills").font(.headline)
+                Text("Find or make skills").font(.headline)
                 Text("Talk to your AI coding tool about skills for this workflow. Graphitree's own chat can't install files, so these run in your tool, in the repo or folder where the skills should go. Each prompt has your workflow written in, and asks before it changes anything.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -52,7 +57,7 @@ struct WorkflowSkillsView: View {
         .sheet(item: $importing) { picked in
             WorkflowSkillImportSheet(folder: picked.url, workflow: workflow, playbookSkills: playbookSkills, add: add) { message in
                 importing = nil
-                if let message { addedNote = message }
+                if let message { draft.addedNote = message }
             }
         }
     }
@@ -72,15 +77,15 @@ struct WorkflowSkillsView: View {
                     .disabled(!canAdd)
                     .help("Pick a skill's folder, a folder of skills, or a repo, and check each one before it's added")
             }
-            if let addedNote {
-                Text(addedNote).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
+            if let note = draft.addedNote {
+                Text(note).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
             }
         }
         .modifier(RowCard(padding: 14))
     }
 
     private func card(_ kind: WorkflowPrompts.Kind) -> some View {
-        let isShown = shown.contains(kind)
+        let isShown = draft.shown.contains(kind)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -90,7 +95,7 @@ struct WorkflowSkillsView: View {
                 Spacer(minLength: 8)
                 HStack(spacing: 8) {
                     Button(isShown ? "Hide Prompt" : "Show Prompt") {
-                        if isShown { shown.remove(kind) } else { shown.insert(kind) }
+                        if isShown { draft.shown.remove(kind) } else { draft.shown.insert(kind) }
                     }
                     Button(copied == kind ? "Copied" : "Copy") { copy(kind) }
                     if claudeCommand != nil {
@@ -107,10 +112,10 @@ struct WorkflowSkillsView: View {
                     .padding(8)
                     .frame(minHeight: 220, maxHeight: 380)
                     .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                if edited[kind] != nil {
+                if draft.edited[kind] != nil {
                     HStack(spacing: 8) {
                         Text("Edited here. Changes to the workflow no longer reach this prompt.").font(.caption).foregroundStyle(.secondary)
-                        Button("Use the Workflow Again") { edited[kind] = nil }.buttonStyle(.link).font(.caption)
+                        Button("Use the Workflow Again") { draft.edited[kind] = nil }.buttonStyle(.link).font(.caption)
                     }
                 }
             }
@@ -125,9 +130,9 @@ struct WorkflowSkillsView: View {
 
     private func text(_ kind: WorkflowPrompts.Kind) -> Binding<String> {
         Binding {
-            edited[kind] ?? WorkflowPrompts.prompt(kind, for: workflow)
+            draft.edited[kind] ?? WorkflowPrompts.prompt(kind, for: workflow)
         } set: { value in
-            edited[kind] = value == WorkflowPrompts.prompt(kind, for: workflow) ? nil : value
+            draft.edited[kind] = value == WorkflowPrompts.prompt(kind, for: workflow) ? nil : value
         }
     }
 

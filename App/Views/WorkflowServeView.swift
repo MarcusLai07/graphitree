@@ -1,29 +1,9 @@
 import SwiftUI
 
-/// Repos the workflow is served to, and serving it to another. This is the live layer beside
-/// starters: a served repo's agents read the workflow from Graphitree, and get Graphitree's skills
-/// as links for the stations the repo's own skills leave empty. Nothing is copied in.
-struct WorkflowServeView: View {
-    @Environment(AppModel.self) private var model
-    let workflow: Workflow
-    let canServe: Bool
-    /// Goes up after each save, when served repos have been brought up to date.
-    let saved: Int
-    /// Saves an edit that's waiting, so what's served matches what's on screen.
-    let saveNow: () -> Void
-
-    @State private var survey: Seeds.Survey?
-    @State private var rows: [Row] = []
-    @State private var target: Target?
-    @State private var stopping: Row?
-    @State private var message: String?
-    /// Where each served repo's notice has got to, by the repo's path. Asked of git, so it comes later.
-    @State private var looks: [String: WorkflowCommit.Look] = [:]
-    @State private var lookTask: Task<Void, Never>?
-    @State private var committing: CommitTarget?
-    /// Whether AI tools on this Mac have a way to read the workflow.
-    @State private var canRead = true
-
+/// The repos the workflow is served to, as the panel knows them. It outlives the Repos tab, so a
+/// look at another tab doesn't start everything again.
+@MainActor @Observable
+final class WorkflowRepos {
     struct Row: Identifiable {
         /// The repo's full path, which keys its record.
         let path: String
@@ -36,6 +16,91 @@ struct WorkflowServeView: View {
         var isGone = false
         var id: String { path }
     }
+
+    private(set) var survey: Seeds.Survey?
+    private(set) var rows: [Row] = []
+    /// Where each served repo's notice has got to, by the repo's path. Asked of git, so it comes later.
+    private(set) var looks: [String: WorkflowCommit.Look] = [:]
+    /// Whether AI tools on this Mac have a way to read the workflow.
+    var canRead = true
+    var message: String?
+    @ObservationIgnored private var lookTask: Task<Void, Never>?
+
+    /// Lists the served repos at once, then again when it's known whose each repo is.
+    func load(model: AppModel, workflow: () -> Workflow) async {
+        canRead = Self.toolsCanRead()
+        recompute(workflow(), model: model)
+        survey = await model.starterSurvey()
+        recompute(workflow(), model: model)
+    }
+
+    static func fullPath(_ repo: Seeds.Repo, model: AppModel) -> String {
+        WorkflowServing.standard((model.graphRoot as NSString).appendingPathComponent(repo.path))
+    }
+
+    /// The command is installed, or Claude Code or a chat app has Graphitree's MCP server.
+    static func toolsCanRead() -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if CommandLineTool.isInstalled(home: home) { return true }
+        return AgentSetup.mcpHasServer(FileManager.default.contents(atPath: home + "/.claude.json"), format: .mcpServers)
+    }
+
+    /// Each served repo against the workflow on screen: what the next save changes, and broken links.
+    func recompute(_ workflow: Workflow, model: AppModel) {
+        let out = model.outDirectory
+        let store = WorkflowServing.storeURL(out)
+        let playbook = PlaybookFile.load(from: model.playbookDirectory)
+        let known = Dictionary(((survey?.repos ?? []) + (survey?.shared ?? [])).map { (Self.fullPath($0, model: model), $0) }, uniquingKeysWith: { first, _ in first })
+        let root = WorkflowServing.standard(model.graphRoot) + "/"
+        rows = WorkflowServing.load(from: out).repos.sorted { $0.key < $1.key }.map { path, record in
+            let project = path.hasPrefix(root) ? String(path.dropFirst(root.count)) : AgentGuide.abbreviate(path)
+            let repo = known[path] ?? Seeds.Repo(path: project, folder: String(project.split(separator: "/").first ?? ""), purpose: record.purpose, state: .notSetUp, isNew: false)
+            guard WorkflowServing.isThere(path) else {
+                return Row(path: path, repo: repo, record: record, plan: WorkflowServing.Plan(), waiting: [], broken: [], isGone: true)
+            }
+            let own = WorkflowServing.ownSkills(in: path, store: store)
+            let plan = WorkflowServing.plan(workflow: workflow, playbook: playbook, repo: path, project: repo.path, purpose: repo.skillPurpose,
+                                            own: own, covers: record.covers, store: store, isShared: repo.isShared)
+            return Row(path: path, repo: repo, record: record, plan: plan,
+                       waiting: WorkflowServing.waiting(record, plan: plan), broken: WorkflowServing.broken(record, plan: plan, repo: path))
+        }
+        checkNotices()
+    }
+
+    /// Asks git, away from the screen, where each served repo's notice has got to.
+    private func checkNotices() {
+        let files = rows.filter { !$0.isGone }.compactMap { row -> (repo: String, file: String)? in
+            guard case .present(let file) = row.plan.notice else { return nil }
+            return (row.path, file)
+        }
+        lookTask?.cancel()
+        lookTask = Task {
+            let found = await WorkflowServeActions.look(files)
+            if !Task.isCancelled { looks = found }
+        }
+    }
+}
+
+/// Repos the workflow is served to, and serving it to another. This is the live layer beside
+/// starters: a served repo's agents read the workflow from Graphitree, and get Graphitree's skills
+/// as links for the stations the repo's own skills leave empty. Nothing is copied in.
+struct WorkflowServeView: View {
+    @Environment(AppModel.self) private var model
+    let repos: WorkflowRepos
+    let workflow: Workflow
+    let canServe: Bool
+    /// Saves an edit that's waiting, so what's served matches what's on screen.
+    let saveNow: () -> Void
+
+    @State private var target: Target?
+    @State private var stopping: Row?
+    @State private var committing: CommitTarget?
+
+    typealias Row = WorkflowRepos.Row
+    private var rows: [Row] { repos.rows }
+    private var looks: [String: WorkflowCommit.Look] { repos.looks }
+
+    private func recompute() { repos.recompute(workflow, model: model) }
 
     struct CommitTarget: Identifiable {
         let items: [WorkflowCommitSheet.Item]
@@ -62,10 +127,10 @@ struct WorkflowServeView: View {
                 Spacer(minLength: 8)
                 serveMenu
             }
-            if let message {
+            if let message = repos.message {
                 Text(message).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
             }
-            if !canRead && (!rows.isEmpty || workflow.team.isOn) { readNote }
+            if !repos.canRead && (!rows.isEmpty || workflow.team.isOn) { readNote }
             if rows.isEmpty {
                 Text("Not served to any repo yet.").font(.callout).foregroundStyle(.secondary)
             }
@@ -73,12 +138,10 @@ struct WorkflowServeView: View {
                 rowView(row)
             }
         }
-        .task { await load() }
-        .onChange(of: saved) { recompute() }
         .sheet(item: $target) { target in
             WorkflowServeSheet(path: target.path, repo: target.repo, record: target.record, workflow: workflow) { outcome in
                 self.target = nil
-                if let outcome { message = outcome }
+                if let outcome { repos.message = outcome }
                 recompute()
             } beforeServing: {
                 saveNow()
@@ -132,21 +195,15 @@ struct WorkflowServeView: View {
         guard let target = CommandLineTool.bundledPath else { return }
         do {
             try CommandLineTool.link(to: target, home: home)
-            message = "The graphitree command is installed, so AI tools with a shell can read the workflow."
+            repos.message = "The graphitree command is installed, so AI tools with a shell can read the workflow."
             model.refreshAgentGuideIfPresent()
         } catch {
-            message = "Couldn't install the command: \(error.localizedDescription)"
+            repos.message = "Couldn't install the command: \(error.localizedDescription)"
         }
-        canRead = Self.toolsCanRead(home: home)
+        repos.canRead = WorkflowRepos.toolsCanRead()
     }
 
     private var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
-
-    /// The command is installed, or Claude Code or a chat app has Graphitree's MCP server.
-    private static func toolsCanRead(home: String) -> Bool {
-        if CommandLineTool.isInstalled(home: home) { return true }
-        return AgentSetup.mcpHasServer(FileManager.default.contents(atPath: home + "/.claude.json"), format: .mcpServers)
-    }
 
     /// How one repo runs: as the workflow says, or set apart.
     private func modePicker(_ row: Row) -> some View {
@@ -164,18 +221,18 @@ struct WorkflowServeView: View {
         do {
             try WorkflowServing.setTeam(team, repo: row.path, outDirectory: model.outDirectory)
         } catch {
-            message = "Couldn't save how \(row.repo.path) runs: \(error.localizedDescription)"
+            repos.message = "Couldn't save how \(row.repo.path) runs: \(error.localizedDescription)"
         }
         recompute()
     }
 
     private var serveMenu: some View {
         let served = Set(rows.map(\.path))
-        let mine = (survey?.repos ?? []).filter { !served.contains(fullPath($0)) }
-        let shared = (survey?.shared ?? []).filter { !served.contains(fullPath($0)) }
+        let mine = (repos.survey?.repos ?? []).filter { !served.contains(fullPath($0)) }
+        let shared = (repos.survey?.shared ?? []).filter { !served.contains(fullPath($0)) }
         return Menu("Serve to a Repo…") {
             if mine.isEmpty && shared.isEmpty {
-                Text(survey == nil ? "Looking for repos…" : "No other repos. Label your main folders in Folders to see them here.")
+                Text(repos.survey == nil ? "Looking for repos…" : "No other repos. Label your main folders in Folders to see them here.")
             }
             if !mine.isEmpty {
                 Section("Yours") {
@@ -280,9 +337,9 @@ struct WorkflowServeView: View {
         book.repos[row.path] = nil
         do {
             try WorkflowServing.save(book, to: model.outDirectory)
-            message = "Forgot \(row.repo.path)."
+            repos.message = "Forgot \(row.repo.path)."
         } catch {
-            message = "Couldn't forget \(row.repo.path): \(error.localizedDescription)"
+            repos.message = "Couldn't forget \(row.repo.path): \(error.localizedDescription)"
         }
         recompute()
     }
@@ -298,54 +355,11 @@ struct WorkflowServeView: View {
 
     // MARK: - Doing it
 
-    private func fullPath(_ repo: Seeds.Repo) -> String {
-        WorkflowServing.standard((model.graphRoot as NSString).appendingPathComponent(repo.path))
-    }
-
-    private func load() async {
-        survey = await model.starterSurvey()
-        canRead = Self.toolsCanRead(home: home)
-        recompute()
-    }
-
-    /// Asks git, away from the screen, where each served repo's notice has got to.
-    private func checkNotices() {
-        let files = rows.filter { !$0.isGone }.compactMap { row -> (repo: String, file: String)? in
-            guard case .present(let file) = row.plan.notice else { return nil }
-            return (row.path, file)
-        }
-        lookTask?.cancel()
-        lookTask = Task {
-            let found = await WorkflowServeActions.look(files)
-            if !Task.isCancelled { looks = found }
-        }
-    }
-
-    /// Each served repo against the workflow on screen: what Update would change, and broken links.
-    private func recompute() {
-        let out = model.outDirectory
-        let store = WorkflowServing.storeURL(out)
-        let playbook = PlaybookFile.load(from: model.playbookDirectory)
-        let known = Dictionary(((survey?.repos ?? []) + (survey?.shared ?? [])).map { (fullPath($0), $0) }, uniquingKeysWith: { first, _ in first })
-        let root = WorkflowServing.standard(model.graphRoot) + "/"
-        rows = WorkflowServing.load(from: out).repos.sorted { $0.key < $1.key }.map { path, record in
-            let project = path.hasPrefix(root) ? String(path.dropFirst(root.count)) : AgentGuide.abbreviate(path)
-            let repo = known[path] ?? Seeds.Repo(path: project, folder: String(project.split(separator: "/").first ?? ""), purpose: nil, state: .notSetUp, isNew: false)
-            guard WorkflowServing.isThere(path) else {
-                return Row(path: path, repo: repo, record: record, plan: WorkflowServing.Plan(), waiting: [], broken: [], isGone: true)
-            }
-            let own = WorkflowServing.ownSkills(in: path, store: store)
-            let plan = WorkflowServing.plan(workflow: workflow, playbook: playbook, repo: path, project: repo.path, purpose: repo.skillPurpose,
-                                            own: own, covers: record.covers, store: store, isShared: repo.isShared)
-            return Row(path: path, repo: repo, record: record, plan: plan,
-                       waiting: WorkflowServing.waiting(record, plan: plan), broken: WorkflowServing.broken(record, plan: plan, repo: path))
-        }
-        checkNotices()
-    }
+    private func fullPath(_ repo: Seeds.Repo) -> String { WorkflowRepos.fullPath(repo, model: model) }
 
     private func update(_ row: Row) {
         saveNow()
-        message = WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, repo: row.repo, plan: row.plan, covers: row.record.covers, previous: row.record)
+        repos.message = WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, repo: row.repo, plan: row.plan, covers: row.record.covers, previous: row.record)
             ?? "Updated \(row.repo.path)."
         recompute()
     }
@@ -358,21 +372,21 @@ struct WorkflowServeView: View {
         do {
             try WorkflowServing.save(book, to: model.outDirectory)
         } catch {
-            message = "Couldn't save which repos are served: \(error.localizedDescription)"
+            repos.message = "Couldn't save which repos are served: \(error.localizedDescription)"
             recompute()
             return
         }
         let stopped = (["Stopped serving the workflow to \(row.repo.path)."] + notes).joined(separator: " ")
         // A notice that was changed stays in the file, so there's nothing to commit.
         if sends, notes.isEmpty, let file = looks[row.path]?.file {
-            message = stopped + " Committing and pushing…"
+            repos.message = stopped + " Committing and pushing…"
             Task {
                 await WorkflowServeActions.send([(path: row.path, file: file)], wanting: false, model: model) { _, outcome in
-                    message = stopped + " " + outcome.sentence
+                    repos.message = stopped + " " + outcome.sentence
                 }
             }
         } else {
-            message = stopped + (wasCommitted && notes.isEmpty ? " Taking the notice out is a change in that repo, for you to commit." : "")
+            repos.message = stopped + (wasCommitted && notes.isEmpty ? " Taking the notice out is a change in that repo, for you to commit." : "")
         }
         recompute()
     }

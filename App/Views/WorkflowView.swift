@@ -7,6 +7,25 @@ struct WorkflowView: View {
     @Environment(AppModel.self) private var model
     let openModels: () -> Void
 
+    init(openModels: @escaping () -> Void) {
+        self.openModels = openModels
+        let defaults = UserDefaults.standard
+        // `-workflowTab repos` opens a tab, for screenshots. A station or a sample preview is on the line.
+        let showsLine = defaults.string(forKey: "workflowStation") != nil || defaults.bool(forKey: "workflowSample")
+        let launchTab = showsLine ? .line : defaults.string(forKey: "workflowTab").flatMap(WorkflowTab.init(rawValue:))
+        let lastTab = defaults.string(forKey: Self.lastTabKey).flatMap(WorkflowTab.init(rawValue:))
+        _tab = State(initialValue: launchTab ?? lastTab ?? .line)
+    }
+
+    private static let lastTabKey = "workflowLastTab"
+
+    @State private var tab: WorkflowTab
+    /// Kept here, so a tab has what it had when you come back to it.
+    @State private var repos = WorkflowRepos()
+    @State private var skillsDraft = WorkflowSkillsView.Draft()
+    /// The way in that's open for editing, on Routes.
+    @State private var openEntry: String?
+
     @State private var workflow = Workflow.standard
     /// False while the workflow is Graphitree's default, which isn't written to playbook.json.
     @State private var isCustom = false
@@ -60,73 +79,80 @@ struct WorkflowView: View {
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader(title: "Workflow", subtitle: "How work moves from idea to production") {
-                Button("Import…") { chooseFolder(for: .importing) }
-                    .buttonStyle(SoftButtonStyle())
-                    .disabled(!canSave || !isLoaded)
-                    .help("Bring in a workflow and its skills from a folder. You see what changes first")
-                Button("Export…") { chooseFolder(for: .exporting) }
-                    .buttonStyle(SoftButtonStyle())
-                    .disabled(!isLoaded)
-                    .help("Write this workflow and its skills to a folder, to share or to use on another Mac")
-                if isCustom {
+                Menu {
+                    Button("Import…") { chooseFolder(for: .importing) }
+                        .disabled(!canSave || !isLoaded)
+                    Button("Export…") { chooseFolder(for: .exporting) }
+                        .disabled(!isLoaded)
+                    Divider()
                     Button("Reset…") { isConfirmingReset = true }
-                        .buttonStyle(SoftButtonStyle())
-                        .disabled(!canSave)
-                        .help("Put Graphitree's default workflow back")
+                        .disabled(!canSave || !isCustom)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("Import, Export")
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    }
                 }
+                .menuStyle(.button)
+                .buttonStyle(SoftButtonStyle())
+                .fixedSize()
+                .help("Bring in a workflow and its skills from a folder, write yours to one, or put Graphitree's default back")
             }
             Rectangle().fill(Palette.hairline).frame(height: 1)
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("Section", selection: $tab) {
+                    ForEach(WorkflowTab.allCases) { tab in
+                        Text(tab == .repos && !repos.rows.isEmpty ? "\(tab.title) (\(repos.rows.count))" : tab.title).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if let message {
+                    Text(message).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
+                }
+                if let undo, proposal == nil { undoRow(undo) }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(isCustom
-                             ? "Your workflow. Click a station to change it, or ask your AI model to change it for you."
-                             : "Graphitree's default workflow, with no skills in it. Make it yours: click a station to change it, or ask your AI model to change it for you.")
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let message {
-                            Text(message).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
+                    switch tab {
+                    case .line: lineTab
+                    case .routes:
+                        Group {
+                            entriesSection
+                            routesSection
+                            returnsSection
                         }
-                    }
-                    VStack(alignment: .leading, spacing: 12) {
-                        WorkflowModeRow(workflow: workflow, edit: edit)
-                            .disabled(!canSave)
-                            .padding(.horizontal, 16)
-                        WorkflowLineView(workflow: workflow, selected: selected) { id in
-                            withAnimation(.easeOut(duration: 0.15)) { selected = selected == id ? nil : id }
+                        .disabled(!canSave)
+                    case .team: teamTab.disabled(!canSave)
+                    case .skills:
+                        Group {
+                            alwaysSection
+                            stationSkillsSection
                         }
-                        if workflow.team.isOn {
-                            Rectangle().fill(Palette.hairline).frame(height: 1)
-                            WorkflowTeamSettings(workflow: workflow, playbookSkills: playbookSkills, edit: edit)
-                                .disabled(!canSave)
-                                .padding(.horizontal, 16)
-                                .padding(.bottom, 4)
-                        }
+                        .disabled(!canSave)
+                        WorkflowSkillsView(workflow: workflow, playbookSkills: playbookSkills, canAdd: canSave && isLoaded, draft: $skillsDraft, add: addSkills)
+                    case .repos: WorkflowServeView(repos: repos, workflow: workflow, canServe: canSave, saveNow: saveNow)
                     }
-                    .padding(.vertical, 14)
-                    .cardSurface()
-                    if let id = selected, workflow.station(id) != nil {
-                        stationEditor(id).disabled(!canSave)
-                    }
-                    changeBox
-                    Group {
-                        alwaysSection
-                        entriesSection
-                        returnsSection
-                        routesSection
-                    }
-                    .disabled(!canSave)
-                    // Only once the workflow is here: each repo is held against it.
-                    if isLoaded { WorkflowServeView(workflow: workflow, canServe: canSave, saved: saves, saveNow: saveNow) }
-                    WorkflowSkillsView(workflow: workflow, playbookSkills: playbookSkills, canAdd: canSave && isLoaded, add: addSkills)
                 }
                 .disabled(!isLoaded)
-                .padding(18)
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 18)
                 .frame(maxWidth: 1080, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            // Each tab starts at its top.
+            .id(tab)
         }
-        .task { await load() }
+        .onChange(of: tab) { UserDefaults.standard.set(tab.rawValue, forKey: Self.lastTabKey) }
+        .onChange(of: saves) { repos.recompute(workflow, model: model) }
+        .task {
+            await load()
+            // Only once the workflow is here: each repo is held against it.
+            await repos.load(model: model) { workflow }
+        }
         .onDisappear { finishEditing() }
         .fileImporter(isPresented: $isChoosingFolder, allowedContentTypes: [.folder]) { result in
             guard case .success(let folder) = result else { return }
@@ -154,6 +180,46 @@ struct WorkflowView: View {
             }
         } message: {
             Text(removalMessage)
+        }
+    }
+
+    // MARK: - Tabs
+
+    @ViewBuilder
+    private var lineTab: some View {
+        Text(isCustom
+             ? "Your workflow. Click a station to change it, or ask your AI model to change it for you."
+             : "Graphitree's default workflow, with no skills in it. Make it yours: click a station to change it, or ask your AI model to change it for you.")
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        WorkflowLineView(workflow: workflow, selected: selected) { id in
+            withAnimation(.easeOut(duration: 0.15)) { selected = selected == id ? nil : id }
+        }
+        .padding(.vertical, 14)
+        .cardSurface()
+        if let id = selected, workflow.station(id) != nil {
+            stationEditor(id).disabled(!canSave)
+        }
+        changeBox
+    }
+
+    private var teamTab: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            WorkflowModeRow(workflow: workflow, edit: edit)
+            if workflow.team.isOn {
+                Rectangle().fill(Palette.hairline).frame(height: 1)
+                WorkflowTeamSettings(workflow: workflow, playbookSkills: playbookSkills, edit: edit)
+            }
+            Text("Every served repo follows this, unless you set it apart in Repos.").font(.callout).foregroundStyle(.secondary)
+        }
+        .modifier(RowCard(padding: 16))
+    }
+
+    private func undoRow(_ undo: UndoPoint) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.jade)
+            Text(undo.done).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Button("Undo") { undoLast(undo) }.buttonStyle(SoftButtonStyle())
         }
     }
 
@@ -219,7 +285,7 @@ struct WorkflowView: View {
                 }
             }
             if !entries.isEmpty {
-                Text("Ways in here: " + entries.map(\.name).joined(separator: ", ") + ". Change them under Ways In.")
+                Text("Ways in here: " + entries.map(\.name).joined(separator: ", ") + ". Change them in Routes.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -264,6 +330,32 @@ struct WorkflowView: View {
         }
     }
 
+    /// Every station's skills in one list: the same setting as in each station's editor.
+    private var stationSkillsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("By station", detail: playbookSkills.isEmpty
+                         ? "Skills come from Playbook › Skills. Add one there, then pick it here."
+                         : "A repo you serve the workflow to gets a station's skills when its own leave that station empty.")
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(workflow.stations) { station in
+                    if station.id != workflow.stations.first?.id { Rectangle().fill(Palette.hairline).frame(height: 1) }
+                    HStack(alignment: .top, spacing: 12) {
+                        Text(station.name.isEmpty ? "Untitled" : station.name).font(.callout.weight(.semibold)).frame(width: 110, height: 26, alignment: .leading)
+                        skillChips(station.skills, place: station.name) { change in
+                            edit { book in
+                                if let at = book.index(of: station.id) { change(&book.stations[at].skills) }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                }
+            }
+            .cardSurface()
+        }
+    }
+
     /// Skill names that can be taken off, and a menu to add one. `change` is handed the list to edit.
     private func skillChips(_ names: [String], place: String, change: @escaping ((inout [String]) -> Void) -> Void) -> some View {
         let byName = Dictionary(playbookSkills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
@@ -296,6 +388,8 @@ struct WorkflowView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                // As tall as the chips beside it.
+                .frame(height: 26)
             }
         }
     }
@@ -384,13 +478,6 @@ struct WorkflowView: View {
                 Text(askError).font(.callout).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true)
             }
             if let proposal { proposalCard(proposal) }
-            if let undo, proposal == nil {
-                HStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.jade)
-                    Text(undo.done).font(.callout)
-                    Button("Undo") { undoLast(undo) }.buttonStyle(SoftButtonStyle())
-                }
-            }
         }
     }
 
@@ -521,8 +608,47 @@ struct WorkflowView: View {
 
     private var entriesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Ways in", detail: "Where each kind of work gets on the line, and what to watch for. One that can arrive at any station shows only here.")
-            ForEach(workflow.entries) { entry in
+            sectionTitle("Ways in", detail: "Where each kind of work gets on the line, and what to watch for. Click one to change it.")
+            if !workflow.entries.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(workflow.entries) { entry in
+                        if entry.id != workflow.entries.first?.id { Rectangle().fill(Palette.hairline).frame(height: 1) }
+                        entryRow(entry)
+                    }
+                }
+                .cardSurface()
+            }
+            Button("Add Way In", systemImage: "plus") {
+                let entry = WorkflowEntry(name: "", station: workflow.stations.first?.id)
+                edit { $0.entries.append(entry) }
+                openEntry = entry.id
+            }
+            .buttonStyle(SoftButtonStyle())
+        }
+    }
+
+    /// One line, which opens into the way in's fields.
+    private func entryRow(_ entry: WorkflowEntry) -> some View {
+        let isOpen = openEntry == entry.id
+        return VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { openEntry = isOpen ? nil : entry.id }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(entry.name.isEmpty ? "Untitled" : entry.name).font(.callout.weight(.semibold)).frame(width: 200, alignment: .leading)
+                    Text(workflow.name(of: entry.station)).font(.callout).frame(width: 110, alignment: .leading)
+                    Text(isOpen ? "" : entry.watch).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(entry.name.isEmpty ? "Untitled" : entry.name), \(isOpen ? "open" : "closed")")
+            if isOpen {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
@@ -536,16 +662,16 @@ struct WorkflowView: View {
                             .textFieldStyle(.roundedBorder)
                             .font(.callout)
                             .lineLimit(1...4)
+                        if entry.station == nil {
+                            Text("One that can arrive at any station shows only here, not on the line.").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     removeButton("Remove Way In") { edit { $0.entries.removeAll { $0.id == entry.id } } }
                 }
-                .modifier(RowCard(padding: 10))
             }
-            Button("Add Way In", systemImage: "plus") {
-                edit { $0.entries.append(WorkflowEntry(name: "", station: selected ?? $0.stations.first?.id)) }
-            }
-            .buttonStyle(SoftButtonStyle())
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
     }
 
     private var returnsSection: some View {
@@ -959,6 +1085,22 @@ struct WorkflowView: View {
         let account = backup.account
         // The outcome, a stop included, lands in the graph's backup settings for next time.
         Task { _ = await model.backUpPlaybook(remote: remote, createNamed: nil, account: account, from: loadedFrom) }
+    }
+}
+
+/// The panel's tabs, each with one job.
+enum WorkflowTab: String, CaseIterable, Identifiable {
+    case line, routes, team, skills, repos
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .line: return "Line"
+        case .routes: return "Routes"
+        case .team: return "Team"
+        case .skills: return "Skills"
+        case .repos: return "Repos"
+        }
     }
 }
 
