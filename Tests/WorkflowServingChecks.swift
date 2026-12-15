@@ -246,6 +246,76 @@ func workflowServingChecks() throws {
         .contains("- kiln-review: Review changes."), "the model is told each skill's description")
 }
 
+/// Serving to several repos in one go: each gets its links, notice and record, one that can't be
+/// served is left as it was, and the rest go on.
+func workflowServeManyChecks() throws {
+    let manager = FileManager.default
+    let base = manager.temporaryDirectory.appendingPathComponent("graphitree-serve-many-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: base) }
+    let out = base.appendingPathComponent("graphify-out")
+    try manager.createDirectory(at: out, withIntermediateDirectories: true)
+    func at(_ path: String) -> String { base.appendingPathComponent(path).path }
+    func read(_ path: String) -> String? { try? String(contentsOfFile: at(path), encoding: .utf8) }
+    func record(_ path: String) -> WorkflowServing.Repo? { WorkflowServing.load(from: out).repos[WorkflowServing.standard(at(path))] }
+    for path in ["personal/kiln", "personal/glaze", "personal/wheel", "work/orders"] {
+        try manager.createDirectory(atPath: at(path), withIntermediateDirectories: true)
+        let made = try ProcessRunner.run("/usr/bin/git", ["init", "-q", at(path)], timeout: 30)
+        check(made.status == 0, "made-up repo \(path) is a git repo")
+    }
+    // A file where the second set of links goes, so this one fails after the first are made.
+    try "not a folder".write(toFile: at("personal/glaze/.claude"), atomically: true, encoding: .utf8)
+    try "# Wheel\n".write(toFile: at("personal/wheel/CLAUDE.md"), atomically: true, encoding: .utf8)
+
+    var spec = PlaybookSkill(name: "write-spec")
+    spec.description = "Write the design before building."
+    spec.body = "Say the problem first."
+    var habits = PlaybookSkill(name: "kiln-habits")
+    habits.description = "How the owner works on personal repos."
+    habits.body = "Body."
+    habits.reach = .personal
+    var workflow = Workflow.standard
+    for (id, name) in [("shape", "write-spec"), ("build", "kiln-habits")] {
+        if let index = workflow.index(of: id) { workflow.stations[index].skills = [name] }
+    }
+    var book = Playbook()
+    book.skills = [spec, habits]
+    book.workflow = workflow
+
+    let requests = [
+        WorkflowServing.Request(path: at("personal/kiln"), project: "personal/kiln", purpose: .personal, team: true),
+        WorkflowServing.Request(path: at("personal/glaze"), project: "personal/glaze", purpose: .personal, team: true),
+        WorkflowServing.Request(path: at("personal/gone"), project: "personal/gone", purpose: .personal, team: true),
+        WorkflowServing.Request(path: at("personal/wheel"), project: "personal/wheel", purpose: .personal),
+        WorkflowServing.Request(path: at("work/orders"), project: "work/orders", purpose: .work, isShared: true),
+    ]
+    let result = try WorkflowServing.serve(requests, workflow: workflow, playbook: book, outDirectory: out)
+    expectEqual(result.served, [at("personal/kiln"), at("personal/wheel"), at("work/orders")], "repos that can be served are, whatever happens to the others")
+    expectEqual(Set(result.problems.keys), [at("personal/glaze"), at("personal/gone")], "and the ones that can't say so")
+    check(result.problems.values.allSatisfy { $0.hasPrefix("Not served: ") }, "with why")
+
+    expectEqual(record("personal/kiln")?.team, true, "a repo set apart in the batch is recorded so")
+    check(record("personal/wheel") != nil && record("personal/wheel")?.team == nil, "and one that isn't follows the workflow")
+    expectEqual(record("personal/wheel")?.project, "personal/wheel", "each record has its place under the root")
+    expectEqual(record("personal/kiln")?.links.count, 4, "an own repo gets the personal skill too")
+    expectEqual(record("work/orders")?.links.count, 2, "a work repo doesn't")
+    check(read("personal/kiln/AGENTS.md")?.contains("graphitree workflow") == true, "a repo with no agent file gets one with the notice")
+    check(read("personal/wheel/CLAUDE.md")?.hasPrefix("# Wheel\n") == true && read("personal/wheel/CLAUDE.md")?.contains("graphitree workflow") == true, "one with CLAUDE.md gets the notice under what's there")
+    check(read("personal/kiln/.git/info/exclude")?.contains("/AGENTS.md") == false, "an own repo's new AGENTS.md shows as a change")
+    check(read("work/orders/.git/info/exclude")?.contains("/AGENTS.md") == true, "a shared repo's stays out of git's sight")
+
+    check(record("personal/glaze") == nil && record("personal/gone") == nil, "a repo that failed isn't recorded")
+    check((try? manager.destinationOfSymbolicLink(atPath: at("personal/glaze/.agents/skills/write-spec"))) == nil, "links made before it failed are taken away again")
+    expectEqual(read("personal/glaze/.claude"), "not a folder", "and what was in the way is as it was")
+    check(!manager.fileExists(atPath: at("personal/glaze/AGENTS.md")), "with no notice written")
+    check(!manager.fileExists(atPath: at("personal/gone")), "a repo that isn't there isn't made")
+
+    // Again: nothing is doubled, and how each runs is what this batch says.
+    let again = try WorkflowServing.serve([requests[0], requests[3]].map { var next = $0; next.team = false; return next }, workflow: workflow, playbook: book, outDirectory: out)
+    check(again.served.count == 2 && again.problems.isEmpty, "serving again goes through")
+    expectEqual(read("personal/kiln/AGENTS.md")?.components(separatedBy: "graphitree workflow").count, WorkflowServing.noticeText.components(separatedBy: "graphitree workflow").count, "with the notice in there once")
+    expectEqual(record("personal/kiln")?.team, false, "and runs as it was last told to")
+}
+
 /// Starters for repos that are only the person's follow the workflow from the start: the skills its
 /// stations name are linked, not copied, and AGENTS.md carries the notice.
 func workflowStarterChecks() throws {
@@ -539,10 +609,10 @@ func workflowFollowChecks() throws {
     let rename = MoveRequest.rename("personal/kiln", to: "kilns")
     let rules = GitRules(global: GitIdentity(name: "Me", email: "me@home.example"), rules: [])
     let sheet = FolderMoves.check(rename, root: root, outDirectory: out, arrangement: nil, rules: rules, accounts: nil, busy: nil)
-    check(sheet.updates.contains("Its place in Workflow's Served to repos, so its links keep up."), "the move sheet says a served repo's place follows it")
+    check(sheet.updates.contains("Its place in Workflow › Repos, so its links keep up."), "the move sheet says a served repo's place follows it")
     let moved = try FolderMoves.perform(rename, root: root, outDirectory: out, arrangement: nil)
     expectEqual(moved.fixups?.servedRepos, 1, "the move records that a served repo followed")
-    check(moved.fixups?.summary.contains("its place in Served to repos") == true, "and says so after")
+    check(moved.fixups?.summary.contains("its place in Workflow › Repos") == true, "and says so after")
     var serving = WorkflowServing.load(from: out)
     let followed = serving.repos[WorkflowServing.standard(at("personal/kilns"))]
     check(serving.repos[WorkflowServing.standard(at("personal/kiln"))] == nil && followed?.project == "personal/kilns", "the record is under the new path, with the new project")

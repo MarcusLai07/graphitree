@@ -1,19 +1,32 @@
 import SwiftUI
 
-/// One session or a team, above the line.
+/// The switch between one session and a team. Team and Repos both show it.
+struct WorkflowModePicker: View {
+    let workflow: Workflow
+    let edit: ((inout Workflow) -> Void) -> Void
+
+    var body: some View {
+        Picker("Work mode", selection: Binding(get: { workflow.team.isOn }, set: { on in edit { $0.team.isOn = on } })) {
+            Text("One session").tag(false)
+            Text("Team").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+    }
+
+    /// What a repo that isn't set apart runs as.
+    static func defaultTitle(_ workflow: Workflow) -> String { workflow.team.isOn ? "Default (Team)" : "Default (One session)" }
+}
+
+/// One session or a team, and what that means.
 struct WorkflowModeRow: View {
     let workflow: Workflow
     let edit: ((inout Workflow) -> Void) -> Void
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Picker("Work mode", selection: Binding(get: { workflow.team.isOn }, set: { on in edit { $0.team.isOn = on } })) {
-                Text("One session").tag(false)
-                Text("Team").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
+            WorkflowModePicker(workflow: workflow, edit: edit)
             Text(workflow.team.isOn
                  ? "The session you open leads. It splits a station's work between workers when that pays, and joins what they bring back."
                  : "One session does all the work, station by station.")

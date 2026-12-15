@@ -477,6 +477,53 @@ enum WorkflowServing {
         return outcome
     }
 
+    /// A repo to serve, with what its record needs.
+    struct Request: Sendable {
+        /// The repo's full path.
+        var path: String
+        /// Under the root, such as `personal/kiln`.
+        var project: String
+        var purpose: FolderPurpose?
+        var isShared = false
+        /// One session or a team, or nil to follow the workflow.
+        var team: Bool?
+    }
+
+    /// Serves the workflow to several repos. One that can't be served doesn't stop the rest: its
+    /// reason is in `problems`, and it isn't recorded. Their own skills cover no station yet.
+    static func serve(_ requests: [Request], workflow: Workflow, playbook: Playbook, outDirectory: URL, now: Date = .now) throws -> (served: [String], problems: [String: String]) {
+        try writeStore(workflow: workflow, playbook: playbook, outDirectory: outDirectory)
+        let store = storeURL(outDirectory)
+        var served: [String] = []
+        var problems: [String: String] = [:]
+        for request in requests {
+            let path = standard(request.path)
+            let previous = load(from: outDirectory).repos[path]
+            let covers = previous?.covers ?? [:]
+            let plan = plan(workflow: workflow, playbook: playbook, repo: path, project: request.project, purpose: request.purpose,
+                            own: ownSkills(in: path, store: store), covers: covers, store: store, isShared: request.isShared)
+            let already = Set(plan.links.filter { isLink($0, in: path) }.map(\.path))
+            do {
+                let outcome = try apply(plan, repo: path, covers: covers, previous: previous, now: now)
+                var record = outcome.record
+                record.project = request.project
+                record.skillPurpose = request.purpose?.id
+                record.team = request.team
+                // Saved one by one, so what's been done is known whatever happens next.
+                var book = load(from: outDirectory)
+                book.repos[path] = record
+                try save(book, to: outDirectory)
+                served.append(request.path)
+                if !outcome.problems.isEmpty { problems[request.path] = outcome.problems.joined(separator: " ") }
+            } catch {
+                // Nothing records it, so links made before it failed don't stay behind.
+                for link in plan.links where !already.contains(link.path) && isLink(link, in: path) { removeLink(link.path, in: path) }
+                problems[request.path] = "Not served: \(error.localizedDescription)"
+            }
+        }
+        return (served, problems)
+    }
+
     /// Takes away what serving put in a repo. A notice that was changed since is left, and said so.
     static func stop(_ record: Repo, repo: String) -> [String] {
         var notes: [String] = []

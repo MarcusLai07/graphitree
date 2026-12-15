@@ -90,7 +90,7 @@ struct WorkflowView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Text("Import, Export")
-                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
                     }
                 }
                 .menuStyle(.button)
@@ -133,7 +133,7 @@ struct WorkflowView: View {
                         }
                         .disabled(!canSave)
                         WorkflowSkillsView(workflow: workflow, playbookSkills: playbookSkills, canAdd: canSave && isLoaded, draft: $skillsDraft, add: addSkills)
-                    case .repos: WorkflowServeView(repos: repos, workflow: workflow, canServe: canSave, saveNow: saveNow)
+                    case .repos: WorkflowServeView(repos: repos, workflow: workflow, canServe: canSave, edit: edit, saveNow: saveNow)
                     }
                 }
                 .disabled(!isLoaded)

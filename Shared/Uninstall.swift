@@ -197,7 +197,7 @@ struct UninstallPlan: Equatable, Sendable {
         }
         if hasPlaybook { lines.append("Playbook lines in your repos' AGENTS.md or CLAUDE.md, which are part of each repo") }
         if servedRepos > 0 {
-            lines.append("The workflow's links and notice in the \(servedRepos) repo\(servedRepos == 1 ? "" : "s") it's served to. The notice names the graphitree command, which goes. To take them out first, use Stop Serving in Workflow.")
+            lines.append("The workflow's links and notice in the \(servedRepos) repo\(servedRepos == 1 ? "" : "s") it's served to. The notice names the graphitree command, which goes. To take them out first, use Stop Serving in Workflow › Repos.")
         }
         return lines
     }

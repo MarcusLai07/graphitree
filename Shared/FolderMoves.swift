@@ -46,7 +46,7 @@ struct MoveFixups: Codable, Hashable, Sendable {
         if !worktrees.isEmpty { lines.append(worktrees.count == 1 ? "a worktree link" : "\(worktrees.count) worktree links") }
         if rootFile { lines.append("its graph's root file") }
         if folderStack { lines.append("its stack in the playbook") }
-        if let servedRepos, servedRepos > 0 { lines.append(servedRepos == 1 ? "its place in Served to repos" : "\(servedRepos) places in Served to repos") }
+        if let servedRepos, servedRepos > 0 { lines.append(servedRepos == 1 ? "its place in Workflow › Repos" : "\(servedRepos) places in Workflow › Repos") }
         if remoteAfter != nil { lines.append("its remote") }
         return lines
     }
@@ -220,7 +220,7 @@ enum FolderMoves {
         let served = WorkflowServing.servedInside(source, outDirectory: outDirectory).count
         if served > 0 {
             let leavesFolder = request.item.split(separator: "/").first != request.target.split(separator: "/").first
-            check.updates.append((served == 1 ? "Its place in Workflow's Served to repos, so its links keep up." : "The \(served) repos inside it that follow the workflow, so their links keep up.")
+            check.updates.append((served == 1 ? "Its place in Workflow › Repos, so its links keep up." : "The \(served) repos inside it that follow the workflow, so their links keep up.")
                                  + (leavesFolder ? " Skills meant for one kind of repo stay away until you press Update for it there." : ""))
         }
         let ignoreText = (try? String(contentsOfFile: ignorePath(root: root), encoding: .utf8)) ?? ""
@@ -444,7 +444,7 @@ enum FolderMoves {
             }
         }
 
-        // Repos inside that follow the workflow keep their place in Served to repos.
+        // Repos inside that follow the workflow keep their place in Workflow › Repos.
         do {
             let followed = try WorkflowServing.followMove(from: source, to: destination, root: root, outDirectory: outDirectory)
             if followed > 0 { fixups.servedRepos = followed }

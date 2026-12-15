@@ -74,7 +74,7 @@ func workflowJourney() throws -> Int {
     step(read(kiln + "/AGENTS.md")?.contains("graphitree workflow") == true, "AGENTS.md carries the workflow notice")
     let kilnStatus = status(kiln)
     step(!kilnStatus.contains("write-spec") && !kilnStatus.contains("review-pass") && kilnStatus.contains("AGENTS.md"), "git sees AGENTS.md and the copies, not the served links")
-    step(WorkflowServing.load(from: out).repos[WorkflowServing.standard(kiln)] != nil, "the repo shows under Served to repos")
+    step(WorkflowServing.load(from: out).repos[WorkflowServing.standard(kiln)] != nil, "the repo shows in Workflow › Repos")
     if let seeded = Seeds.load(from: out).repos["personal/kiln"] {
         let links = Seeds.status(of: "personal/kiln", key: "personal/kiln", record: seeded, root: root.path, outDirectory: out).filter(\.isLink)
         step(links.allSatisfy { $0.state == .unchanged }, "Starters counts its served links as unchanged")
@@ -91,7 +91,7 @@ func workflowJourney() throws -> Int {
     let content = ((reply?["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String
     step(content == text, "MCP get_workflow gives the same text")
 
-    head("4. Serve to a Repo… for an existing repo with a skill of its own (personal/glaze)")
+    head("4. Serve Repos… for an existing repo with a skill of its own (personal/glaze)")
     let glaze = try makeRepo("personal/glaze")
     try put("---\nname: glaze-design\ndescription: Design a glaze change before mixing.\n---\n\nSteps.\n", glaze + "/.claude/skills/glaze-design/SKILL.md")
     let own = WorkflowServing.ownSkills(in: glaze, store: store)
@@ -162,7 +162,7 @@ func workflowJourney() throws -> Int {
     // A move through Graphitree, then one outside it.
     let rename = try FolderMoves.perform(.rename("personal/kiln", to: "kilns"), root: root.path, outDirectory: out, arrangement: nil)
     let kilns = root.appendingPathComponent("personal/kilns").path
-    step(rename.fixups?.servedRepos == 1 && WorkflowServing.load(from: out).repos[WorkflowServing.standard(kilns)] != nil, "renaming kiln to kilns in Graphitree takes its place in Served to repos along")
+    step(rename.fixups?.servedRepos == 1 && WorkflowServing.load(from: out).repos[WorkflowServing.standard(kilns)] != nil, "renaming kiln to kilns in Graphitree takes its place in Workflow › Repos along")
     use("plan", ["plan-slices"])
     try save(book)
     step(read(kilns + "/.agents/skills/plan-slices/SKILL.md") != nil && !manager.fileExists(atPath: kiln), "the next save links kilns where it is now, and nothing appears where it was")

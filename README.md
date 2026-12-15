@@ -78,7 +78,7 @@ A downloaded copy is removed from wherever it is, Downloads included. The disk i
 | `~/.claude/projects/*/memory/*.md` | Claude Code | Read only, and only with AI memory on in Build. The notes Claude Code keeps from past sessions in each project. |
 | `graphify-out/served/skills/` | The app | Only once the workflow is served to a repo. The Playbook skills its stations name, rewritten when the Playbook or the workflow is saved. Served repos link here. |
 | `graphify-out/workflow-serving.json` | The app | Which repos the workflow is served to, with the station each repo's own skills cover, and the links, notice and exclude lines Graphitree added. |
-| A served repo's `.agents/skills/`, `.claude/skills/`, `AGENTS.md` or `CLAUDE.md`, and `.git/info/exclude` | The app, then you | Only when you serve the workflow to that repo. Links to served skills, a notice written once, and exclude lines for the links. Stop Serving takes them away. |
+| A served repo's `.agents/skills/`, `.claude/skills/`, `AGENTS.md` or `CLAUDE.md`, and `.git/info/exclude` | The app, then you | Only when you serve the workflow to that repo. Links to served skills, a notice written once, and exclude lines for the links. Stop Serving takes them away. Graphitree commits and pushes the notice only when you choose it, and only that file. |
 | `ai-memory/` under the graph's folder | The app | Only with AI memory on. A copy of those notes, laid out by project, where graphify's docs pass reads them. Notes from folders left out of the graph aren't copied. Rewritten when the notes change and before each rebuild, and removed when you turn it off. Files without Graphitree's first line are never touched. |
 
 To query the cleaned graph: `graphify query "<question>" --graph graphify-out/graph.clean.json`
@@ -104,7 +104,17 @@ The window's toolbar switches between two canvases.
 
 Workflow shows how work moves from an idea to production, as one line of stations: Orient, Shape, Plan, Build, Prove, Review, Integrate, Ship and After it ships. Each station has a job and a gate for when work leaves it, and some list their steps. Ways in are drawn in orange above the line, and paths back are dashed below it. Routes by size say which stations a quick fix, a change or a project goes through. The default line has no skills in it, so anyone can start from it.
 
-- **By hand:** click a station to rename it, change its job, gate and steps, move it, add one beside it, or remove it. Removing a station also removes its ways in and paths back, after you confirm. Ways in, paths back and routes are edited in lists under the line.
+It has five tabs, and opens on the one you used last:
+
+- **Line:** the drawing, the station you click, and **Change the workflow**.
+- **Routes:** ways in, routes by size and paths back.
+- **Team:** one session or a team, and how a team works.
+- **Skills:** every station's skills in one list, the ones for all work, and the ways to find, make and add more.
+- **Repos:** the repos that follow the workflow, and how each one runs.
+
+Import, Export and Reset are in the menu at the top.
+
+- **By hand:** click a station to rename it, change its job, gate and steps, move it, add one beside it, or remove it. Removing a station also removes its ways in and paths back, after you confirm. Ways in, paths back and routes are edited in Routes.
 - **By prompt:** say what to change in **Change the workflow**. The model Build uses (Claude Code, an API key or a model on this Mac) sends back the whole workflow with the change. You see what changes and the new line before choosing Apply or Discard, and Undo works until you close Workflow. Claude Code runs with no tools for this.
 - **Skills:** two ready prompts with your workflow written in. **Use skills as they are** finds skills for your stations and installs the ones you pick without changing them. **Make skills your own** saves the original, tests before and after, and records every cut. Copy one into your AI tool, or use **Start in Terminal…** to pick a folder and open Claude Code there. The prompt goes through a temporary file, which is removed when Claude Code exits. Either prompt ends by asking whether your workflow should change, as a request you paste into Change the workflow. **Add Skills from a Folder…** brings the finished skills back: pick a skill's folder, a folder of skills, a repo, or a plugin or bundle of plugins (`skills/`, `plugins/<plugin>/skills/`), read each one, pick the station it's for (or **Suggest Stations**), and they go into Playbook › Skills with their other text files, on their stations, in one save. A skill the Playbook already has stays unless you replace it.
 
@@ -138,28 +148,30 @@ A `workflow.json` can be written by hand. Only `stations` is needed, each with a
 
 ### One session or a team
 
-A switch above the line says how work runs. **One session**, the default, does all of it. As a **Team**, the session you open leads: it splits a station's work between workers when that pays, checks what they bring back and joins it. Stations that may split are drawn as parallel tracks.
+The switch in **Team**, also at the top of **Repos**, says how work runs. **One session**, the default, does all of it. As a **Team**, the session you open leads: it splits a station's work between workers when that pays, checks what they bring back and joins it. Stations that may split are drawn as parallel tracks.
 
 - **Where it may split:** each station is never split, split between read-only workers that look things up and report, or split into one worker per lane of the plan, each building in its own worktree. Shape and Review start as read-only, Build by lane, and the rest never split.
 - **Most workers at once:** one to five, three to start with.
 - **How to lead:** Graphitree's short instructions, or a skill from your Playbook. The short instructions use subagents. Herdr tabs and Claude app sessions need a skill that knows how to run them.
 - **Cost:** in tests, a read-only split used about three times the tokens of one session, and a two-lane build one and a half to two times, in about the same time.
 
-`graphitree workflow` and `get_workflow` tell the session which it is. Working as a team lets the lead commit on the task's own branches, and nothing more: it merges into your main branch or pushes only when you ask. A repo you serve the workflow to can be set apart from it under Served to repos.
+`graphitree workflow` and `get_workflow` tell the session which it is. Working as a team lets the lead commit on the task's own branches, and nothing more: it merges into your main branch or pushes only when you ask. Every served repo follows the switch, unless you set it apart in Repos.
 
 ### Serving it to repos
 
-A station can name skills from Playbook › Skills, and so can **For all work**, for skills that belong to no one station, such as house rules. **Serve to a Repo…** makes a repo follow the workflow without copying skill files in:
+A station can name skills from Playbook › Skills, and so can **For all work**, for skills that belong to no one station, such as house rules. **Serve Repos…** in the Repos tab makes repos follow the workflow without copying skill files in. Tick the ones you want, or **Select All** for every repo that's only yours, and pick how they run. If one can't be served, the rest still are, and it says why.
 
-- The repo's own skills come first. You say which station each one covers, or **Suggest Stations** asks your AI model and you check its picks. Graphitree's skills for those stations stay out.
+- A repo's own skills come first. **Change Stations…** in its ⋯ menu says which station each one covers, or **Suggest Stations** asks your AI model and you check its picks. Graphitree's skills for those stations stay out.
 - Stations its own skills leave empty get Graphitree's skills as links: `.agents/skills/<name>` for every tool, and `.claude/skills/<name>` for Claude Code, which doesn't read `.agents/skills` yet. The links point at `graphify-out/served/skills/`, which Graphitree rewrites from the Playbook, so a change there reaches every served repo. Nothing is linked over a file or skill already there, and drafts aren't served.
 - The links are listed in the repo's `.git/info/exclude`, so git doesn't see them.
-- A notice is written once into `AGENTS.md`, or into `CLAUDE.md` when that's the only one. It tells AI tools to run `graphitree workflow` or call the MCP tool `get_workflow`, which always answer with the workflow as it is now. Inside a served repo they also say which of its own skills to use where. A repo with no agent file gets an `AGENTS.md` that's also kept out of git. A session in a git worktree, which is where the Claude app starts them, sees the notice only once it's committed, so Workflow says which repos' aren't. Claude Code finds the linked skills from a worktree either way.
+- A notice is written once into `AGENTS.md`, or into `CLAUDE.md` when that's the only one. It tells AI tools to run `graphitree workflow` or call the MCP tool `get_workflow`, which always answer with the workflow as it is now. Inside a served repo they also say which of its own skills to use where. A repo with no agent file gets a new `AGENTS.md`.
+- Claude Code starts a new worktree from what's on the remote, so a session there sees the notice only once it's committed and pushed. **Commit the notice and push it** does that as you serve, and each repo's line says first what will happen there. **Commit and Push…** does it later. Only the notice's file goes in the commit, and your other changes stay as they are. Graphitree never forces a push, pulls or merges. It doesn't commit on a branch other than main, and doesn't push when commits of yours are waiting on main, since they would go too.
+- Each served repo shows **Ready** once new sessions can see the notice, or **Not committed** or **Not pushed**, with why when you point at it.
 - AI tools need a way to ask: the `graphitree` command or the MCP server. When neither is set up, Workflow says so and can install the command.
-- A shared repo (a Work or Client folder, or a remote under someone else's GitHub account) asks you to confirm first, and skills for personal repos only stay out of it.
-- Served repos keep up on their own. Each time the workflow or the Playbook is saved, a skill added to a station is linked in every served repo, and one taken off is unlinked. Only links change: a notice you took out stays out. Renaming a skill in Playbook › Skills keeps it on its stations. A served repo moved or renamed in Graphitree keeps its place; one moved some other way shows as not there any more, gets nothing written, and can be forgotten. **Update** remakes a link that broke. **Stop Serving…** takes the links and exclude lines away, and the notice too if you haven't changed it.
+- A shared repo (a Work or Client folder, or a remote under someone else's GitHub account) isn't in Select All and asks you to confirm first. Skills for personal repos only stay out of it, and a new `AGENTS.md` is kept out of git there. Nothing is committed unless you choose Commit and Push… for that repo.
+- Served repos keep up on their own. Each time the workflow or the Playbook is saved, a skill added to a station is linked in every served repo, and one taken off is unlinked. Only links change: a notice you took out stays out. Renaming a skill in Playbook › Skills keeps it on its stations. A served repo moved or renamed in Graphitree keeps its place; one moved some other way shows as not there any more, gets nothing written, and can be forgotten. **Update** remakes a link that broke. **Stop Serving…** takes the links and exclude lines away, and the notice too if you haven't changed it, and can commit and push that. Tick several repos to change how they run or stop serving them together.
 
-Repos you haven't served are left alone, with one exception: a starter (Playbook › Starters) for a repo that's only yours follows the workflow from the start. Skills a station uses are linked instead of copied, its `AGENTS.md` carries the notice, and the repo shows under Served to repos. Every other skill is copied as before, and the repo owns it. A shared repo's starter copies everything; serve it by hand if you want to.
+Repos you haven't served are left alone, with one exception: a starter (Playbook › Starters) for a repo that's only yours follows the workflow from the start. Skills a station uses are linked instead of copied, its `AGENTS.md` carries the notice, and the repo shows in Repos. Every other skill is copied as before, and the repo owns it. A shared repo's starter copies everything; serve it by hand if you want to.
 
 ## Usage
 

@@ -81,7 +81,7 @@ final class WorkflowRepos {
     }
 }
 
-/// Repos the workflow is served to, and serving it to another. This is the live layer beside
+/// Repos the workflow is served to, and serving it to more. This is the live layer beside
 /// starters: a served repo's agents read the workflow from Graphitree, and get Graphitree's skills
 /// as links for the stations the repo's own skills leave empty. Nothing is copied in.
 struct WorkflowServeView: View {
@@ -89,16 +89,25 @@ struct WorkflowServeView: View {
     let repos: WorkflowRepos
     let workflow: Workflow
     let canServe: Bool
+    let edit: ((inout Workflow) -> Void) -> Void
     /// Saves an edit that's waiting, so what's served matches what's on screen.
     let saveNow: () -> Void
 
-    @State private var target: Target?
-    @State private var stopping: Row?
+    @State private var isServing = false
+    @State private var changing: Row?
+    @State private var stopping: [Row] = []
     @State private var committing: CommitTarget?
+    /// Ticked rows, by path, to change several at once.
+    @State private var ticked: Set<String> = []
+    /// Rows showing their links and notes.
+    @State private var detailed: Set<String> = []
 
     typealias Row = WorkflowRepos.Row
     private var rows: [Row] { repos.rows }
     private var looks: [String: WorkflowCommit.Look] { repos.looks }
+    private var tickedRows: [Row] { rows.filter { ticked.contains($0.path) && !$0.isGone } }
+    /// The person's own repos whose notice hasn't got to where new sessions see it.
+    private var waiting: [Row] { rows.filter { !$0.repo.isShared && looks[$0.path].map { $0.state != .ready } ?? false } }
 
     private func recompute() { repos.recompute(workflow, model: model) }
 
@@ -107,40 +116,60 @@ struct WorkflowServeView: View {
         let id = UUID()
     }
 
-    struct Target: Identifiable {
-        let path: String
-        let repo: Seeds.Repo
-        let record: WorkflowServing.Repo?
-        var id: String { path }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 20) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Served to repos").font(.headline)
-                    Text("Repos that follow this workflow. Their AI tools read it with `graphitree workflow` or the MCP tool `get_workflow`, and get Graphitree's skills for the stations their own skills leave empty, as links kept out of git. Nothing is copied in, and the links follow each saved change, so a change here reaches them all.")
+                    Text("Repos run as").font(.headline)
+                    Text("Every served repo follows this, unless you set it apart below. It's the same switch as in Team.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                serveMenu
+                WorkflowModePicker(workflow: workflow, edit: edit)
             }
-            if let message = repos.message {
-                Text(message).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
-            }
-            if !repos.canRead && (!rows.isEmpty || workflow.team.isOn) { readNote }
-            if rows.isEmpty {
-                Text("Not served to any repo yet.").font(.callout).foregroundStyle(.secondary)
-            }
-            ForEach(rows) { row in
-                rowView(row)
+            .disabled(!canServe)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Served").font(.headline)
+                        Text("Their AI tools look the workflow up in Graphitree and get its skills as links kept out of git, so a change here reaches them all.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Serve Repos…") { isServing = true }
+                        .buttonStyle(GoldButtonStyle())
+                        .disabled(!canServe)
+                }
+                if let message = repos.message {
+                    Text(message).font(.callout).foregroundStyle(Palette.gold).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+                if !repos.canRead && (!rows.isEmpty || workflow.team.isOn) { readNote }
+                if !waiting.isEmpty { waitingNote }
+                if !tickedRows.isEmpty { tickedBar }
+                if rows.isEmpty {
+                    Text("Not served to any repo yet.").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(rows) { row in
+                            if row.id != rows.first?.id { Rectangle().fill(Palette.hairline).frame(height: 1) }
+                            if row.isGone { goneRow(row) } else { rowView(row) }
+                        }
+                    }
+                    .cardSurface()
+                }
             }
         }
-        .sheet(item: $target) { target in
-            WorkflowServeSheet(path: target.path, repo: target.repo, record: target.record, workflow: workflow) { outcome in
-                self.target = nil
+        .sheet(isPresented: $isServing, onDismiss: recompute) {
+            WorkflowServeReposSheet(repos: repos, workflow: workflow, beforeServing: saveNow) { isServing = false }
+                .environment(model)
+        }
+        .sheet(item: $changing) { row in
+            WorkflowServeSheet(path: row.path, repo: row.repo, record: row.record, workflow: workflow) { outcome in
+                changing = nil
                 if let outcome { repos.message = outcome }
                 recompute()
             } beforeServing: {
@@ -155,26 +184,19 @@ struct WorkflowServeView: View {
             }
             .environment(model)
         }
-        .confirmationDialog(stopTitle, isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } })) {
-            if let row = stopping, looks[row.path]?.isCommitted == true {
-                Button("Stop Serving, Commit and Push", role: .destructive) { stop(row, sends: true) }
-                Button("Stop Serving Only", role: .destructive) { stop(row, sends: false) }
+        .confirmationDialog(stopTitle, isPresented: Binding(get: { !stopping.isEmpty }, set: { if !$0 { stopping = [] } })) {
+            if stopSends {
+                Button("Stop Serving, Commit and Push", role: .destructive) { stop(stopping, sends: true) }
+                Button("Stop Serving Only", role: .destructive) { stop(stopping, sends: false) }
             } else {
-                Button("Stop Serving", role: .destructive) {
-                    if let row = stopping { stop(row, sends: false) }
-                }
+                Button("Stop Serving", role: .destructive) { stop(stopping, sends: false) }
             }
         } message: {
-            Text("Its links and the lines in .git/info/exclude are taken away, and so is the notice if it hasn't been changed. Its own skills and files stay as they are."
-                 + (stopping.map { looks[$0.path]?.isCommitted == true } == true ? " The notice is in its commits, so taking it out is a change to commit and push too." : ""))
+            Text(stopMessage)
         }
     }
 
-    private var stopTitle: String {
-        "Stop serving the workflow to \(stopping.map { ($0.repo.path as NSString).lastPathComponent } ?? "this repo")?"
-    }
-
-    // MARK: - Pieces
+    // MARK: - Above the list
 
     /// Nothing reaches a session that can't ask Graphitree, so say it here rather than only in AI Models.
     private var readNote: some View {
@@ -191,77 +213,56 @@ struct WorkflowServeView: View {
         .modifier(RowCard(padding: 14))
     }
 
-    private func installCommand() {
-        guard let target = CommandLineTool.bundledPath else { return }
-        do {
-            try CommandLineTool.link(to: target, home: home)
-            repos.message = "The graphitree command is installed, so AI tools with a shell can read the workflow."
-            model.refreshAgentGuideIfPresent()
-        } catch {
-            repos.message = "Couldn't install the command: \(error.localizedDescription)"
+    private var waitingNote: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(waiting.count == 1
+                 ? "The notice in \(waiting[0].repo.path) isn't committed and pushed yet, so new sessions there may not see the workflow."
+                 : "\(waiting.count) of your repos have notices that aren't committed and pushed yet, so new sessions there may not see the workflow.")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Commit and Push…") { commit(waiting) }
+                .buttonStyle(SoftButtonStyle())
+                .disabled(!canServe)
         }
-        repos.canRead = WorkflowRepos.toolsCanRead()
+        .padding(12)
+        .background(Palette.gold.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.gold.opacity(0.35)))
     }
 
-    private var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
-
-    /// How one repo runs: as the workflow says, or set apart.
-    private func modePicker(_ row: Row) -> some View {
-        Picker("Work mode", selection: Binding(get: { row.record.team }, set: { setTeam($0, row) })) {
-            Text("Same as the workflow").tag(Bool?.none)
-            Text("One session").tag(Bool?.some(false))
-            Text("Team").tag(Bool?.some(true))
-        }
-        .labelsHidden()
-        .fixedSize()
-        .help("Whether this repo runs as one session or as a team")
-    }
-
-    private func setTeam(_ team: Bool?, _ row: Row) {
-        do {
-            try WorkflowServing.setTeam(team, repo: row.path, outDirectory: model.outDirectory)
-        } catch {
-            repos.message = "Couldn't save how \(row.repo.path) runs: \(error.localizedDescription)"
-        }
-        recompute()
-    }
-
-    private var serveMenu: some View {
-        let served = Set(rows.map(\.path))
-        let mine = (repos.survey?.repos ?? []).filter { !served.contains(fullPath($0)) }
-        let shared = (repos.survey?.shared ?? []).filter { !served.contains(fullPath($0)) }
-        return Menu("Serve to a Repo…") {
-            if mine.isEmpty && shared.isEmpty {
-                Text(repos.survey == nil ? "Looking for repos…" : "No other repos. Label your main folders in Folders to see them here.")
+    private var tickedBar: some View {
+        HStack(spacing: 8) {
+            Text("\(tickedRows.count) ticked").font(.callout.weight(.semibold))
+            Spacer(minLength: 8)
+            Menu("Run As") {
+                Button(defaultMode) { setTeam(nil, tickedRows) }
+                Button("One session") { setTeam(false, tickedRows) }
+                Button("Team") { setTeam(true, tickedRows) }
             }
-            if !mine.isEmpty {
-                Section("Yours") {
-                    ForEach(mine) { repo in
-                        Button(repo.path) { target = Target(path: fullPath(repo), repo: repo, record: nil) }
-                    }
-                }
-            }
-            if !shared.isEmpty {
-                Section("Shared with others") {
-                    ForEach(shared) { repo in
-                        Button(repo.path) { target = Target(path: fullPath(repo), repo: repo, record: nil) }
-                    }
-                }
-            }
+            .menuStyle(.button)
+            .fixedSize()
+            Button("Stop Serving…") { stopping = tickedRows }.buttonStyle(SoftButtonStyle())
+            Button("Clear") { ticked = [] }.buttonStyle(SoftButtonStyle())
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
         .disabled(!canServe)
     }
 
-    private func rowView(_ row: WorkflowServeView.Row) -> some View {
-        let linked = Set(row.record.links.map { ($0 as NSString).lastPathComponent }).sorted()
-        if row.isGone { return AnyView(goneRow(row)) }
-        return AnyView(VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(row.repo.path).font(.body.weight(.semibold))
-                if row.repo.isShared {
-                    Text("shared").font(.caption).foregroundStyle(Palette.coral)
+    private var defaultMode: String { WorkflowModePicker.defaultTitle(workflow) }
+
+    // MARK: - A repo
+
+    private func rowView(_ row: Row) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Toggle("Select \(row.repo.path)", isOn: Binding(get: { ticked.contains(row.path) }, set: { if $0 { ticked.insert(row.path) } else { ticked.remove(row.path) } }))
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(row.repo.path).font(.body.weight(.medium))
+                        if row.repo.isShared { Text("shared").font(.caption).foregroundStyle(Palette.coral) }
+                    }
+                    Text(subtitle(row)).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
                 if !row.broken.isEmpty {
@@ -269,54 +270,92 @@ struct WorkflowServeView: View {
                         .buttonStyle(GoldButtonStyle())
                         .help("Make the broken links again")
                 }
-                modePicker(row)
-                Button("Change…") { target = Target(path: row.path, repo: row.repo, record: row.record) }
-                    .buttonStyle(SoftButtonStyle())
-                    .help("Which station this repo's own skills cover")
-                Button("Stop Serving…") { stopping = row }
-                    .buttonStyle(SoftButtonStyle())
+                Picker("How \(row.repo.path) runs", selection: Binding(get: { row.record.team }, set: { setTeam($0, [row]) })) {
+                    Text(defaultMode).tag(Bool?.none)
+                    Text("One session").tag(Bool?.some(false))
+                    Text("Team").tag(Bool?.some(true))
+                }
+                .labelsHidden()
+                .frame(width: 180)
+                stateLabel(row).frame(width: 100, alignment: .leading)
+                Menu {
+                    Button("Change Stations…") { changing = row }
+                    Button(detailed.contains(row.path) ? "Hide Links" : "Show Links") { toggleDetails(row) }
+                    Button("Commit and Push…") { commit([row]) }
+                        .disabled(looks[row.path].map { $0.state == .ready } ?? true)
+                    Divider()
+                    Button("Stop Serving…") { stopping = [row] }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .buttonStyle(SoftButtonStyle())
+                .fixedSize()
+                .accessibilityLabel("More for \(row.repo.path)")
+                .help("Change Stations, Show Links, Commit and Push, Stop Serving")
             }
             .disabled(!canServe)
-            Text(summary(row, linked: linked))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let look = looks[row.path], look.state != .ready {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(look.state == .notPushed
-                         ? "The notice is committed, but it isn't on \(look.place) yet, so new sessions may not see the workflow."
-                         : "The notice in \(look.file) isn't committed, so new sessions may not see the workflow.")
-                        .font(.callout)
-                        .foregroundStyle(Palette.coral)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button("Commit and Push…") { committing = CommitTarget(items: [WorkflowCommitSheet.Item(path: row.path, repo: row.repo, look: look)]) }
-                        .buttonStyle(SoftButtonStyle())
-                        .disabled(!canServe)
-                }
-            }
             if !row.broken.isEmpty {
-                Text("Broken: " + row.broken.joined(separator: ", ") + ". Update makes them again, unless something else is there now.")
-                    .font(.callout)
-                    .foregroundStyle(Palette.coral)
-                    .fixedSize(horizontal: false, vertical: true)
+                note("Broken: " + row.broken.joined(separator: ", ") + ". Update makes them again, unless something else is there now.", Palette.coral)
             }
             if !row.waiting.isEmpty {
-                Text("When the workflow is saved: " + row.waiting.joined(separator: ". ") + ".")
-                    .font(.callout)
-                    .foregroundStyle(Palette.gold)
-                    .fixedSize(horizontal: false, vertical: true)
+                note("When the workflow is saved: " + row.waiting.joined(separator: ". ") + ".", Palette.gold)
+                    .lineLimit(detailed.contains(row.path) ? nil : 1)
             }
+            if detailed.contains(row.path) { note(details(row), .secondary) }
         }
-        .modifier(RowCard(padding: 14)))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func note(_ text: String, _ color: Color) -> some View {
+        Text(text).font(.callout).foregroundStyle(color).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.leading, 26)
+    }
+
+    private func linkedSkills(_ row: Row) -> [String] { Set(row.record.links.map { ($0 as NSString).lastPathComponent }).sorted() }
+
+    private func subtitle(_ row: Row) -> String {
+        let linked = linkedSkills(row).count
+        let own = row.record.covers.count
+        return (linked == 0 ? "No skills linked" : linked == 1 ? "1 skill linked" : "\(linked) skills linked") + (own == 0 ? "" : ", \(own) of its own on the line")
+    }
+
+    private func details(_ row: Row) -> String {
+        let linked = linkedSkills(row)
+        var parts = [linked.isEmpty ? "No skills linked" : "Linked: " + linked.joined(separator: ", ")]
+        let covers = row.record.covers.sorted { $0.key < $1.key }.map { "\($0.key) at \(workflow.name(of: $0.value))" }
+        if !covers.isEmpty { parts.append("Its own: " + covers.joined(separator: ", ")) }
+        if let notice = row.record.notice ?? looks[row.path]?.file { parts.append("Notice in \(notice)") }
+        return parts.joined(separator: ". ") + "."
+    }
+
+    private func toggleDetails(_ row: Row) {
+        if detailed.contains(row.path) { detailed.remove(row.path) } else { detailed.insert(row.path) }
+    }
+
+    /// Where the repo's notice has got to, in a word or two, with the reason on hover.
+    @ViewBuilder
+    private func stateLabel(_ row: Row) -> some View {
+        if let look = looks[row.path] {
+            Text(look.state == .ready ? "Ready" : look.state == .notPushed ? "Not pushed" : "Not committed")
+                .font(.callout)
+                .foregroundStyle(look.state == .ready ? .secondary : Palette.coral)
+                .help(look.state == .ready ? "New sessions see the workflow here" : WorkflowCommit.step(look).text)
+        } else if case .present = row.plan.notice {
+            Text("Checking…").font(.callout).foregroundStyle(.tertiary)
+        } else {
+            Text("No notice").font(.callout).foregroundStyle(Palette.coral)
+                .help("The notice isn't in \(row.plan.notice.file), so sessions here don't hear of the workflow. Change Stations… puts it back.")
+        }
     }
 
     /// A served repo whose folder isn't there: Graphitree's own moves take the record along, so
     /// this one moved some other way, or was deleted.
-    private func goneRow(_ row: WorkflowServeView.Row) -> some View {
+    private func goneRow(_ row: Row) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(row.repo.path).font(.body.weight(.semibold)).foregroundStyle(.secondary)
+                Text(row.repo.path).font(.body.weight(.medium)).foregroundStyle(.secondary)
                 Text("not there any more").font(.caption).foregroundStyle(Palette.coral)
                 Spacer(minLength: 8)
                 Button("Forget") { forget(row) }
@@ -329,7 +368,44 @@ struct WorkflowServeView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .modifier(RowCard(padding: 14))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Doing it
+
+    private func installCommand() {
+        guard let target = CommandLineTool.bundledPath else { return }
+        do {
+            try CommandLineTool.link(to: target, home: FileManager.default.homeDirectoryForCurrentUser.path)
+            repos.message = "The graphitree command is installed, so AI tools with a shell can read the workflow."
+            model.refreshAgentGuideIfPresent()
+        } catch {
+            repos.message = "Couldn't install the command: \(error.localizedDescription)"
+        }
+        repos.canRead = WorkflowRepos.toolsCanRead()
+    }
+
+    private func setTeam(_ team: Bool?, _ rows: [Row]) {
+        for row in rows {
+            do {
+                try WorkflowServing.setTeam(team, repo: row.path, outDirectory: model.outDirectory)
+            } catch {
+                repos.message = "Couldn't save how \(row.repo.path) runs: \(error.localizedDescription)"
+            }
+        }
+        recompute()
+    }
+
+    private func commit(_ rows: [Row]) {
+        committing = CommitTarget(items: rows.compactMap { row in looks[row.path].map { WorkflowCommitSheet.Item(path: row.path, repo: row.repo, look: $0) } })
+    }
+
+    private func update(_ row: Row) {
+        saveNow()
+        repos.message = WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, repo: row.repo, plan: row.plan, covers: row.record.covers, previous: row.record)
+            ?? "Updated \(row.repo.path)."
+        recompute()
     }
 
     private func forget(_ row: Row) {
@@ -344,31 +420,46 @@ struct WorkflowServeView: View {
         recompute()
     }
 
-    private func summary(_ row: Row, linked: [String]) -> String {
-        var parts: [String] = []
-        parts.append(linked.isEmpty ? "No skills linked" : "Linked: " + linked.joined(separator: ", "))
-        let covers = row.record.covers.sorted { $0.key < $1.key }.map { "\($0.key) at \(workflow.name(of: $0.value))" }
-        if !covers.isEmpty { parts.append("Its own: " + covers.joined(separator: ", ")) }
-        if let notice = row.record.notice { parts.append("Notice in \(notice)") }
-        return parts.joined(separator: ". ") + "."
+    // MARK: - Stopping
+
+    private var stopTitle: String {
+        stopping.count == 1 ? "Stop serving the workflow to \((stopping[0].repo.path as NSString).lastPathComponent)?" : "Stop serving the workflow to \(stopping.count) repos?"
     }
 
-    // MARK: - Doing it
-
-    private func fullPath(_ repo: Seeds.Repo) -> String { WorkflowRepos.fullPath(repo, model: model) }
-
-    private func update(_ row: Row) {
-        saveNow()
-        repos.message = WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, repo: row.repo, plan: row.plan, covers: row.record.covers, previous: row.record)
-            ?? "Updated \(row.repo.path)."
-        recompute()
+    /// Rows whose notice is in their commits, so taking it out is a change to commit too. Among
+    /// several, shared repos are left for the person: others would see the commit.
+    private func sendable(_ rows: [Row]) -> [Row] {
+        rows.filter { looks[$0.path]?.isCommitted == true && (rows.count == 1 || !$0.repo.isShared) }
     }
 
-    private func stop(_ row: Row, sends: Bool) {
-        let wasCommitted = looks[row.path]?.isCommitted == true
-        let notes = WorkflowServing.stop(row.record, repo: row.path)
+    private var stopSends: Bool { !sendable(stopping).isEmpty }
+
+    private var stopMessage: String {
+        var text = stopping.count == 1
+            ? "Its links and the lines in .git/info/exclude are taken away, and so is the notice if it hasn't been changed. Its own skills and files stay as they are."
+            : "Their links and the lines in .git/info/exclude are taken away, and so are notices that haven't been changed. Their own skills and files stay as they are."
+        guard stopSends else { return text }
+        text += stopping.count == 1 ? " The notice is in its commits, so taking it out is a change to commit and push too." : " Notices already committed are taken out with a commit and push too, if you choose it."
+        if stopping.contains(where: { $0.repo.isShared }) {
+            text += stopping.count == 1 ? " This repo is shared, so others will see it." : " In shared repos that's left for you."
+        }
+        return text
+    }
+
+    private func stop(_ rows: [Row], sends: Bool) {
+        let files = sendable(rows).compactMap { row in looks[row.path].map { (path: row.path, file: $0.file) } }
+        var notes: [String] = []
+        var kept: Set<String> = []
         var book = WorkflowServing.load(from: model.outDirectory)
-        book.repos[row.path] = nil
+        for row in rows {
+            let left = WorkflowServing.stop(row.record, repo: row.path)
+            if !left.isEmpty {
+                kept.insert(row.path)
+                notes.append((rows.count == 1 ? "" : "\(row.repo.path): ") + left.joined(separator: " "))
+            }
+            book.repos[row.path] = nil
+            ticked.remove(row.path)
+        }
         do {
             try WorkflowServing.save(book, to: model.outDirectory)
         } catch {
@@ -376,19 +467,27 @@ struct WorkflowServeView: View {
             recompute()
             return
         }
-        let stopped = (["Stopped serving the workflow to \(row.repo.path)."] + notes).joined(separator: " ")
-        // A notice that was changed stays in the file, so there's nothing to commit.
-        if sends, notes.isEmpty, let file = looks[row.path]?.file {
-            repos.message = stopped + " Committing and pushing…"
-            Task {
-                await WorkflowServeActions.send([(path: row.path, file: file)], wanting: false, model: model) { _, outcome in
-                    repos.message = stopped + " " + outcome.sentence
-                }
-            }
-        } else {
-            repos.message = stopped + (wasCommitted && notes.isEmpty ? " Taking the notice out is a change in that repo, for you to commit." : "")
-        }
+        let stopped = (["Stopped serving the workflow to \(rows.count == 1 ? rows[0].repo.path : "\(rows.count) repos")."] + notes).joined(separator: " ")
+        // A notice that was changed stays in its file, so there's nothing to commit there.
+        let sending = files.filter { !kept.contains($0.path) }
         recompute()
+        guard sends, !sending.isEmpty else {
+            repos.message = stopped + (sending.isEmpty ? "" : " Taking the notice out is a change in \(sending.count == 1 ? "that repo" : "\(sending.count) repos"), for you to commit.")
+            return
+        }
+        repos.message = stopped + " Committing and pushing…"
+        let names = Dictionary(uniqueKeysWithValues: rows.map { ($0.path, $0.repo.path) })
+        Task {
+            var done = 0
+            var rest: [String] = []
+            await WorkflowServeActions.send(sending, wanting: false, model: model) { path, outcome in
+                if outcome.state == .ready { done += 1 } else { rest.append("\(names[path] ?? path): \(outcome.sentence)") }
+                if sending.count == 1 { repos.message = stopped + " " + outcome.sentence }
+            }
+            if sending.count > 1 {
+                repos.message = ([stopped, "The notice is out of \(done == sending.count ? "all \(done)" : "\(done)") of their remotes too."] + rest).joined(separator: " ")
+            }
+        }
     }
 }
 
@@ -448,12 +547,12 @@ enum WorkflowServeActions {
     }
 }
 
-/// Serving the workflow to one repo: which station its own skills cover, and what it would get.
+/// Which station a served repo's own skills cover, and what it gets.
 struct WorkflowServeSheet: View {
     @Environment(AppModel.self) private var model
     let path: String
     let repo: Seeds.Repo
-    let record: WorkflowServing.Repo?
+    let record: WorkflowServing.Repo
     let workflow: Workflow
     /// Called when the sheet closes, with what to tell the person, or nil after Cancel.
     let done: (String?) -> Void
@@ -464,7 +563,6 @@ struct WorkflowServeSheet: View {
     @State private var own: [WorkflowServing.OwnSkill] = []
     @State private var covers: [String: String] = [:]
     @State private var plan = WorkflowServing.Plan()
-    @State private var confirmsShared = false
     @State private var isSuggesting = false
     @State private var suggestTask: Task<Void, Never>?
     @State private var suggestProcess: ChatProcess?
@@ -474,7 +572,7 @@ struct WorkflowServeSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(record == nil ? "Serve the Workflow to \(repo.path)" : "Change How \(repo.path) Is Served").font(.headline)
+                Text("Change Stations in \(repo.path)").font(.headline)
                 Text(AgentGuide.abbreviate(path)).font(.callout).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -482,7 +580,6 @@ struct WorkflowServeSheet: View {
             Rectangle().fill(Palette.hairline).frame(height: 1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if repo.isShared { sharedWarning }
                     ownSection
                     getsSection
                     if !plan.skipped.isEmpty { skippedSection }
@@ -498,10 +595,10 @@ struct WorkflowServeSheet: View {
                 Button("Cancel") { close(nil) }
                     .buttonStyle(SoftButtonStyle())
                     .keyboardShortcut(.cancelAction)
-                Button(record == nil ? "Serve" : "Update") { serve() }
+                Button("Update") { serve() }
                     .buttonStyle(GoldButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!isLoaded || (repo.isShared && !confirmsShared))
+                    .disabled(!isLoaded)
             }
             .padding(14)
         }
@@ -513,19 +610,6 @@ struct WorkflowServeSheet: View {
     }
 
     // MARK: - Sections
-
-    private var sharedWarning: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(repo.othersAccount.map { "This repo pushes to \($0)'s GitHub account." } ?? "This repo is shared with others (\(repo.purpose?.title ?? "shared")).", systemImage: "exclamationmark.triangle")
-                .foregroundStyle(Palette.coral)
-            Text("The links stay out of git, but the notice goes into its agent file, which others see once it's committed. Skills for personal repos only stay out.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Toggle("Serve it to this shared repo anyway", isOn: $confirmsShared)
-        }
-        .modifier(RowCard(padding: 14))
-    }
 
     private var ownSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -577,7 +661,7 @@ struct WorkflowServeSheet: View {
             title("Graphitree's skills it gets", detail: "Links to the skills Graphitree keeps for this graph, so they change when you change them in the Playbook.")
             if plan.serve.isEmpty {
                 Text(WorkflowServing.uses(workflow).isEmpty
-                     ? "The workflow names no skill yet. Open a station above and add skills from the Playbook. The repo still gets the notice, so its AI tools follow the workflow."
+                     ? "The workflow names no skill yet. Add some in Skills. The repo still gets the notice, so its AI tools follow the workflow."
                      : "None: its own skills cover every station that names one, or the rest are left out below.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -642,7 +726,7 @@ struct WorkflowServeSheet: View {
     private func load() {
         own = WorkflowServing.ownSkills(in: path, store: WorkflowServing.storeURL(model.outDirectory))
         let names = Set(own.map(\.name))
-        covers = (record?.covers ?? [:]).filter { names.contains($0.key) && workflow.station($0.value) != nil }
+        covers = record.covers.filter { names.contains($0.key) && workflow.station($0.value) != nil }
         if sample != nil { covers = ["kiln-review": "review"] }
         replan()
         isLoaded = true
@@ -673,7 +757,7 @@ struct WorkflowServeSheet: View {
                 covers = found
                 suggestNote = found.isEmpty
                     ? "\(engine.name) found no skill here that does a station's job."
-                    : "Suggested by \(engine.name). Check each one before you serve."
+                    : "Suggested by \(engine.name). Check each one before you update."
             } catch {
                 if !Task.isCancelled { suggestNote = error.localizedDescription }
             }
@@ -695,7 +779,7 @@ struct WorkflowServeSheet: View {
         beforeServing()
         replan()
         let problem = WorkflowServeActions.serve(model: model, workflow: workflow, path: path, repo: repo, plan: plan, covers: covers, previous: record)
-        close(problem ?? (record == nil ? "Served the workflow to \(repo.path)." : "Updated \(repo.path)."))
+        close(problem ?? "Updated \(repo.path).")
     }
 
     private func close(_ outcome: String?) {
