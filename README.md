@@ -110,6 +110,32 @@ Workflow shows how work moves from an idea to production, as one line of station
 
 The workflow is kept in the graph's `playbook.json` as `workflow`, so it's backed up with the playbook. Until you change it, nothing is written and you get Graphitree's current default. **Reset…** puts the default back.
 
+### Import and Export
+
+**Export…** writes the workflow and the skills it uses to a new folder: `workflow.json` at the top, and each skill in `skills/<name>/`. Skills set for personal repos or named repos only stay behind, along with their names, and so do drafts. Export says which.
+
+**Import…** reads a folder like that. You see the incoming line, what it changes, and each skill with its text and where the workflow uses it, and nothing is saved until you choose Import. A skill your Playbook has already stays unless you tick it, and ones that are the same word for word are left off the list. Importing the same folder again later shows only what changed. Undo puts back both your workflow and your skills until you close Workflow.
+
+The folder can be a repo: skills are also found in `.agents/skills`, `.claude/skills` and `plugins/<plugin>/skills`. A folder with skills and no `workflow.json` adds only the skills. Hooks in it are named and left out, since they run code on your Mac.
+
+A `workflow.json` can be written by hand. Only `stations` is needed, each with an `id` and a `name`:
+
+```json
+{
+  "stations": [
+    { "id": "build", "name": "Build", "job": "One slice at a time.", "gate": "the tests pass.", "skills": ["tdd"], "split": "lanes" },
+    { "id": "ship", "name": "Ship" }
+  ],
+  "entries": [{ "name": "Bug report", "station": "build", "watch": "Make it fail first." }],
+  "returns": [{ "from": "ship", "to": "build", "label": "rollback" }],
+  "routes": [{ "name": "Quick", "when": "small and clear", "stations": ["build", "ship"] }],
+  "always": ["house-rules"],
+  "team": { "isOn": false, "workers": 3, "host": "auto", "leadSkill": "lead" }
+}
+```
+
+`split` is `never`, `read` or `lanes`. `host` is `auto`, `subagents`, `herdr` or `sessions`.
+
 ### One session or a team
 
 A switch above the line says how work runs. **One session**, the default, does all of it. As a **Team**, the session you open leads: it splits a station's work between workers when that pays, checks what they bring back and joins it. Stations that may split are drawn as parallel tracks.

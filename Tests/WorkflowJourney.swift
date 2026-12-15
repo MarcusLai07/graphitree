@@ -215,3 +215,80 @@ func workflowTextDry(_ folder: String, placing: String) {
     }
     print(WorkflowServing.text(workflow, playbook: playbook), terminator: "")
 }
+
+/// Imports a real folder, a workflow.json with its skills, into a made-up Playbook the way Import…
+/// does, serves it to a made-up repo, exports it again and undoes it. `folder` is only read.
+func workflowImportJourney(_ folder: String) throws -> Int {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent("graphitree-import-\(UUID().uuidString)")
+    defer { try? manager.removeItem(at: root) }
+    let out = root.appendingPathComponent("graphify-out")
+    let repo = root.appendingPathComponent("personal/kiln").path
+    try manager.createDirectory(at: out, withIntermediateDirectories: true)
+    _ = try ProcessRunner.run("/usr/bin/git", ["init", "-q", repo], timeout: 30)
+    let store = WorkflowServing.storeURL(out)
+    var failures = 0
+    func step(_ ok: Bool, _ what: String) {
+        print((ok ? "PASS  " : "FAIL  ") + what)
+        if !ok { failures += 1 }
+    }
+
+    guard let incoming = try WorkflowFile.read(in: folder) else {
+        step(false, "\(WorkflowFile.fileName) is at the folder's top")
+        return failures
+    }
+    let found = WorkflowSkillImport.find(in: folder, source: "import")
+    step(!found.isEmpty, "\(incoming.stations.count) stations and \(found.count) skills found")
+    print("      hooks left out: " + WorkflowFile.hooks(in: folder).joined(separator: ", "))
+
+    // A Playbook with one of its own, and one with an incoming skill's name and other text.
+    var mine = PlaybookSkill(name: "kiln-habits", description: "How the kiln works.", body: "Steps.")
+    mine.reach = .personal
+    var book = Playbook()
+    book.skills = [mine] + found.prefix(1).map { PlaybookSkill(name: $0.skill.name, description: "Mine.", body: "My own text.") }
+    try PlaybookFile.save(book, to: out)
+    let before = PlaybookFile.load(from: out)
+    let arrival = WorkflowSkillImport.arrival(of: incoming, skills: found, playbook: before.skills)
+    step(arrival.changed == found.prefix(1).map(\.skill.name) && arrival.unchanged.isEmpty, "the one the Playbook has in other words shows as changed: \(arrival.changed.joined(separator: ", "))")
+    print("      named but not here: " + (arrival.missing.isEmpty ? "none" : arrival.missing.joined(separator: ", ")))
+    for item in found where !item.skill.problems.isEmpty { print("      not served until fixed: \(item.skill.name): \(item.skill.problems.joined(separator: " "))") }
+    for item in found where !item.leftOut.isEmpty { print("      files left behind: \(item.skill.name): \(item.leftOut.joined(separator: ", "))") }
+    let unused = found.map(\.skill.name).filter { WorkflowSkillImport.uses(of: $0, in: incoming) == nil }
+    print("      on no station: " + (unused.isEmpty ? "none" : unused.joined(separator: ", ")))
+    print("      changes shown: \(WorkflowDiff.changes(from: .standard, to: incoming).count)")
+
+    let outcome = WorkflowSkillImport.add(found, stations: [:], replacing: Set(arrival.changed), to: before, workflow: incoming)
+    var after = before
+    after.skills = outcome.playbook.skills
+    after.workflow = outcome.workflow
+    try PlaybookFile.save(after, to: out)
+    let saved = PlaybookFile.load(from: out)
+    print("      " + WorkflowSkillImport.importSummary(outcome))
+    step(saved.workflow == incoming && saved.skills.count == found.count + 1, "the workflow and all its skills are in the Playbook")
+
+    let plan = WorkflowServing.plan(workflow: incoming, playbook: saved, repo: repo, project: "personal/kiln", purpose: .personal, own: [], covers: [:], store: store)
+    try WorkflowServing.writeStore(workflow: incoming, playbook: saved, outDirectory: out)
+    let served = try WorkflowServing.apply(plan, repo: repo, covers: [:], previous: nil)
+    let expected = Set(WorkflowServing.servable(incoming, playbook: saved).map(\.name))
+    let linked = Set((try? manager.contentsOfDirectory(atPath: repo + "/.agents/skills")) ?? [])
+    step(served.problems.isEmpty && linked == expected && linked.allSatisfy { manager.fileExists(atPath: "\(repo)/.agents/skills/\($0)/SKILL.md") }, "a repo it's served to gets \(linked.count) skills")
+    for item in plan.skipped { print("      not served: \(item.skill): \(item.reason)") }
+    var team = incoming
+    team.team.isOn = true
+    let words = WorkflowServing.text(team, playbook: saved)
+    print(words.split(separator: "\n").prefix(16).map { "      | " + $0.prefix(170) }.joined(separator: "\n"))
+    // With its lead skill missing, sessions get Graphitree's short instructions.
+    let lead = incoming.team.leadSkill.flatMap { expected.contains($0) ? $0 : nil }
+    step(words.contains(lead.map { "load the `\($0)` skill" } ?? "Workers are subagents"), "as a team, sessions are told to lead " + (lead.map { "with \($0)" } ?? "by the short instructions"))
+
+    let again = WorkflowSkillImport.arrival(of: incoming, skills: found, playbook: saved.skills)
+    step(again.changed.isEmpty && again.unchanged.count == found.count && WorkflowDiff.changes(from: incoming, to: incoming).isEmpty, "importing it again finds nothing to change")
+    let export = WorkflowFile.export(incoming, playbook: saved)
+    let folderOut = try WorkflowFile.write(export, into: root)
+    let back = WorkflowSkillImport.find(in: folderOut.path, source: "back")
+    let readBack = try WorkflowFile.read(in: folderOut.path)
+    step(readBack == export.workflow && WorkflowSkillImport.arrival(of: export.workflow, skills: back, playbook: saved.skills).changed.isEmpty, "exported and read back, it's the same: \(back.count) skills")
+    for line in export.leftOut { print("      export left out \(line)") }
+    step(WorkflowSkillImport.undo(outcome, before: before.skills, in: saved.skills) == before.skills, "undo leaves the Playbook as it was")
+    return failures
+}

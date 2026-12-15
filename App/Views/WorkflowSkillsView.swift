@@ -10,7 +10,7 @@ struct WorkflowSkillsView: View {
     let playbookSkills: [PlaybookSkill]
     let canAdd: Bool
     /// Adds skills to the Playbook, each on its station, and returns what to tell the person.
-    let add: ([WorkflowSkillImport.Found], [String: String], Set<String>) -> String
+    let add: ([WorkflowSkillImport.Found], [String: String], Set<String>, Workflow?) -> String
 
     /// What a folder is being picked for.
     private enum FolderUse: Equatable {

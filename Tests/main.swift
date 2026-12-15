@@ -84,6 +84,9 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-imp
     workflowImportDry(CommandLine.arguments[2])
     exit(0)
 }
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-import" {
+    exit(try workflowImportJourney(CommandLine.arguments[2]) == 0 ? 0 : 1)
+}
 if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--workflow-text" {
     workflowTextDry(CommandLine.arguments[2], placing: CommandLine.arguments[3])
     exit(0)
@@ -2422,6 +2425,7 @@ try workflowKeepCurrentChecks()
 try workflowSkillImportChecks()
 try workflowFollowChecks()
 try workflowTeamChecks()
+try workflowFileChecks()
 
 // MARK: - AI connections
 

@@ -46,11 +46,28 @@ struct WorkflowView: View {
         let wasCustom: Bool
         /// What was done, shown beside Undo.
         var done = "Applied."
+        /// Set after an import: what it did to the Playbook's skills, and how they were before.
+        var imported: (outcome: WorkflowSkillImport.Outcome, before: [PlaybookSkill])?
     }
+
+    /// What a folder is being picked for.
+    private enum FolderUse { case importing, exporting }
+    /// Kept apart from whether the picker shows: SwiftUI says it closed before it gives the folder.
+    @State private var folderUse = FolderUse.importing
+    @State private var isChoosingFolder = false
+    @State private var importing: PickedFolder?
 
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader(title: "Workflow", subtitle: "How work moves from idea to production") {
+                Button("Import…") { chooseFolder(for: .importing) }
+                    .buttonStyle(SoftButtonStyle())
+                    .disabled(!canSave || !isLoaded)
+                    .help("Bring in a workflow and its skills from a folder. You see what changes first")
+                Button("Export…") { chooseFolder(for: .exporting) }
+                    .buttonStyle(SoftButtonStyle())
+                    .disabled(!isLoaded)
+                    .help("Write this workflow and its skills to a folder, to share or to use on another Mac")
                 if isCustom {
                     Button("Reset…") { isConfirmingReset = true }
                         .buttonStyle(SoftButtonStyle())
@@ -110,6 +127,21 @@ struct WorkflowView: View {
         }
         .task { await load() }
         .onDisappear { finishEditing() }
+        .fileImporter(isPresented: $isChoosingFolder, allowedContentTypes: [.folder]) { result in
+            guard case .success(let folder) = result else { return }
+            switch folderUse {
+            case .importing: importing = PickedFolder(url: folder)
+            case .exporting: export(into: folder)
+            }
+        }
+        .fileDialogConfirmationLabel(folderUse == .exporting ? "Export Here" : "Choose")
+        .sheet(item: $importing) { picked in
+            WorkflowSkillImportSheet(folder: picked.url, workflow: workflow, playbookSkills: playbookSkills, importsWorkflow: true, add: addSkills) { done in
+                importing = nil
+                // An import's outcome shows beside its Undo instead.
+                if let done, done != undo?.done { message = done }
+            }
+        }
         .confirmationDialog("Put Graphitree's default workflow back?", isPresented: $isConfirmingReset) {
             Button("Reset Workflow", role: .destructive) { reset() }
         } message: {
@@ -471,7 +503,9 @@ struct WorkflowView: View {
 
     private func undoLast(_ point: UndoPoint) {
         undo = nil
-        if point.wasCustom {
+        if let imported = point.imported {
+            undoImport(imported.outcome, before: imported.before, to: point)
+        } else if point.wasCustom {
             edit { $0 = point.workflow }
         } else {
             workflow = point.workflow
@@ -819,21 +853,68 @@ struct WorkflowView: View {
         saves += 1
     }
 
+    /// Writes the workflow on screen and its skills into a new folder inside `parent`.
+    private func export(into parent: URL) {
+        saveNow()
+        guard let loadedFrom, !PlaybookFile.isUnreadable(in: loadedFrom) else {
+            message = "Nothing was exported: Graphitree can't read \(PlaybookFile.jsonName). Open the Playbook to see what happened."
+            return
+        }
+        let export = WorkflowFile.export(workflow, playbook: PlaybookFile.load(from: loadedFrom))
+        do {
+            let folder = try WorkflowFile.write(export, into: parent)
+            message = WorkflowFile.summary(export, folder: folder)
+        } catch {
+            message = "Couldn't export the workflow: \(error.localizedDescription)"
+        }
+    }
+
+    private func chooseFolder(for use: FolderUse) {
+        folderUse = use
+        isChoosingFolder = true
+    }
+
+    /// Puts the workflow and the Playbook's skills back as they were before an import, in one save.
+    private func undoImport(_ outcome: WorkflowSkillImport.Outcome, before: [PlaybookSkill], to point: UndoPoint) {
+        guard canSave, let loadedFrom, !PlaybookFile.isUnreadable(in: loadedFrom) else {
+            message = "Nothing was undone: Graphitree can't read \(PlaybookFile.jsonName). Open the Playbook to see what happened."
+            return
+        }
+        saveTask?.cancel()
+        saveTask = nil
+        var book = PlaybookFile.load(from: loadedFrom)
+        book.skills = WorkflowSkillImport.undo(outcome, before: before, in: book.skills)
+        book.workflow = point.wasCustom ? point.workflow : nil
+        if let error = model.savePlaybook(book, in: loadedFrom) {
+            message = "Nothing was undone: \(error)"
+            return
+        }
+        workflow = point.workflow
+        isCustom = point.wasCustom
+        playbookSkills = book.skills
+        isDirty = true
+        saves += 1
+    }
+
     /// Adds skills to the Playbook and names each on its station, in one save, so served repos get
-    /// them at once. playbook.json is read again first, so nothing else in it changes.
-    private func addSkills(_ chosen: [WorkflowSkillImport.Found], stations: [String: String], replacing: Set<String>) -> String {
-        guard canSave, let loadedFrom else { return "Nothing was added: the workflow can't be saved right now." }
+    /// them at once. With `incoming`, that workflow replaces this one in the same save.
+    /// playbook.json is read again first, so nothing else in it changes.
+    private func addSkills(_ chosen: [WorkflowSkillImport.Found], stations: [String: String], replacing: Set<String>, incoming: Workflow?) -> String {
+        let nothing = incoming == nil ? "Nothing was added" : "Nothing was imported"
+        guard canSave, let loadedFrom else { return "\(nothing): the workflow can't be saved right now." }
         saveNow()
         guard !PlaybookFile.isUnreadable(in: loadedFrom) else {
             canSave = false
-            return "Nothing was added: Graphitree can't read \(PlaybookFile.jsonName) any more. Open the Playbook to see what happened."
+            return "\(nothing): Graphitree can't read \(PlaybookFile.jsonName) any more. Open the Playbook to see what happened."
         }
         var book = PlaybookFile.load(from: loadedFrom)
-        let outcome = WorkflowSkillImport.add(chosen, stations: stations, replacing: replacing, to: book, workflow: workflow)
+        let before = UndoPoint(workflow: workflow, wasCustom: isCustom)
+        let skillsBefore = book.skills
+        let outcome = WorkflowSkillImport.add(chosen, stations: stations, replacing: replacing, to: book, workflow: incoming ?? workflow)
         let changesLine = outcome.workflow != workflow
         book.skills = outcome.playbook.skills
         book.workflow = changesLine || isCustom ? outcome.workflow : nil
-        if let error = model.savePlaybook(book, in: loadedFrom) { return "Nothing was added: \(error)" }
+        if let error = model.savePlaybook(book, in: loadedFrom) { return "\(nothing): \(error)" }
         if changesLine {
             workflow = outcome.workflow
             isCustom = true
@@ -843,6 +924,14 @@ struct WorkflowView: View {
         isDirty = true
         playbookSkills = book.skills
         saves += 1
+        if incoming != nil {
+            let done = WorkflowSkillImport.importSummary(outcome)
+            undo = UndoPoint(workflow: before.workflow, wasCustom: before.wasCustom, done: done, imported: (outcome, skillsBefore))
+            message = nil
+            proposal = nil
+            if let selected, workflow.station(selected) == nil { self.selected = nil }
+            return done
+        }
         return WorkflowSkillImport.summary(outcome, stations: stations)
     }
 

@@ -19,7 +19,7 @@ import SwiftUI
 // For the workflow: `-workflowStation <id>` opens a station, and `-workflowSample YES` shows a made-up
 // change in the preview, without asking a model. `serve` renders the sheet for serving the workflow to a
 // made-up repo, with made-up skills, in a temporary folder that's removed after. `skillimport` renders adding
-// made-up skills from a temporary folder to the Playbook. `-settle 6` is how many seconds to let the panel load, and
+// made-up skills from a temporary folder to the Playbook, or with `-importWorkflow YES` a made-up workflow with them. `-settle 6` is how many seconds to let the panel load, and
 // `-height 2000` makes the picture taller for long panels. Graphitree's
 // saved settings are read but never written: the tool writes only to its own defaults.
 
@@ -233,8 +233,19 @@ func shootSheet(_ kind: String, output: URL) async throws {
         }
         var workflow = Workflow.standard
         if let index = workflow.index(of: "shape") { workflow.stations[index].skills = ["write-spec"] }
+        let imports = defaults.bool(forKey: "importWorkflow")
+        if imports {
+            var incoming = workflow
+            let id = incoming.insertStation(named: "Design", at: 2)
+            if let index = incoming.index(of: id) { incoming.stations[index].skills = ["kiln-mockups"] }
+            if let index = incoming.index(of: "review") { incoming.stations[index].skills = ["review-pass"] }
+            incoming.always = ["kiln-firing"]
+            incoming.team.isOn = true
+            try WorkflowFile.data(incoming).write(to: made.appendingPathComponent(WorkflowFile.fileName))
+            try FileManager.default.createDirectory(at: made.appendingPathComponent("hooks"), withIntermediateDirectories: true)
+        }
         view = AnyView(WorkflowSkillImportSheet(folder: made, workflow: workflow, playbookSkills: sample.playbook.skills.filter { $0.name == "review-pass" },
-                                                add: { _, _, _ in "" }, done: { _ in }))
+                                                importsWorkflow: imports, height: defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : nil, add: { _, _, _, _ in "" }, done: { _ in }))
     } else if kind == "usagesettings" {
         view = AnyView(UsageSettingsView())
     } else if kind == "claudesignin" {
@@ -251,7 +262,7 @@ func shootSheet(_ kind: String, output: URL) async throws {
         view = AnyView(NewFolderSheet(initialName: defaults.string(forKey: "folderName") ?? "", initialRule: defaults.string(forKey: "folderRule") ?? "") { _ in })
     }
     let height = defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : (kind == "claudesignin" ? 400 : 720)
-    let size = NSSize(width: kind == "serve" || kind == "skillimport" ? 640 : kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
+    let size = NSSize(width: kind == "skillimport" && defaults.bool(forKey: "importWorkflow") ? 760 : kind == "serve" || kind == "skillimport" ? 640 : kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
                       height: kind == "labels" ? 520 : (kind == "usagesettings" ? 640 : height))
     let root = view
         .environment(model)
