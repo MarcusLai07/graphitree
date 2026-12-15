@@ -22,7 +22,9 @@ struct WorkflowSkillsView: View {
     /// The person's own edits to a prompt. Without one, the prompt follows the workflow.
     @State private var edited: [WorkflowPrompts.Kind: String] = [:]
     @State private var copied: WorkflowPrompts.Kind?
-    @State private var choosingFolder: FolderUse?
+    /// Kept apart from whether the picker shows: SwiftUI says it closed before it gives the folder.
+    @State private var folderUse = FolderUse.addSkills
+    @State private var isChoosingFolder = false
     @State private var importing: PickedFolder?
     @State private var addedNote: String?
 
@@ -40,15 +42,12 @@ struct WorkflowSkillsView: View {
             }
             addCard
         }
-        .fileImporter(isPresented: Binding(get: { choosingFolder != nil }, set: { if !$0 { choosingFolder = nil } }), allowedContentTypes: [.folder]) { result in
-            if case .success(let folder) = result {
-                switch choosingFolder {
-                case .start(let kind): start(kind, in: folder)
-                case .addSkills: importing = PickedFolder(url: folder)
-                case nil: break
-                }
+        .fileImporter(isPresented: $isChoosingFolder, allowedContentTypes: [.folder]) { result in
+            guard case .success(let folder) = result else { return }
+            switch folderUse {
+            case .start(let kind): start(kind, in: folder)
+            case .addSkills: importing = PickedFolder(url: folder)
             }
-            choosingFolder = nil
         }
         .sheet(item: $importing) { picked in
             WorkflowSkillImportSheet(folder: picked.url, workflow: workflow, playbookSkills: playbookSkills, add: add) { message in
@@ -68,7 +67,7 @@ struct WorkflowSkillsView: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                Button("Add Skills from a Folder…") { choosingFolder = .addSkills }
+                Button("Add Skills from a Folder…") { chooseFolder(for: .addSkills) }
                     .buttonStyle(SoftButtonStyle())
                     .disabled(!canAdd)
                     .help("Pick a skill's folder, a folder of skills, or a repo, and check each one before it's added")
@@ -95,7 +94,7 @@ struct WorkflowSkillsView: View {
                     }
                     Button(copied == kind ? "Copied" : "Copy") { copy(kind) }
                     if claudeCommand != nil {
-                        Button("Start in Terminal…") { choosingFolder = .start(kind) }
+                        Button("Start in Terminal…") { chooseFolder(for: .start(kind)) }
                             .help("Pick the repo or folder, and Terminal opens Claude Code there with this prompt")
                     }
                 }
@@ -117,6 +116,11 @@ struct WorkflowSkillsView: View {
             }
         }
         .modifier(RowCard(padding: 14))
+    }
+
+    private func chooseFolder(for use: FolderUse) {
+        folderUse = use
+        isChoosingFolder = true
     }
 
     private func text(_ kind: WorkflowPrompts.Kind) -> Binding<String> {
