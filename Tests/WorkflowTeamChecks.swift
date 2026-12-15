@@ -129,6 +129,15 @@ func workflowTeamChecks() throws {
     let current = WorkflowServing.load(from: out).repos[repo]
     check(current?.team == false && current?.links.contains(".agents/skills/write-spec") == false, "which stays when its links change")
 
+    // A worktree session reads only a committed notice.
+    let notice = current?.notice ?? "none"
+    check(!WorkflowServing.noticeIsCommitted(notice, repo: repo), "a notice Graphitree just wrote isn't in the repo's last commit")
+    for arguments in [["-C", repo, "add", "-f", notice], ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "notice"]] {
+        let made = try ProcessRunner.run("/usr/bin/git", arguments, timeout: 30)
+        check(made.status == 0, "made-up repo: git \(arguments[2])")
+    }
+    check(WorkflowServing.noticeIsCommitted(notice, repo: repo), "and is once it's committed")
+
     // Worktrees follow their repo, wherever they are.
     let inside = repo + "/.claude/worktrees/one", outside = WorkflowServing.standard(base.appendingPathComponent("elsewhere/two").path)
     for (path, branch) in [(inside, "one"), (outside, "two")] {

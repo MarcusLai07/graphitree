@@ -17,6 +17,10 @@ struct WorkflowServeView: View {
     @State private var target: Target?
     @State private var stopping: Row?
     @State private var message: String?
+    /// Served repos whose notice isn't in their last commit, with the file it's in.
+    @State private var uncommitted: [String: String] = [:]
+    /// Whether AI tools on this Mac have a way to read the workflow.
+    @State private var canRead = true
 
     struct Row: Identifiable {
         /// The repo's full path, which keys its record.
@@ -54,6 +58,7 @@ struct WorkflowServeView: View {
             if let message {
                 Text(message).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
             }
+            if !canRead && (!rows.isEmpty || workflow.team.isOn) { readNote }
             if rows.isEmpty {
                 Text("Not served to any repo yet.").font(.callout).foregroundStyle(.secondary)
             }
@@ -87,6 +92,62 @@ struct WorkflowServeView: View {
     }
 
     // MARK: - Pieces
+
+    /// Nothing reaches a session that can't ask Graphitree, so say it here rather than only in AI Models.
+    private var readNote: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("AI tools on this Mac can't read the workflow yet. Install the `graphitree` command, a link in ~/.local/bin, or give your tool Graphitree's MCP server in AI Models.")
+                .font(.callout)
+                .foregroundStyle(Palette.coral)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Install Command") { installCommand() }
+                .buttonStyle(SoftButtonStyle())
+                .disabled(CommandLineTool.bundledPath == nil)
+        }
+        .modifier(RowCard(padding: 14))
+    }
+
+    private func installCommand() {
+        guard let target = CommandLineTool.bundledPath else { return }
+        do {
+            try CommandLineTool.link(to: target, home: home)
+            message = "The graphitree command is installed, so AI tools with a shell can read the workflow."
+            model.refreshAgentGuideIfPresent()
+        } catch {
+            message = "Couldn't install the command: \(error.localizedDescription)"
+        }
+        canRead = Self.toolsCanRead(home: home)
+    }
+
+    private var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
+
+    /// The command is installed, or Claude Code or a chat app has Graphitree's MCP server.
+    private static func toolsCanRead(home: String) -> Bool {
+        if CommandLineTool.isInstalled(home: home) { return true }
+        return AgentSetup.mcpHasServer(FileManager.default.contents(atPath: home + "/.claude.json"), format: .mcpServers)
+    }
+
+    /// How one repo runs: as the workflow says, or set apart.
+    private func modePicker(_ row: Row) -> some View {
+        Picker("Work mode", selection: Binding(get: { row.record.team }, set: { setTeam($0, row) })) {
+            Text("Same as the workflow").tag(Bool?.none)
+            Text("One session").tag(Bool?.some(false))
+            Text("Team").tag(Bool?.some(true))
+        }
+        .labelsHidden()
+        .fixedSize()
+        .help("Whether this repo runs as one session or as a team")
+    }
+
+    private func setTeam(_ team: Bool?, _ row: Row) {
+        do {
+            try WorkflowServing.setTeam(team, repo: row.path, outDirectory: model.outDirectory)
+        } catch {
+            message = "Couldn't save how \(row.repo.path) runs: \(error.localizedDescription)"
+        }
+        recompute()
+    }
 
     private var serveMenu: some View {
         let served = Set(rows.map(\.path))
@@ -131,6 +192,7 @@ struct WorkflowServeView: View {
                         .buttonStyle(GoldButtonStyle())
                         .help("Make the broken links again")
                 }
+                modePicker(row)
                 Button("Change…") { target = Target(path: row.path, repo: row.repo, record: row.record) }
                     .buttonStyle(SoftButtonStyle())
                     .help("Which station this repo's own skills cover")
@@ -142,6 +204,12 @@ struct WorkflowServeView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let file = uncommitted[row.path] {
+                Text(LocalizedStringKey("The notice in \(file) isn't committed, so a session in a worktree, as the Claude app starts them, doesn't see the workflow. Commit \(file) to reach those too" + (row.record.madeNoticeFile ? ", with `git add -f \(file)`, since Graphitree keeps the file it made out of git." : ".")))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !row.broken.isEmpty {
                 Text("Broken: " + row.broken.joined(separator: ", ") + ". Update makes them again, unless something else is there now.")
                     .font(.callout)
@@ -208,7 +276,21 @@ struct WorkflowServeView: View {
 
     private func load() async {
         survey = await model.starterSurvey()
+        canRead = Self.toolsCanRead(home: home)
         recompute()
+    }
+
+    /// Asks git, away from the screen, which served repos have their notice committed.
+    private func checkNotices() {
+        let files = rows.filter { !$0.isGone }.compactMap { row -> (String, String)? in
+            guard case .present(let file) = row.plan.notice else { return nil }
+            return (row.path, file)
+        }
+        Task {
+            uncommitted = await Task.detached {
+                Dictionary(uniqueKeysWithValues: files.filter { !WorkflowServing.noticeIsCommitted($0.1, repo: $0.0) })
+            }.value
+        }
     }
 
     /// Each served repo against the workflow on screen: what Update would change, and broken links.
@@ -230,6 +312,7 @@ struct WorkflowServeView: View {
             return Row(path: path, repo: repo, record: record, plan: plan,
                        waiting: WorkflowServing.waiting(record, plan: plan), broken: WorkflowServing.broken(record, plan: plan, repo: path))
         }
+        checkNotices()
     }
 
     private func update(_ row: Row) {
@@ -404,8 +487,8 @@ struct WorkflowServeSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             title("Graphitree's skills it gets", detail: "Links to the skills Graphitree keeps for this graph, so they change when you change them in the Playbook.")
             if plan.serve.isEmpty {
-                Text(workflow.stations.allSatisfy(\.skills.isEmpty)
-                     ? "No station names a skill yet. Open a station above and add skills from the Playbook. The repo still gets the notice, so its AI tools follow the workflow."
+                Text(WorkflowServing.uses(workflow).isEmpty
+                     ? "The workflow names no skill yet. Open a station above and add skills from the Playbook. The repo still gets the notice, so its AI tools follow the workflow."
                      : "None: its own skills cover every station that names one, or the rest are left out below.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -422,7 +505,7 @@ struct WorkflowServeSheet: View {
 
     private var skippedSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            title("Left out", detail: "Named by a station, but not linked here.")
+            title("Left out", detail: "Named in the workflow, but not linked here.")
             ForEach(plan.skipped) { item in
                 Text("\(item.skill): \(item.reason)").font(.callout).fixedSize(horizontal: false, vertical: true)
             }

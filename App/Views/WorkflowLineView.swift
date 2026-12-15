@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The workflow drawn as one line: stations as dots, ways in as orange lines from above, paths back
-/// dashed below. A station can be clicked when `select` is set. A panel too narrow for every
+/// dashed below. When the workflow runs as a team, a station it may split is drawn as parallel
+/// tracks that join again. A station can be clicked when `select` is set. A panel too narrow for every
 /// station scrolls the line sideways.
 struct WorkflowLineView: View {
     let workflow: Workflow
@@ -36,8 +37,10 @@ struct WorkflowLineView: View {
     @ViewBuilder
     private func stationButton(_ station: WorkflowStation, at x: CGFloat, layout: WorkflowLineLayout) -> some View {
         let isSelected = station.id == selected
-        let y = layout.lineY - WorkflowLineLayout.dot / 2 + WorkflowLineLayout.stationBox / 2
-        let label = stationLabel(station, width: layout.labelWidth, isSelected: isSelected)
+        let splits = layout.splits(station)
+        let box = splits ? WorkflowLineLayout.splitBox : WorkflowLineLayout.stationBox
+        let y = layout.lineY - WorkflowLineLayout.dot / 2 - (splits ? WorkflowLineLayout.branch : 0) + box / 2
+        let label = stationLabel(station, width: layout.labelWidth, isSelected: isSelected, splits: splits)
         // A preview can't be clicked, and is drawn as it is rather than greyed out as disabled.
         if let select {
             Button { select(station.id) } label: { label }
@@ -45,7 +48,7 @@ struct WorkflowLineView: View {
                 .onHover { inside in hovered = inside ? station.id : (hovered == station.id ? nil : hovered) }
                 .position(x: x, y: y)
                 .accessibilityLabel(station.name)
-                .accessibilityHint(station.job)
+                .accessibilityHint(splits ? "\(station.job) A team may split it: \(station.split.short)." : station.job)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
         } else {
             label
@@ -62,22 +65,39 @@ struct WorkflowLineView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private func stationLabel(_ station: WorkflowStation, width: CGFloat, isSelected: Bool) -> some View {
+    private func stationLabel(_ station: WorkflowStation, width: CGFloat, isSelected: Bool, splits: Bool) -> some View {
         let isMarked = marked.contains(station.id)
         let isHovered = hovered == station.id && select != nil
         let ring = isSelected || isMarked ? Palette.gold : Color.white.opacity(isHovered ? 1 : 0.9)
         return VStack(spacing: 6) {
-            Circle()
-                .fill(Palette.panel)
-                .overlay(Circle().strokeBorder(ring, lineWidth: 3))
-                .frame(width: WorkflowLineLayout.dot, height: WorkflowLineLayout.dot)
-                .shadow(color: isSelected || isMarked ? Palette.gold.opacity(0.6) : .clear, radius: 6)
+            if splits {
+                // A worker on each track. The lead is the line before and after them.
+                VStack(spacing: WorkflowLineLayout.branch - WorkflowLineLayout.workerDot) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        Circle()
+                            .fill(Palette.panel)
+                            .overlay(Circle().strokeBorder(Palette.gold.opacity(isSelected || isMarked || isHovered ? 1 : 0.85), lineWidth: 2.5))
+                            .frame(width: WorkflowLineLayout.workerDot, height: WorkflowLineLayout.workerDot)
+                            .shadow(color: isSelected || isMarked ? Palette.gold.opacity(0.6) : .clear, radius: 6)
+                    }
+                }
+                .frame(height: WorkflowLineLayout.dot + WorkflowLineLayout.branch * 2)
+            } else {
+                Circle()
+                    .fill(Palette.panel)
+                    .overlay(Circle().strokeBorder(ring, lineWidth: 3))
+                    .frame(width: WorkflowLineLayout.dot, height: WorkflowLineLayout.dot)
+                    .shadow(color: isSelected || isMarked ? Palette.gold.opacity(0.6) : .clear, radius: 6)
+            }
             Text(station.name.isEmpty ? "Untitled" : station.name)
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(isSelected || isMarked ? Palette.gold : station.name.isEmpty ? .secondary : .primary)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .frame(width: width)
+            if splits {
+                Text(station.split.short).font(.caption).foregroundStyle(Palette.gold)
+            }
             if let counts = Self.counts(station) {
                 Text(counts)
                     .font(.caption)
@@ -87,7 +107,7 @@ struct WorkflowLineView: View {
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.25)))
             }
         }
-        .frame(width: width, height: WorkflowLineLayout.stationBox, alignment: .top)
+        .frame(width: width, height: splits ? WorkflowLineLayout.splitBox : WorkflowLineLayout.stationBox, alignment: .top)
         .contentShape(Rectangle())
     }
 
@@ -96,16 +116,33 @@ struct WorkflowLineView: View {
     private func draw(_ layout: WorkflowLineLayout, in context: inout GraphicsContext) {
         guard !workflow.stations.isEmpty else { return }
         let lineColor = Color.white.opacity(0.85)
-        let left = layout.x(0) - 18
-        let right = layout.x(workflow.stations.count - 1) + 18
+        // A little line shows before the first station and after the last, past their tracks if they split.
+        let last = workflow.stations.count - 1
+        let left = layout.x(0) - (layout.splits(workflow.stations[0]) ? 54 : 18)
+        let right = layout.x(last) + (layout.splits(workflow.stations[last]) ? 54 : 18)
         var line = Path()
         line.move(to: CGPoint(x: left, y: layout.lineY))
+        for (index, station) in workflow.stations.enumerated() where layout.splits(station) {
+            let x = layout.x(index), y = layout.lineY
+            line.addLine(to: CGPoint(x: x - 44, y: y))
+            line.move(to: CGPoint(x: x + 44, y: y))
+            var tracks = Path()
+            for offset in [-WorkflowLineLayout.branch, 0, WorkflowLineLayout.branch] {
+                tracks.move(to: CGPoint(x: x - 44, y: y))
+                tracks.addCurve(to: CGPoint(x: x - 12, y: y + offset), control1: CGPoint(x: x - 28, y: y), control2: CGPoint(x: x - 32, y: y + offset))
+                tracks.addLine(to: CGPoint(x: x + 12, y: y + offset))
+                tracks.addCurve(to: CGPoint(x: x + 44, y: y), control1: CGPoint(x: x + 32, y: y + offset), control2: CGPoint(x: x + 28, y: y))
+            }
+            context.stroke(tracks, with: .color(Palette.gold.opacity(0.85)), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+        }
         line.addLine(to: CGPoint(x: right, y: layout.lineY))
         context.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 4, lineCap: .round))
 
         // Ways in: the names above, an orange line down and across to the station.
         for group in layout.entryGroups {
             let stationX = layout.x(group.index)
+            // A split station's top track is where the orange line ends.
+            let stationY = layout.lineY - (layout.splits(workflow.stations[group.index]) ? WorkflowLineLayout.branch : 0)
             for (row, name) in group.names.enumerated() {
                 let text = Text(name).font(.callout.weight(.medium)).foregroundStyle(Color.white.opacity(0.92))
                 context.draw(text, at: CGPoint(x: group.left, y: group.top + CGFloat(row) * WorkflowLineLayout.labelLine), anchor: .topLeading)
@@ -114,8 +151,8 @@ struct WorkflowLineView: View {
             let start = CGPoint(x: stationX - 30, y: group.bottom + 6)
             var path = Path()
             path.move(to: start)
-            path.addLine(to: CGPoint(x: start.x, y: layout.lineY - 26))
-            path.addLine(to: CGPoint(x: stationX - 6, y: layout.lineY - 7))
+            path.addLine(to: CGPoint(x: start.x, y: stationY - 26))
+            path.addLine(to: CGPoint(x: stationX - 6, y: stationY - 7))
             context.stroke(path, with: .color(Palette.coral), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
             context.fill(Path(ellipseIn: CGRect(x: start.x - 4, y: start.y - 4, width: 8, height: 8)), with: .color(Palette.coral))
         }
@@ -149,6 +186,11 @@ struct WorkflowLineView: View {
 struct WorkflowLineLayout {
     static let dot: CGFloat = 18
     static let stationBox: CGFloat = 76
+    /// How far a split station's outer tracks are from the line.
+    static let branch: CGFloat = 24
+    static let workerDot: CGFloat = 13
+    /// A split station's box: its tracks, and a line saying how it splits.
+    static let splitBox: CGFloat = stationBox + branch * 2 + 22
     static let labelLine: CGFloat = 17
     static let margin: CGFloat = 60
     static let minSpacing: CGFloat = 96
@@ -175,6 +217,10 @@ struct WorkflowLineLayout {
     let height: CGFloat
     let entryGroups: [EntryGroup]
     let returnPaths: [ReturnPath]
+    private let isTeam: Bool
+
+    /// Whether a station is drawn as parallel tracks.
+    func splits(_ station: WorkflowStation) -> Bool { isTeam && station.split != .never }
 
     var labelWidth: CGFloat { max(72, min(spacing - 8, 140)) }
 
@@ -184,6 +230,8 @@ struct WorkflowLineLayout {
 
     init(_ workflow: Workflow, width available: CGFloat) {
         count = workflow.stations.count
+        isTeam = workflow.team.isOn
+        let hasSplit = workflow.team.isOn && !workflow.splitStations.isEmpty
         let needed = Self.margin * 2 + CGFloat(max(count - 1, 0)) * Self.minSpacing
         width = max(available, needed)
         spacing = count > 1 ? (width - Self.margin * 2) / CGFloat(count - 1) : 0
@@ -209,10 +257,11 @@ struct WorkflowLineLayout {
         let secondTop = 8 + CGFloat(firstRowLines) * Self.labelLine + 12
         entryGroups = placed.map { EntryGroup(index: $0.index, names: $0.names, left: $0.left, top: $0.row == 0 ? 8 : secondTop) }
         let labelsBottom = entryGroups.map(\.bottom).max()
-        lineY = labelsBottom.map { $0 + 46 } ?? 22
+        lineY = (labelsBottom.map { $0 + 46 } ?? 22) + (hasSplit ? Self.branch : 0)
 
         // Paths back, each on the first lane where it doesn't overlap another.
-        let lanesTop = lineY + Self.stationBox + 14
+        let below = hasSplit ? Self.splitBox - Self.branch : Self.stationBox
+        let lanesTop = lineY + below + 14
         var lanes: [[ClosedRange<CGFloat>]] = []
         var paths: [ReturnPath] = []
         for path in workflow.returns {
@@ -225,7 +274,7 @@ struct WorkflowLineLayout {
             paths.append(ReturnPath(fromX: fromX, toX: toX, y: lanesTop + CGFloat(lane) * 30, label: path.label))
         }
         returnPaths = paths
-        height = lanes.isEmpty ? lineY + Self.stationBox : lanesTop + CGFloat(lanes.count - 1) * 30 + 10
+        height = lanes.isEmpty ? lineY + below : lanesTop + CGFloat(lanes.count - 1) * 30 + 10
     }
 
     /// A rough width for a way in's name, to keep two names on one row apart.

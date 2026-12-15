@@ -388,7 +388,19 @@ enum WorkflowServing {
 
     static func hasNotice(_ path: String) -> Bool {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
-        return text.contains("`graphitree workflow`") && text.contains("`get_workflow`")
+        return isNotice(text)
+    }
+
+    private static func isNotice(_ text: String) -> Bool {
+        text.contains("`graphitree workflow`") && text.contains("`get_workflow`")
+    }
+
+    /// Whether the notice in `file` is in the repo's last commit. A worktree holds only what's
+    /// committed, so without this a session in one never hears of the workflow. Skills are
+    /// different: Claude Code finds the main checkout's linked skills from a worktree too.
+    static func noticeIsCommitted(_ file: String, repo: String) -> Bool {
+        guard let result = try? ProcessRunner.run("/usr/bin/git", ["-C", repo, "show", "HEAD:./\(file)"], timeout: 20) else { return false }
+        return result.status == 0 && isNotice(result.output)
     }
 
     // MARK: Applying

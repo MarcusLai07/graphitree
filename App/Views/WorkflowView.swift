@@ -71,16 +71,29 @@ struct WorkflowView: View {
                             Text(message).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    WorkflowLineView(workflow: workflow, selected: selected) { id in
-                        withAnimation(.easeOut(duration: 0.15)) { selected = selected == id ? nil : id }
+                    VStack(alignment: .leading, spacing: 12) {
+                        WorkflowModeRow(workflow: workflow, edit: edit)
+                            .disabled(!canSave)
+                            .padding(.horizontal, 16)
+                        WorkflowLineView(workflow: workflow, selected: selected) { id in
+                            withAnimation(.easeOut(duration: 0.15)) { selected = selected == id ? nil : id }
+                        }
+                        if workflow.team.isOn {
+                            Rectangle().fill(Palette.hairline).frame(height: 1)
+                            WorkflowTeamSettings(workflow: workflow, playbookSkills: playbookSkills, edit: edit)
+                                .disabled(!canSave)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 4)
+                        }
                     }
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 14)
                     .cardSurface()
                     if let id = selected, workflow.station(id) != nil {
                         stationEditor(id).disabled(!canSave)
                     }
                     changeBox
                     Group {
+                        alwaysSection
                         entriesSection
                         returnsSection
                         routesSection
@@ -100,7 +113,7 @@ struct WorkflowView: View {
         .confirmationDialog("Put Graphitree's default workflow back?", isPresented: $isConfirmingReset) {
             Button("Reset Workflow", role: .destructive) { reset() }
         } message: {
-            Text("Your stations, ways in, paths back and routes are replaced by the default. Undo brings yours back until you close Workflow.")
+            Text("Your stations, ways in, paths back, routes and team settings are replaced by the default, which runs as one session. Undo brings yours back until you close Workflow.")
         }
         .confirmationDialog(removalTitle, isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
             Button("Remove", role: .destructive) {
@@ -158,6 +171,20 @@ struct WorkflowView: View {
                 .buttonStyle(SoftButtonStyle())
             }
             stationSkills(station)
+            if workflow.team.isOn {
+                HStack(spacing: 10) {
+                    Text("In a team").font(.subheadline.weight(.semibold))
+                    Picker("In a team", selection: Binding(get: { station.split }, set: { split in
+                        edit { book in
+                            if let at = book.index(of: id) { book.stations[at].split = split }
+                        }
+                    })) {
+                        ForEach(WorkflowSplit.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
             if !entries.isEmpty {
                 Text("Ways in here: " + entries.map(\.name).joined(separator: ", ") + ". Change them under Ways In.")
                     .font(.callout)
@@ -170,9 +197,7 @@ struct WorkflowView: View {
 
     /// The Playbook skills to use at a station, which repos it's served to get.
     private func stationSkills(_ station: WorkflowStation) -> some View {
-        let byName = Dictionary(playbookSkills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        let addable = playbookSkills.filter { !station.skills.contains($0.name) && PlaybookSkill.isValidName($0.name) }
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Skills").font(.subheadline.weight(.semibold))
             Text(playbookSkills.isEmpty
                  ? "Skills come from Playbook › Skills. Add one there, then pick it here."
@@ -180,39 +205,64 @@ struct WorkflowView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            FlowLayout(spacing: 6) {
-                ForEach(station.skills, id: \.self) { name in
-                    let skill = byName[name]
-                    let note = skill == nil ? "not in the Playbook" : skill?.drafted == true ? "draft" : skill?.isReady == false ? "not ready" : nil
-                    Button {
-                        edit { book in
-                            if let at = book.index(of: station.id) { book.stations[at].skills.removeAll { $0 == name } }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(name)
-                            if let note { Text(note).foregroundStyle(Palette.coral) }
-                            Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            skillChips(station.skills, place: station.name) { change in
+                edit { book in
+                    if let at = book.index(of: station.id) { change(&book.stations[at].skills) }
+                }
+            }
+        }
+    }
+
+    /// Skills that belong to no single station.
+    private var alwaysSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("For all work").font(.headline)
+                Text("Skills that hold at every station, such as house rules. Every repo you serve the workflow to gets them.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if playbookSkills.isEmpty && workflow.always.isEmpty {
+                Text("No skills in the Playbook yet.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                skillChips(workflow.always, place: "this list") { change in edit { change(&$0.always) } }
+            }
+        }
+    }
+
+    /// Skill names that can be taken off, and a menu to add one. `change` is handed the list to edit.
+    private func skillChips(_ names: [String], place: String, change: @escaping ((inout [String]) -> Void) -> Void) -> some View {
+        let byName = Dictionary(playbookSkills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let addable = playbookSkills.filter { !names.contains($0.name) && PlaybookSkill.isValidName($0.name) }
+        return FlowLayout(spacing: 6) {
+            ForEach(names, id: \.self) { name in
+                let skill = byName[name]
+                let note = skill == nil ? "not in the Playbook" : skill?.drafted == true ? "draft" : skill?.isReady == false ? "not ready" : nil
+                Button {
+                    change { $0.removeAll { $0 == name } }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(name)
+                        if let note { Text(note).foregroundStyle(Palette.coral) }
+                        Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(ChipStyle(isOn: false))
+                .help(note.map { "\(name) isn't served while it's \($0 == "draft" ? "a draft" : $0). Click to take it off \(place)." } ?? "Take \(name) off \(place)")
+            }
+            if !addable.isEmpty {
+                Menu {
+                    ForEach(addable) { skill in
+                        Button(skill.drafted ? "\(skill.name) (draft)" : skill.name) {
+                            change { $0.append(skill.name) }
                         }
                     }
-                    .buttonStyle(ChipStyle(isOn: false))
-                    .help(note.map { "\(name) isn't served while it's \($0 == "draft" ? "a draft" : $0). Click to take it off \(station.name)." } ?? "Take \(name) off \(station.name)")
+                } label: {
+                    Label("Add Skill", systemImage: "plus")
                 }
-                if !addable.isEmpty {
-                    Menu {
-                        ForEach(addable) { skill in
-                            Button(skill.drafted ? "\(skill.name) (draft)" : skill.name) {
-                                edit { book in
-                                    if let at = book.index(of: station.id) { book.stations[at].skills.append(skill.name) }
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Add Skill", systemImage: "plus")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
             }
         }
     }
@@ -711,8 +761,9 @@ struct WorkflowView: View {
         playbookSkills = book.skills
         backup = PlaybookBackupStore.load(for: directory)
         isLoaded = true
-        // GraphitreeShots opens a station, or shows a sample preview, with these.
+        // GraphitreeShots opens a station, shows a team, or shows a sample preview, with these.
         if let id = UserDefaults.standard.string(forKey: "workflowStation"), workflow.station(id) != nil { selected = id }
+        if UserDefaults.standard.bool(forKey: "workflowTeam") { workflow.team.isOn = true }
         if UserDefaults.standard.bool(forKey: "workflowSample") { showSample() }
     }
 

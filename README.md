@@ -110,14 +110,26 @@ Workflow shows how work moves from an idea to production, as one line of station
 
 The workflow is kept in the graph's `playbook.json` as `workflow`, so it's backed up with the playbook. Until you change it, nothing is written and you get Graphitree's current default. **Reset…** puts the default back.
 
+### One session or a team
+
+A switch above the line says how work runs. **One session**, the default, does all of it. As a **Team**, the session you open leads: it splits a station's work between workers when that pays, checks what they bring back and joins it. Stations that may split are drawn as parallel tracks.
+
+- **Where it may split:** each station is never split, split between read-only workers that look things up and report, or split into one worker per lane of the plan, each building in its own worktree. Shape and Review start as read-only, Build by lane, and the rest never split.
+- **Most workers at once:** one to five, three to start with.
+- **How to lead:** Graphitree's short instructions, or a skill from your Playbook. The short instructions use subagents. Herdr tabs and Claude app sessions need a skill that knows how to run them.
+- **Cost:** in tests, a read-only split used about three times the tokens of one session, and a two-lane build one and a half to two times, in about the same time.
+
+`graphitree workflow` and `get_workflow` tell the session which it is. Working as a team lets the lead commit on the task's own branches, and nothing more: it merges into your main branch or pushes only when you ask. A repo you serve the workflow to can be set apart from it under Served to repos.
+
 ### Serving it to repos
 
-A station can name skills from Playbook › Skills. **Serve to a Repo…** makes a repo follow the workflow without copying skill files in:
+A station can name skills from Playbook › Skills, and so can **For all work**, for skills that belong to no one station, such as house rules. **Serve to a Repo…** makes a repo follow the workflow without copying skill files in:
 
 - The repo's own skills come first. You say which station each one covers, or **Suggest Stations** asks your AI model and you check its picks. Graphitree's skills for those stations stay out.
 - Stations its own skills leave empty get Graphitree's skills as links: `.agents/skills/<name>` for every tool, and `.claude/skills/<name>` for Claude Code, which doesn't read `.agents/skills` yet. The links point at `graphify-out/served/skills/`, which Graphitree rewrites from the Playbook, so a change there reaches every served repo. Nothing is linked over a file or skill already there, and drafts aren't served.
 - The links are listed in the repo's `.git/info/exclude`, so git doesn't see them.
-- A notice is written once into `AGENTS.md`, or into `CLAUDE.md` when that's the only one. It tells AI tools to run `graphitree workflow` or call the MCP tool `get_workflow`, which always answer with the workflow as it is now. Inside a served repo they also say which of its own skills to use where. A repo with no agent file gets an `AGENTS.md` that's also kept out of git.
+- A notice is written once into `AGENTS.md`, or into `CLAUDE.md` when that's the only one. It tells AI tools to run `graphitree workflow` or call the MCP tool `get_workflow`, which always answer with the workflow as it is now. Inside a served repo they also say which of its own skills to use where. A repo with no agent file gets an `AGENTS.md` that's also kept out of git. A session in a git worktree, which is where the Claude app starts them, sees the notice only once it's committed, so Workflow says which repos' aren't. Claude Code finds the linked skills from a worktree either way.
+- AI tools need a way to ask: the `graphitree` command or the MCP server. When neither is set up, Workflow says so and can install the command.
 - A shared repo (a Work or Client folder, or a remote under someone else's GitHub account) asks you to confirm first, and skills for personal repos only stay out of it.
 - Served repos keep up on their own. Each time the workflow or the Playbook is saved, a skill added to a station is linked in every served repo, and one taken off is unlinked. Only links change: a notice you took out stays out. Renaming a skill in Playbook › Skills keeps it on its stations. A served repo moved or renamed in Graphitree keeps its place; one moved some other way shows as not there any more, gets nothing written, and can be forgotten. **Update** remakes a link that broke. **Stop Serving…** takes the links and exclude lines away, and the notice too if you haven't changed it.
 
