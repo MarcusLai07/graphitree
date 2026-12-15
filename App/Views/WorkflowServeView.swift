@@ -17,8 +17,10 @@ struct WorkflowServeView: View {
     @State private var target: Target?
     @State private var stopping: Row?
     @State private var message: String?
-    /// Served repos whose notice isn't in their last commit, with the file it's in.
-    @State private var uncommitted: [String: String] = [:]
+    /// Where each served repo's notice has got to, by the repo's path. Asked of git, so it comes later.
+    @State private var looks: [String: WorkflowCommit.Look] = [:]
+    @State private var lookTask: Task<Void, Never>?
+    @State private var committing: CommitTarget?
     /// Whether AI tools on this Mac have a way to read the workflow.
     @State private var canRead = true
 
@@ -33,6 +35,11 @@ struct WorkflowServeView: View {
         /// Moved outside Graphitree, or deleted: there's nothing to update or take away.
         var isGone = false
         var id: String { path }
+    }
+
+    struct CommitTarget: Identifiable {
+        let items: [WorkflowCommitSheet.Item]
+        let id = UUID()
     }
 
     struct Target: Identifiable {
@@ -78,12 +85,25 @@ struct WorkflowServeView: View {
             }
             .environment(model)
         }
+        .sheet(item: $committing) { target in
+            WorkflowCommitSheet(items: target.items) {
+                committing = nil
+                recompute()
+            }
+            .environment(model)
+        }
         .confirmationDialog(stopTitle, isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } })) {
-            Button("Stop Serving", role: .destructive) {
-                if let row = stopping { stop(row) }
+            if let row = stopping, looks[row.path]?.isCommitted == true {
+                Button("Stop Serving, Commit and Push", role: .destructive) { stop(row, sends: true) }
+                Button("Stop Serving Only", role: .destructive) { stop(row, sends: false) }
+            } else {
+                Button("Stop Serving", role: .destructive) {
+                    if let row = stopping { stop(row, sends: false) }
+                }
             }
         } message: {
-            Text("Its links and the lines in .git/info/exclude are taken away, and so is the notice if it hasn't been changed. Its own skills and files stay as they are.")
+            Text("Its links and the lines in .git/info/exclude are taken away, and so is the notice if it hasn't been changed. Its own skills and files stay as they are."
+                 + (stopping.map { looks[$0.path]?.isCommitted == true } == true ? " The notice is in its commits, so taking it out is a change to commit and push too." : ""))
         }
     }
 
@@ -204,11 +224,19 @@ struct WorkflowServeView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let file = uncommitted[row.path] {
-                Text(LocalizedStringKey("The notice in \(file) isn't committed, so a session in a worktree, as the Claude app starts them, doesn't see the workflow. Commit \(file) to reach those too" + (row.record.madeNoticeFile ? ", with `git add -f \(file)`, since Graphitree keeps the file it made out of git." : ".")))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let look = looks[row.path], look.state != .ready {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(look.state == .notPushed
+                         ? "The notice is committed, but it isn't on \(look.place) yet, so new sessions may not see the workflow."
+                         : "The notice in \(look.file) isn't committed, so new sessions may not see the workflow.")
+                        .font(.callout)
+                        .foregroundStyle(Palette.coral)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Commit and Push…") { committing = CommitTarget(items: [WorkflowCommitSheet.Item(path: row.path, repo: row.repo, look: look)]) }
+                        .buttonStyle(SoftButtonStyle())
+                        .disabled(!canServe)
+                }
             }
             if !row.broken.isEmpty {
                 Text("Broken: " + row.broken.joined(separator: ", ") + ". Update makes them again, unless something else is there now.")
@@ -280,16 +308,16 @@ struct WorkflowServeView: View {
         recompute()
     }
 
-    /// Asks git, away from the screen, which served repos have their notice committed.
+    /// Asks git, away from the screen, where each served repo's notice has got to.
     private func checkNotices() {
-        let files = rows.filter { !$0.isGone }.compactMap { row -> (String, String)? in
+        let files = rows.filter { !$0.isGone }.compactMap { row -> (repo: String, file: String)? in
             guard case .present(let file) = row.plan.notice else { return nil }
             return (row.path, file)
         }
-        Task {
-            uncommitted = await Task.detached {
-                Dictionary(uniqueKeysWithValues: files.filter { !WorkflowServing.noticeIsCommitted($0.1, repo: $0.0) })
-            }.value
+        lookTask?.cancel()
+        lookTask = Task {
+            let found = await WorkflowServeActions.look(files)
+            if !Task.isCancelled { looks = found }
         }
     }
 
@@ -308,7 +336,7 @@ struct WorkflowServeView: View {
             }
             let own = WorkflowServing.ownSkills(in: path, store: store)
             let plan = WorkflowServing.plan(workflow: workflow, playbook: playbook, repo: path, project: repo.path, purpose: repo.skillPurpose,
-                                            own: own, covers: record.covers, store: store)
+                                            own: own, covers: record.covers, store: store, isShared: repo.isShared)
             return Row(path: path, repo: repo, record: record, plan: plan,
                        waiting: WorkflowServing.waiting(record, plan: plan), broken: WorkflowServing.broken(record, plan: plan, repo: path))
         }
@@ -322,15 +350,29 @@ struct WorkflowServeView: View {
         recompute()
     }
 
-    private func stop(_ row: Row) {
+    private func stop(_ row: Row, sends: Bool) {
+        let wasCommitted = looks[row.path]?.isCommitted == true
         let notes = WorkflowServing.stop(row.record, repo: row.path)
         var book = WorkflowServing.load(from: model.outDirectory)
         book.repos[row.path] = nil
         do {
             try WorkflowServing.save(book, to: model.outDirectory)
-            message = (["Stopped serving the workflow to \(row.repo.path)."] + notes).joined(separator: " ")
         } catch {
             message = "Couldn't save which repos are served: \(error.localizedDescription)"
+            recompute()
+            return
+        }
+        let stopped = (["Stopped serving the workflow to \(row.repo.path)."] + notes).joined(separator: " ")
+        // A notice that was changed stays in the file, so there's nothing to commit.
+        if sends, notes.isEmpty, let file = looks[row.path]?.file {
+            message = stopped + " Committing and pushing…"
+            Task {
+                await WorkflowServeActions.send([(path: row.path, file: file)], wanting: false, model: model) { _, outcome in
+                    message = stopped + " " + outcome.sentence
+                }
+            }
+        } else {
+            message = stopped + (wasCommitted && notes.isEmpty ? " Taking the notice out is a change in that repo, for you to commit." : "")
         }
         recompute()
     }
@@ -355,6 +397,39 @@ enum WorkflowServeActions {
             return outcome.problems.isEmpty ? nil : outcome.problems.joined(separator: " ")
         } catch {
             return "Couldn't serve the workflow: \(error.localizedDescription)"
+        }
+    }
+
+    /// What git says about each repo's notice, asked away from the screen.
+    static func look(_ files: [(repo: String, file: String)]) async -> [String: WorkflowCommit.Look] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: WorkflowCommit.look(files)) }
+        }
+    }
+
+    /// Commits and pushes the notice in each repo, or its removal, a few at a time. `each` hears
+    /// how one went as soon as it's done.
+    static func send(_ files: [(path: String, file: String)], wanting: Bool = true, model: AppModel, each: @MainActor (String, WorkflowCommit.Outcome) -> Void) async {
+        let out = model.outDirectory
+        await withTaskGroup(of: (String, WorkflowCommit.Outcome).self) { group in
+            var waiting = files[...]
+            func startNext() {
+                guard let next = waiting.popFirst() else { return }
+                group.addTask {
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            continuation.resume(returning: (next.path, WorkflowCommit.send(next.file, repo: next.path, wanting: wanting)))
+                        }
+                    }
+                }
+            }
+            for _ in 0..<4 { startNext() }
+            while let (path, outcome) = await group.next() {
+                // Git follows the file now, so it comes off the exclude list.
+                if outcome.didCommit, wanting { try? WorkflowServing.showNotice(repo: path, outDirectory: out) }
+                each(path, outcome)
+                startNext()
+            }
         }
     }
 }
@@ -529,7 +604,7 @@ struct WorkflowServeSheet: View {
     private var noticeDetail: String {
         switch plan.notice {
         case .append(let file): return "Added once to the end of \(file), so its AI tools look the workflow up. It points at the live workflow, so it never needs changing."
-        case .create(let file): return "It has no agent file, so a new \(file) holds it, kept out of git."
+        case .create(let file): return "It has no agent file, so a new \(file) holds it" + (repo.isShared ? ", kept out of git." : ".")
         case .present(let file): return "\(file) has it already."
         }
     }
@@ -562,7 +637,7 @@ struct WorkflowServeSheet: View {
     private func replan() {
         plan = WorkflowServing.plan(
             workflow: workflow, playbook: sample ?? PlaybookFile.load(from: model.playbookDirectory), repo: path, project: repo.path,
-            purpose: repo.skillPurpose, own: own, covers: covers, store: WorkflowServing.storeURL(model.outDirectory)
+            purpose: repo.skillPurpose, own: own, covers: covers, store: WorkflowServing.storeURL(model.outDirectory), isShared: repo.isShared
         )
     }
 

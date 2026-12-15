@@ -17,7 +17,8 @@ import SwiftUI
 // or `-readsDocsOnRebuild YES`. For the Playbook's libraries: `-playbookLibraryView list`,
 // `-playbookOpen <library name>` to open its card, or `-playbookReview YES` to start reviewing drafts.
 // For the workflow: `-workflowStation <id>` opens a station, and `-workflowSample YES` shows a made-up
-// change in the preview, without asking a model. `serve` renders the sheet for serving the workflow to a
+// change in the preview, without asking a model. `commit` renders the sheet for committing the notice in the
+// graph's repos, so point `-graphOutDirectory` at a made-up one. `serve` renders the sheet for serving the workflow to a
 // made-up repo, with made-up skills, in a temporary folder that's removed after. `skillimport` renders adding
 // made-up skills from a temporary folder to the Playbook, or with `-importWorkflow YES` a made-up workflow with them. `-settle 6` is how many seconds to let the panel load, and
 // `-height 2000` makes the picture taller for long panels. Graphitree's
@@ -49,7 +50,7 @@ func shoot() async throws {
         throw ShotError(message: "usage: GraphitreeShots <window|firstrun|build|folders|playbook|agents|browse> <out.png> [-key value …]")
     }
     let panel: ShellPanel
-    if arguments[1] == "move" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" || arguments[1] == "skillimport" {
+    if arguments[1] == "move" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" || arguments[1] == "commit" || arguments[1] == "skillimport" {
         try await shootSheet(arguments[1], output: URL(fileURLWithPath: arguments[2]))
         return
     }
@@ -216,6 +217,14 @@ func shootSheet(_ kind: String, output: URL) async throws {
         cleanUp = sample.folder
         view = AnyView(WorkflowServeSheet(path: sample.repo, repo: Seeds.Repo(path: "personal/kiln", folder: "personal", purpose: .personal, state: .notSetUp, isNew: false),
                                           record: nil, workflow: sample.workflow, done: { _ in }, beforeServing: {}, sample: sample.playbook))
+    } else if kind == "commit" {
+        // The graph's own repos that are only the person's, as git has them. Nothing is committed: no button is pressed.
+        let repos = await model.starterSurvey().repos
+        let files = repos.map { (repo: (model.graphRoot as NSString).appendingPathComponent($0.path), file: FileManager.default.fileExists(atPath: model.graphRoot + "/" + $0.path + "/CLAUDE.md") ? "CLAUDE.md" : "AGENTS.md") }
+        let looks = WorkflowCommit.look(files)
+        view = AnyView(WorkflowCommitSheet(items: zip(repos, files).compactMap { repo, file in
+            looks[file.repo].map { WorkflowCommitSheet.Item(path: file.repo, repo: repo, look: $0) }
+        }, done: {}))
     } else if kind == "skillimport" {
         let sample = try ServeSample.make()
         cleanUp = sample.folder
@@ -262,7 +271,7 @@ func shootSheet(_ kind: String, output: URL) async throws {
         view = AnyView(NewFolderSheet(initialName: defaults.string(forKey: "folderName") ?? "", initialRule: defaults.string(forKey: "folderRule") ?? "") { _ in })
     }
     let height = defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : (kind == "claudesignin" ? 400 : 720)
-    let size = NSSize(width: kind == "skillimport" && defaults.bool(forKey: "importWorkflow") ? 760 : kind == "serve" || kind == "skillimport" ? 640 : kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
+    let size = NSSize(width: kind == "skillimport" && defaults.bool(forKey: "importWorkflow") ? 760 : kind == "serve" || kind == "commit" || kind == "skillimport" ? 640 : kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
                       height: kind == "labels" ? 520 : (kind == "usagesettings" ? 640 : height))
     let root = view
         .environment(model)

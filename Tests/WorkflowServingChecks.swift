@@ -105,7 +105,9 @@ func workflowServingChecks() throws {
     check(plan.skipped.first { $0.skill == "kiln-habits" }?.reason.contains("covered by this repo's own kiln-review") == true, "a station its own skill covers gets none of Graphitree's")
     check(plan.skipped.first { $0.skill == "glaze-notes" }?.reason.contains("draft") == true, "a draft is left out, and says why")
     expectEqual(plan.notice, .create("AGENTS.md"), "a repo with no agent file gets a new AGENTS.md")
-    expectEqual(plan.exclude, [".agents/skills/write-spec", ".claude/skills/write-spec", ".agents/skills/plan-slices", ".claude/skills/plan-slices", "AGENTS.md"], "the links and the new file are kept out of git")
+    expectEqual(plan.exclude, [".agents/skills/write-spec", ".claude/skills/write-spec", ".agents/skills/plan-slices", ".claude/skills/plan-slices"], "the links are kept out of git, and the new file isn't")
+    let sharedPlan = WorkflowServing.plan(workflow: workflow, playbook: book, repo: kiln, project: "work/kiln", purpose: .personal, own: own, covers: covers, store: store, isShared: true)
+    expectEqual(sharedPlan.exclude, plan.exclude + ["AGENTS.md"], "where others share the repo, the new file is kept out too")
 
     let uncovered = WorkflowServing.plan(workflow: workflow, playbook: book, repo: kiln, project: "personal/kiln", purpose: .personal, own: own, covers: [:], store: store)
     expectEqual(uncovered.serve.map(\.skill), ["write-spec", "plan-slices", "kiln-habits", "review-pass"], "with no station covered, it gets every ready skill")
@@ -120,12 +122,13 @@ func workflowServingChecks() throws {
     expectEqual(read(kiln + "/.claude/skills/write-spec/SKILL.md"), spec.skillText, "Claude Code's link reaches the skill")
     expectEqual(read(kiln + "/AGENTS.md"), WorkflowServing.noticeText + "\n", "the new AGENTS.md holds the notice")
     check(WorkflowServing.noticeText.contains("`graphitree workflow`") && WorkflowServing.noticeText.contains("`get_workflow`"), "the notice points at the live workflow")
-    expectEqual(served.record.links, plan.exclude.filter { $0 != "AGENTS.md" }, "the record lists the links")
+    expectEqual(served.record.links, plan.exclude, "the record lists the links")
     check(served.record.madeNoticeFile && served.record.notice == "AGENTS.md", "the record says Graphitree made AGENTS.md")
     let exclude = read(try WorkflowServing.excludeURL(repo: kiln).path) ?? ""
-    check(exclude.contains(WorkflowServing.excludeHeader + "\n/.agents/skills/write-spec\n") && exclude.contains("/AGENTS.md\n"), ".git/info/exclude lists them")
+    check(exclude.contains(WorkflowServing.excludeHeader + "\n/.agents/skills/write-spec\n") && !exclude.contains("/AGENTS.md"), ".git/info/exclude lists them")
     let status = try ProcessRunner.run("/usr/bin/git", ["-C", kiln, "status", "--porcelain", "--untracked-files=all"], timeout: 30).output
-    check(!status.contains("write-spec") && !status.contains("plan-slices") && !status.contains("AGENTS.md"), "git doesn't see what was served")
+    check(!status.contains("write-spec") && !status.contains("plan-slices"), "git doesn't see the links")
+    check(status.contains("?? AGENTS.md"), "and shows the new AGENTS.md as a change, so it isn't a hidden step")
     check(status.contains("kiln-review"), "but still sees the repo's own files")
     expectEqual(WorkflowServing.ownSkills(in: kiln, store: store).map(\.name), ["kiln-review"], "served links don't count as the repo's own skills")
 
@@ -156,7 +159,7 @@ func workflowServingChecks() throws {
     let updated = try WorkflowServing.apply(trimmed, repo: kiln, covers: served.record.covers, previous: served.record)
     check(!WorkflowServing.exists(kiln + "/.agents/skills/plan-slices") && !WorkflowServing.exists(kiln + "/.claude/skills/plan-slices"), "Update takes the links away")
     let excludeAfter = read(try WorkflowServing.excludeURL(repo: kiln).path) ?? ""
-    check(!excludeAfter.contains("plan-slices") && excludeAfter.contains("/AGENTS.md"), "and their exclude lines, keeping the rest")
+    check(!excludeAfter.contains("plan-slices") && excludeAfter.contains("/.agents/skills/write-spec"), "and their exclude lines, keeping the rest")
     check(updated.record.notice == "AGENTS.md" && updated.record.madeNoticeFile, "an update keeps what it knew about the notice")
     try manager.removeItem(atPath: kiln + "/.agents/skills/write-spec")
     expectEqual(WorkflowServing.broken(updated.record, plan: trimmed, repo: kiln), [".agents/skills/write-spec", ".claude/skills/write-spec"], "a link that's gone counts as broken, and so does one that goes through it")

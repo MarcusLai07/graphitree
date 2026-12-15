@@ -276,7 +276,7 @@ enum WorkflowServing {
     enum Notice: Equatable, Sendable {
         /// Added to the end of this file.
         case append(String)
-        /// A new file, kept out of git.
+        /// A new file. Where others share the repo it's kept out of git (`Plan.hidesNotice`).
         case create(String)
         /// This file has it already.
         case present(String)
@@ -294,6 +294,9 @@ enum WorkflowServing {
         var notice: Notice = .create(Seeds.agentsFile)
         /// Lines for `.git/info/exclude`, relative to the repo.
         var exclude: [String] = []
+        /// A new file for the notice is kept out of git, so it isn't committed by accident where
+        /// others would see it. In the person's own repo it shows as a change like any other.
+        var hidesNotice = false
 
         var links: [Link] { serve.flatMap(\.links) }
     }
@@ -302,11 +305,13 @@ enum WorkflowServing {
     /// - `project` and `purpose` decide which skills reach it, as for starters: `purpose` is nil
     ///   for a repo that pushes to someone else's account, so skills for personal repos stay out.
     /// - `covers` maps the repo's own skills to the stations they cover.
+    /// - `isShared` keeps a new file for the notice out of git.
     static func plan(
         workflow: Workflow, playbook: Playbook, repo: String, project: String, purpose: FolderPurpose?,
-        own: [OwnSkill], covers: [String: String], store: URL
+        own: [OwnSkill], covers: [String: String], store: URL, isShared: Bool = false
     ) -> Plan {
         var plan = Plan()
+        plan.hidesNotice = isShared
         let byName = Dictionary(playbook.skills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         let ownNames = Set(own.map(\.name))
         var coveredBy: [String: [String]] = [:]
@@ -354,16 +359,16 @@ enum WorkflowServing {
         let agents = (repo as NSString).appendingPathComponent(Seeds.agentsFile)
         let claude = (repo as NSString).appendingPathComponent(Seeds.claudeFile)
         if let file = [Seeds.agentsFile, Seeds.claudeFile].first(where: { hasNotice((repo as NSString).appendingPathComponent($0)) }) {
-            plan.notice = .present(file)
+            plan.notice = .present(realFile(file, in: repo) ?? file)
         } else if FileManager.default.fileExists(atPath: agents) {
-            plan.notice = .append(Seeds.agentsFile)
+            plan.notice = .append(realFile(Seeds.agentsFile, in: repo) ?? Seeds.agentsFile)
         } else if FileManager.default.fileExists(atPath: claude) {
-            plan.notice = .append(Seeds.claudeFile)
+            plan.notice = .append(realFile(Seeds.claudeFile, in: repo) ?? Seeds.claudeFile)
         } else {
             plan.notice = .create(Seeds.agentsFile)
         }
         plan.exclude = plan.links.map(\.path)
-        if case .create(let file) = plan.notice { plan.exclude.append(file) }
+        if isShared, case .create(let file) = plan.notice { plan.exclude.append(file) }
         return plan
     }
 
@@ -371,6 +376,14 @@ enum WorkflowServing {
     static func isLink(_ link: Link, in repo: String) -> Bool {
         let path = (repo as NSString).appendingPathComponent(link.path)
         return (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) == link.target
+    }
+
+    /// The file itself when an agent file is a link, such as `AGENTS.md` to `CLAUDE.md`, relative
+    /// to the repo. Nil when it isn't in the repo, so nothing outside it is ever written.
+    static func realFile(_ file: String, in repo: String) -> String? {
+        let inside = realPath(repo) + "/"
+        let path = realPath((repo as NSString).appendingPathComponent(file))
+        return path.hasPrefix(inside) ? String(path.dropFirst(inside.count)) : nil
     }
 
     /// Something at the path, a broken link included.
@@ -391,16 +404,8 @@ enum WorkflowServing {
         return isNotice(text)
     }
 
-    private static func isNotice(_ text: String) -> Bool {
+    static func isNotice(_ text: String) -> Bool {
         text.contains("`graphitree workflow`") && text.contains("`get_workflow`")
-    }
-
-    /// Whether the notice in `file` is in the repo's last commit. A worktree holds only what's
-    /// committed, so without this a session in one never hears of the workflow. Skills are
-    /// different: Claude Code finds the main checkout's linked skills from a worktree too.
-    static func noticeIsCommitted(_ file: String, repo: String) -> Bool {
-        guard let result = try? ProcessRunner.run("/usr/bin/git", ["-C", repo, "show", "HEAD:./\(file)"], timeout: 20) else { return false }
-        return result.status == 0 && isNotice(result.output)
     }
 
     // MARK: Applying
@@ -440,10 +445,14 @@ enum WorkflowServing {
             try manager.createSymbolicLink(atPath: path, withDestinationPath: link.target)
             outcome.record.links.append(link.path)
         }
+        var isHidden = plan.hidesNotice
         switch plan.notice {
         case .present:
+            isHidden = previous?.notice.map { previous?.excluded.contains($0) == true } ?? false
             outcome.record.notice = previous?.notice
             outcome.record.madeNoticeFile = previous?.madeNoticeFile ?? false
+        case .append(let file) where realFile(file, in: repo) == nil:
+            outcome.problems.append("\(file) is a link to a file outside this repo, so the notice wasn't added. Without it, sessions here don't hear of the workflow.")
         case .append(let file):
             let url = URL(fileURLWithPath: repo).appendingPathComponent(file)
             var text = try String(contentsOf: url, encoding: .utf8)
@@ -458,7 +467,7 @@ enum WorkflowServing {
             outcome.record.madeNoticeFile = true
         }
         var exclude = outcome.record.links
-        if outcome.record.madeNoticeFile, let file = outcome.record.notice { exclude.append(file) }
+        if isHidden, outcome.record.madeNoticeFile, let file = outcome.record.notice { exclude.append(file) }
         do {
             try setExcluded(exclude, previous: previous?.excluded ?? [], repo: repo)
             outcome.record.excluded = exclude
@@ -529,6 +538,17 @@ enum WorkflowServing {
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try (kept.joined(separator: "\n") + (kept.isEmpty ? "" : "\n")).write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// Takes the notice's file off `.git/info/exclude`, once it's committed: git follows it now.
+    static func showNotice(repo: String, outDirectory: URL) throws {
+        var book = load(from: outDirectory)
+        guard var record = book.repos[standard(repo)], let file = record.notice, record.excluded.contains(file) else { return }
+        let kept = record.excluded.filter { $0 != file }
+        try setExcluded(kept, previous: record.excluded, repo: repo)
+        record.excluded = kept
+        book.repos[standard(repo)] = record
+        try save(book, to: outDirectory)
     }
 
     // MARK: The work mode

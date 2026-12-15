@@ -116,7 +116,8 @@ struct WorkflowView: View {
                         routesSection
                     }
                     .disabled(!canSave)
-                    WorkflowServeView(workflow: workflow, canServe: canSave && isLoaded, saved: saves, saveNow: saveNow)
+                    // Only once the workflow is here: each repo is held against it.
+                    if isLoaded { WorkflowServeView(workflow: workflow, canServe: canSave, saved: saves, saveNow: saveNow) }
                     WorkflowSkillsView(workflow: workflow, playbookSkills: playbookSkills, canAdd: canSave && isLoaded, add: addSkills)
                 }
                 .disabled(!isLoaded)

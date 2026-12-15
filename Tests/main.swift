@@ -2420,6 +2420,7 @@ try seedChecks()
 
 try workflowChecks()
 try workflowServingChecks()
+try workflowCommitChecks()
 try workflowStarterChecks()
 try workflowKeepCurrentChecks()
 try workflowSkillImportChecks()
