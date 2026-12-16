@@ -45,10 +45,18 @@ enum WorkflowCommit {
         var isDirty = false
         var isCommitted = false
         var isOnRemote = false
+        /// What a setup session settled (`WorkflowSetup`): in the folder, in the last commit, and on
+        /// the remote's main branch.
+        var hasSetup = false
+        var isSetupCommitted = false
+        var isSetupOnRemote = false
         /// What a push to main may start, such as "start its GitHub Actions".
         var starts: [String] = []
 
         var state: State { state(wanting: true) }
+
+        /// New sessions read what the setup settled.
+        var isSetUpOnMain: Bool { remote == nil ? isSetupCommitted : isSetupOnRemote }
 
         /// `wanting` false asks whether the notice is gone from where sessions look.
         func state(wanting: Bool) -> State {
@@ -107,7 +115,9 @@ enum WorkflowCommit {
             let tracked = "refs/remotes/\(remote)/\(look.main)"
             look.isConnected = look.branch == look.main && follows == remote
                 && config("branch.\(look.main).merge", repo) == "refs/heads/\(look.main)" && exists(tracked, repo)
-            look.isOnRemote = WorkflowServing.isNotice(text("\(tracked):./\(file)", repo) ?? "")
+            let there = text("\(tracked):./\(file)", repo) ?? ""
+            look.isOnRemote = WorkflowServing.isNotice(there)
+            look.isSetupOnRemote = WorkflowSetup.hasResult(there)
             if look.isConnected, look.ahead > 0 { look.aheadIsOnlyNotice = holdsOnlyNotice("\(tracked)..HEAD", count: look.ahead, file: file, repo: repo) }
             look.starts = pushStarts(repo: repo, branch: look.main)
         }
@@ -121,10 +131,13 @@ enum WorkflowCommit {
         look.isLink = (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil
         let committed = text("HEAD:./\(file)", repo)
         look.isCommitted = WorkflowServing.isNotice(committed ?? "")
+        let inFolder = try? String(contentsOfFile: path, encoding: .utf8)
+        look.hasSetup = WorkflowSetup.hasResult(inFolder ?? "")
+        look.isSetupCommitted = WorkflowSetup.hasResult(committed ?? "")
         // In the folder and staged, or someone else's half-made commit would go along.
         let staged = text(":./\(file)", repo)
         let isNew = committed == nil && staged == nil
-        look.hasOtherChanges = withoutNotice(try? String(contentsOfFile: path, encoding: .utf8)) != withoutNotice(committed)
+        look.hasOtherChanges = withoutNotice(inFolder) != withoutNotice(committed)
             || (!isNew && withoutNotice(staged) != withoutNotice(committed))
         return look
     }

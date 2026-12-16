@@ -51,7 +51,7 @@ func shoot() async throws {
         throw ShotError(message: "usage: GraphitreeShots <window|firstrun|build|folders|playbook|agents|browse> <out.png> [-key value …]")
     }
     let panel: ShellPanel
-    if arguments[1] == "move" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" || arguments[1] == "commit" || arguments[1] == "serverepos" || arguments[1] == "skillimport" {
+    if arguments[1] == "move" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" || arguments[1] == "commit" || arguments[1] == "serverepos" || arguments[1] == "setup" || arguments[1] == "skillimport" {
         try await shootSheet(arguments[1], output: URL(fileURLWithPath: arguments[2]))
         return
     }
@@ -223,6 +223,12 @@ func shootSheet(_ kind: String, output: URL) async throws {
         let workflow = PlaybookFile.load(from: model.playbookDirectory).workflow ?? .standard
         await repos.load(model: model) { workflow }
         view = AnyView(WorkflowServeReposSheet(repos: repos, workflow: workflow, beforeServing: {}, done: {}))
+    } else if kind == "setup" {
+        // `-setupRepo personal/kiln` picks a served repo, and `-setupPrompt YES` shows the prompt. No session is started.
+        let project = defaults.string(forKey: "setupRepo") ?? ""
+        let path = WorkflowServing.standard((model.graphRoot as NSString).appendingPathComponent(project))
+        view = AnyView(WorkflowSetupSheet(item: WorkflowSetupSheet.Item(path: path, name: project, isShared: defaults.bool(forKey: "setupShared")),
+                                          workflow: PlaybookFile.load(from: model.playbookDirectory).workflow ?? .standard, done: { _ in }))
     } else if kind == "commit" {
         // The graph's own repos that are only the person's, as git has them. Nothing is committed: no button is pressed.
         let repos = await model.starterSurvey().repos
@@ -277,7 +283,7 @@ func shootSheet(_ kind: String, output: URL) async throws {
         view = AnyView(NewFolderSheet(initialName: defaults.string(forKey: "folderName") ?? "", initialRule: defaults.string(forKey: "folderRule") ?? "") { _ in })
     }
     let height = defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : (kind == "claudesignin" ? 400 : 720)
-    let size = NSSize(width: kind == "skillimport" && defaults.bool(forKey: "importWorkflow") ? 760 : kind == "serverepos" ? 660 : kind == "serve" || kind == "commit" || kind == "skillimport" ? 640 : kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
+    let size = NSSize(width: kind == "skillimport" && defaults.bool(forKey: "importWorkflow") ? 760 : kind == "serverepos" || kind == "setup" ? 660 : kind == "serve" || kind == "commit" || kind == "skillimport" ? 640 : kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
                       height: kind == "labels" ? 520 : (kind == "usagesettings" ? 640 : height))
     let root = view
         .environment(model)

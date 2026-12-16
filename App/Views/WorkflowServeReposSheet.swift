@@ -32,6 +32,11 @@ struct WorkflowServeReposSheet: View {
     @State private var outcomes: [String: WorkflowCommit.Outcome] = [:]
     @State private var problems: [String: String] = [:]
     @State private var failure: String?
+    /// For the setup sessions offered once it's served.
+    @State private var has: [String: WorkflowSetup.Facts] = [:]
+    @State private var isSetUp: Set<String> = []
+    @State private var settingUp: WorkflowSetupSheet.Item?
+    @State private var said: String?
 
     private func path(_ repo: Seeds.Repo) -> String { WorkflowRepos.fullPath(repo, model: model) }
     private func unserved(_ list: [Seeds.Repo]?) -> [Seeds.Repo] {
@@ -62,7 +67,13 @@ struct WorkflowServeReposSheet: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if let failure { Text(failure).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true) }
                     if isWorking || isDone {
-                        if !chosen.isEmpty { WorkflowNoticeResults(items: chosen, outcomes: outcomes, problems: problems) }
+                        if let said { Text(said).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true) }
+                        if !chosen.isEmpty {
+                            WorkflowNoticeResults(items: chosen, outcomes: outcomes, problems: problems, facts: has, isSetUp: isSetUp) { path in
+                                guard let item = chosen.first(where: { $0.path == path }) else { return }
+                                settingUp = WorkflowSetupSheet.Item(path: path, name: item.name, isShared: shared.contains { self.path($0) == path })
+                            }
+                        }
                     } else {
                         picking
                     }
@@ -77,6 +88,14 @@ struct WorkflowServeReposSheet: View {
         .background(Palette.panel)
         .interactiveDismissDisabled(isWorking)
         .task(id: repos.survey) { await look() }
+        .sheet(item: $settingUp) { item in
+            WorkflowSetupSheet(item: item, workflow: workflow) { outcome in
+                settingUp = nil
+                if let outcome { said = outcome }
+                Task { await lookAtSetup() }
+            }
+            .environment(model)
+        }
     }
 
     // MARK: - Picking
@@ -186,6 +205,10 @@ struct WorkflowServeReposSheet: View {
         if isDone || isWorking {
             HStack {
                 if isWorking { ProgressView().controlSize(.small) }
+                if isDone, !has.isEmpty {
+                    Text("Set each repo up once, so sessions know what's special about it. You can do it later, in Repos.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
                 Button("Done", action: done).buttonStyle(GoldButtonStyle()).keyboardShortcut(.defaultAction).disabled(isWorking)
             }
@@ -267,6 +290,17 @@ struct WorkflowServeReposSheet: View {
         if UserDefaults.standard.bool(forKey: "serveAll") { picked = Set(mine.map(path)) }
     }
 
+    /// What the served repos have of their own, and which of them are set up already.
+    private func lookAtSetup() async {
+        let book = WorkflowServing.load(from: model.outDirectory)
+        let served = chosen.compactMap { item in book.repos[item.path].map { (path: item.path, record: $0) } }
+        let looks = await WorkflowServeActions.look(served.map { (repo: $0.path, file: WorkflowServing.noticeFile(in: $0.path) ?? Seeds.agentsFile) })
+        let found = await WorkflowServeActions.facts(served.map { (path: $0.path, project: $0.record.project) }, outDirectory: model.outDirectory)
+        let shared = Set(shared.map(path))
+        isSetUp = Set(served.filter { WorkflowSetup.state($0.record, look: looks[$0.path], isShared: shared.contains($0.path)) != .notYet }.map(\.path))
+        has = found
+    }
+
     private func serve() {
         beforeServing()
         let list = (mine + shared).filter { picked.contains(path($0)) }
@@ -297,6 +331,7 @@ struct WorkflowServeReposSheet: View {
                 }
                 let sending = result.served.filter { sends && !shared.contains($0) }.compactMap { path in files[path].map { (path: path, file: $0) } }
                 await WorkflowServeActions.send(sending, model: model) { outcomes[$0] = $1 }
+                await lookAtSetup()
             }
             isWorking = false
             isDone = true

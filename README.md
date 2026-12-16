@@ -166,12 +166,26 @@ A station can name skills from Playbook › Skills, and so can **For all work**,
 - The links are listed in the repo's `.git/info/exclude`, so git doesn't see them.
 - A notice is written once into `AGENTS.md`, or into `CLAUDE.md` when that's the only one. It tells AI tools to run `graphitree workflow` or call the MCP tool `get_workflow`, which always answer with the workflow as it is now. Inside a served repo they also say which of its own skills to use where. A repo with no agent file gets a new `AGENTS.md`.
 - Claude Code starts a new worktree from what's on the remote, so a session there sees the notice only once it's committed and pushed. **Commit the notice and push it** does that as you serve, and each repo's line says first what will happen there. **Commit and Push…** does it later. Only the notice's file goes in the commit, and your other changes stay as they are. Graphitree never forces a push, pulls or merges. It doesn't commit on a branch other than main, and doesn't push when commits of yours are waiting on main, since they would go too.
-- Each served repo shows **Ready** once new sessions can see the notice, or **Not committed** or **Not pushed**, with why when you point at it.
+- Each served repo shows **Needs setup** until it's [set up](#setting-a-served-repo-up), then **Ready**. Before new sessions can see the notice it shows **Not committed** or **Not pushed**, with why when you point at it.
 - AI tools need a way to ask: the `graphitree` command or the MCP server. When neither is set up, Workflow says so and can install the command.
 - A shared repo (a Work or Client folder, or a remote under someone else's GitHub account) isn't in Select All and asks you to confirm first. Skills for personal repos only stay out of it, and a new `AGENTS.md` is kept out of git there. Nothing is committed unless you choose Commit and Push… for that repo.
 - Served repos keep up on their own. Each time the workflow or the Playbook is saved, a skill added to a station is linked in every served repo, and one taken off is unlinked. Only links change: a notice you took out stays out. Renaming a skill in Playbook › Skills keeps it on its stations. A served repo moved or renamed in Graphitree keeps its place; one moved some other way shows as not there any more, gets nothing written, and can be forgotten. **Update** remakes a link that broke. **Stop Serving…** takes the links and exclude lines away, and the notice too if you haven't changed it, and can commit and push that. Tick several repos to change how they run or stop serving them together.
 
 Repos you haven't served are left alone, with one exception: a starter (Playbook › Starters) for a repo that's only yours follows the workflow from the start. Skills a station uses are linked instead of copied, its `AGENTS.md` carries the notice, and the repo shows in Repos. Every other skill is copied as before, and the repo owns it. A shared repo's starter copies everything; serve it by hand if you want to.
+
+### Setting a served repo up
+
+The workflow is general, so each served repo gets one session that works out with you what it means there. Graphitree checks what the repo has of its own: instructions (`AGENTS.md`, `CLAUDE.md` and other tools' files), rules, skills, commands and agents. Its own notice, its links and unchanged starter files don't count. **Set Up…**, after serving and on the repo's row, shows what it found and what the session does:
+
+- **A repo with instructions of its own:** the session reads them all, shows where they and your workflow agree, clash or leave gaps, and goes through those with you. The repo's rules win unless you say otherwise.
+- **A repo with none:** it reads the code and says what it worked out, asks what it can't see, then shows your general workflow and asks what's different here.
+
+Either way it asks one question at a time, shows the change before writing, and asks before committing. What you settle goes in the repo's agent file under "Workflow in this repo", where every later session reads it.
+
+- **Open in Claude** opens a session in the Claude app with the folder and prompt filled in. Claude asks you to confirm the folder, and you press send. **Start in Terminal** opens Claude Code there, and **Copy Prompt** is for any other tool. Graphitree writes nothing in the repo for this, and never starts a session by itself.
+- Until a repo is set up, `graphitree workflow` and `get_workflow` also ask the session to offer it once before its first task. "Not now" is fine, and it isn't offered to a team's workers or to Claude Code runs with nobody there to answer. `graphitree workflow --setup`, or `get_workflow` with `setup`, gives any tool the prompt.
+- **Needs setup** clears when "Workflow in this repo" is on the repo's main branch, as far as this Mac knows. In a shared repo it's enough that the agent file has it. **Mark as Set Up** clears it without a session, for several ticked repos too, and **Set Up Again…** in the ⋯ menu goes over it once more.
+- Stop Serving leaves that section in place, since it's the repo's own.
 
 ## Usage
 

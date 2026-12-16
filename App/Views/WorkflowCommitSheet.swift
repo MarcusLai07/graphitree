@@ -126,32 +126,56 @@ struct WorkflowNoticeResults: View {
     let outcomes: [String: WorkflowCommit.Outcome]
     /// What went wrong before the commit, such as links that couldn't be made.
     var problems: [String: String] = [:]
+    /// What each repo has of its own, once it's been served, and how to set it up.
+    var facts: [String: WorkflowSetup.Facts] = [:]
+    var isSetUp: Set<String> = []
+    var setUp: ((String) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(items, id: \.path) { item in
                 if item.path != items.first?.path { Rectangle().fill(Palette.hairline).frame(height: 1) }
-                let outcome = outcomes[item.path]
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name).font(.body.weight(.medium))
-                    if let problem = problems[item.path] {
-                        Text(problem).font(.callout).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let outcome {
-                        Text(outcome.text)
-                            .font(.callout)
-                            .foregroundStyle(outcome.state == .ready ? .secondary : Palette.coral)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if problems[item.path] == nil {
-                        Text("Working on it…").font(.callout).foregroundStyle(.tertiary)
-                    }
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                row(item.path, item.name)
             }
         }
         .cardSurface()
+    }
+
+    private func row(_ path: String, _ name: String) -> some View {
+        let outcome = outcomes[path]
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.body.weight(.medium))
+                if let problem = problems[path] {
+                    Text(problem).font(.callout).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true)
+                }
+                if let outcome {
+                    Text(outcome.text)
+                        .font(.callout)
+                        .foregroundStyle(outcome.state == .ready ? .secondary : Palette.coral)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if problems[path] == nil {
+                    Text("Working on it…").font(.callout).foregroundStyle(.tertiary)
+                }
+                if outcome != nil, let has = facts[path] {
+                    Text(has.hasOwn ? "Has \(has.words)" : "No instructions of its own yet").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            if outcome != nil, facts[path] != nil, let setUp {
+                if isSetUp.contains(path) {
+                    Text("Set up").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Button("Set Up…") { setUp(path) }
+                        .buttonStyle(SoftButtonStyle())
+                        .fixedSize()
+                        .accessibilityLabel("Set up \(name)")
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     static func summary(_ outcomes: [WorkflowCommit.Outcome]) -> String {

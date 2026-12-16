@@ -11,6 +11,7 @@ graphitree: your code knowledge base and playbook, for you and your AI tools.
   graphitree how                   How the owner likes to work
   graphitree playbook              The whole playbook
   graphitree workflow              The owner's workflow: stations, gates and the skills to use
+      --setup                      How to set up the repo you're in for it, with the owner
   graphitree ask "<question>"      The code involved in a task. Inside a labelled folder, asks
                                    that folder's graph
       --all                        Ask the whole graph
@@ -57,7 +58,7 @@ while index < arguments.count {
         }
         options[argument] = arguments[index + 1]
         index += 2
-    case "--all", "--json", "--if-due", "--dry-run", "--scheduled", "--yes":
+    case "--all", "--json", "--if-due", "--dry-run", "--scheduled", "--yes", "--setup":
         flags.insert(argument)
         index += 1
     case "-h", "--help", "help":
@@ -234,7 +235,7 @@ do {
     case "playbook":
         print(tools.playbookText(), terminator: "")
     case "workflow":
-        print(tools.workflow(), terminator: "")
+        print(flags.contains("--setup") ? tools.workflowSetup() : tools.workflow(), terminator: "")
     case "ask":
         guard !text.isEmpty else { fail("ask a question, such as: graphitree ask \"where are payments handled\"") }
         print(try tools.ask(text, folder: options["--folder"], graph: options["--in"], wholeGraph: flags.contains("--all"), ignoresCuts: flags.contains("--all"), budget: options["--budget"].flatMap(Int.init)))

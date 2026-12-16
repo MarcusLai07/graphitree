@@ -155,7 +155,7 @@ enum Seeds {
     /// Files and folders that mean a repo already has a setup of its own: instructions files any
     /// tool reads, skill folders, and saved prompts or agents.
     static let setupMarkers = [
-        "AGENTS.md", "AGENTS.override.md", "AGENT.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "GEMINI.md",
+        "AGENTS.md", "AGENTS.override.md", "AGENT.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", "GEMINI.md",
         ".github/copilot-instructions.md", ".github/instructions", ".github/prompts", ".github/skills",
         ".cursorrules", ".cursor/rules", ".cursor/skills", ".rules", ".windsurfrules", ".windsurf/rules",
         ".clinerules", ".junie", ".claude/skills", ".claude/commands", ".claude/agents", ".agents/skills", ".codex/skills",

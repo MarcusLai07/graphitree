@@ -216,6 +216,23 @@ func workflowTextDry(_ folder: String, placing: String) {
     print(WorkflowServing.text(workflow, playbook: playbook), terminator: "")
 }
 
+/// `--workflow-session <graphify-out> <folder> serve|read|setup` is for trying a made-up repo with a
+/// real session: it serves the repo, or prints what the `graphitree` command would there. Nothing is
+/// logged. Point it only at a made-up graph.
+func workflowSessionDry(_ outDirectory: String, folder: String, _ job: String) throws {
+    let out = URL(fileURLWithPath: outDirectory)
+    let tools = GraphitreeTools(source: GraphSource(outDirectory: out), cwd: folder, isAttended: true)
+    switch job {
+    case "serve":
+        let playbook = PlaybookFile.load(from: out)
+        let request = WorkflowServing.Request(path: folder, project: "personal/" + (folder as NSString).lastPathComponent, purpose: .personal)
+        let result = try WorkflowServing.serve([request], workflow: playbook.workflow ?? .standard, playbook: playbook, outDirectory: out)
+        print("served \(result.served.count)", result.problems)
+    case "setup": print(tools.workflowSetup(), terminator: "")
+    default: print(tools.workflow(), terminator: "")
+    }
+}
+
 /// Imports a real folder, a workflow.json with its skills, into a made-up Playbook the way Import…
 /// does, serves it to a made-up repo, exports it again and undoes it. `folder` is only read.
 func workflowImportJourney(_ folder: String) throws -> Int {

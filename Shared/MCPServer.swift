@@ -11,6 +11,10 @@ struct GraphitreeTools {
     var via = "cli"
     /// Where questions are logged, or nil to log nothing. Insights read it.
     var usageLog: URL?
+    /// Whether someone is there to answer. Claude Code says 0 for `claude -p` and scripts, where a
+    /// question would end the run with its task undone. Its docs don't name this, so if it ever goes
+    /// away, as in other tools, every session counts as attended.
+    var isAttended = ProcessInfo.processInfo.environment["CLAUDE_CODE_SESSION_ATTENDED"] != "0"
 
     var playbook: Playbook { PlaybookFile.load(from: source.outDirectory) }
 
@@ -54,7 +58,20 @@ struct GraphitreeTools {
         let linked = Set(served.repo.links.map { ($0 as NSString).lastPathComponent })
         // A repo can have its own skill with the lead's name, which Graphitree then doesn't link.
         let own = workflow.team.leadSkill == nil ? [] : Set(WorkflowServing.ownSkills(in: served.path, store: WorkflowServing.storeURL(source.outDirectory)).map(\.name))
-        return WorkflowServing.text(workflow, playbook: book, covers: served.repo.covers, linked: linked, own: own, team: served.repo.team)
+        return WorkflowServing.text(workflow, playbook: book, covers: served.repo.covers, linked: linked, own: own, team: served.repo.team,
+                                    needsSetup: isAttended && !WorkflowSetup.isSetUp(served.repo, repo: served.path, from: cwd))
+    }
+
+    /// The prompt for setting up the served repo this runs in, together with the owner.
+    func workflowSetup() -> String {
+        let workflow = playbook.workflow ?? .standard
+        guard let served = WorkflowServing.load(from: source.outDirectory).repo(containing: cwd) else { return WorkflowSetup.notServed + "\n" }
+        log("workflow", "setup", found: 1)
+        let facts = WorkflowSetup.facts(of: served.path, store: WorkflowServing.storeURL(source.outDirectory),
+                                        copies: WorkflowSetup.starterCopies(of: served.repo.project, outDirectory: source.outDirectory))
+        // Whose it is isn't asked of git here, so a repo it isn't known for is treated as shared.
+        let isShared = served.repo.purpose?.isShared ?? true
+        return WorkflowSetup.prompt(WorkflowSetup.brief(for: served.path, record: served.repo, workflow: workflow, isShared: isShared, facts: facts, outDirectory: source.outDirectory)) + "\n"
     }
 
     func playbookText() -> String {
@@ -168,7 +185,8 @@ final class MCPServer {
         tool("get_stack", "The owner's default stack for new work: platforms, languages, framework, UI components, styling, back end, data, sign-in, hosting, testing and AI. Some folders have their own answers.",
              ["folder": ("string", "Optional: the main folder the work is in, such as \"work\", for its own answers.")], required: []),
         tool("how_owner_works", "How the owner likes to work: what they build, who uses it, what to always and never do, design taste, and how they work with AI.", [:], required: []),
-        tool("get_workflow", "The owner's workflow: the stations work moves through from an idea to production, what each is for, when work may leave it, its steps, and the skill to use there, plus whether work runs as one session or as a team, ways work gets on, paths back and which stations a task of each size goes through. Call it before starting a task in a repo that follows it.", [:], required: []),
+        tool("get_workflow", "The owner's workflow: the stations work moves through from an idea to production, what each is for, when work may leave it, its steps, and the skill to use there, plus whether work runs as one session or as a team, ways work gets on, paths back and which stations a task of each size goes through. Call it before starting a task in a repo that follows it.",
+             ["setup": ("boolean", "Optional: true for how to set this repo up for the workflow together with the owner, once they've said yes to that.")], required: []),
         tool("read_playbook", "The owner's whole playbook as markdown: rules for AI tools, every library with when to use it, the stack and working notes.", [:], required: []),
         tool("ask_graph", "Search the owner's code knowledge graph for the functions, classes and files involved in a question, each with its file and line. Read only what it names.",
              ["question": ("string", "The task or question in your own words."),
@@ -243,7 +261,7 @@ final class MCPServer {
             case "get_stack": return (tools.stack(folder: text("folder")), false)
             case "how_owner_works": return (tools.habits(), false)
             case "read_playbook": return (tools.playbookText(), false)
-            case "get_workflow": return (tools.workflow(), false)
+            case "get_workflow": return (arguments["setup"] as? Bool == true ? tools.workflowSetup() : tools.workflow(), false)
             case "list_folders": return (tools.folders(), false)
             case "ask_graph":
                 guard let question = text("question") else { return ("Ask a question.", true) }

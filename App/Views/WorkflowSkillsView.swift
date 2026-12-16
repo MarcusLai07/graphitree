@@ -150,18 +150,8 @@ struct WorkflowSkillsView: View {
         }
     }
 
-    /// Opens Terminal in `folder` running Claude Code with the prompt. The prompt goes through a
-    /// file, so its quotes and line breaks reach Claude Code as written.
     private func start(_ kind: WorkflowPrompts.Kind, in folder: URL) {
         guard let claude = claudeCommand else { return }
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-workflow-prompt-\(UUID().uuidString).txt")
-        do {
-            try text(kind).wrappedValue.write(to: file, atomically: true, encoding: .utf8)
-        } catch {
-            model.errorMessage = "Couldn't write the prompt for Terminal: \(error.localizedDescription)"
-            return
-        }
-        let command = WorkflowPrompts.terminalCommand(claude: claude, folder: folder.path, promptFile: file.path)
-        model.runInTerminal(command, name: "graphitree-workflow-\(kind.rawValue)", closing: nil)
+        _ = model.startClaudeCode(claude, in: folder.path, prompt: text(kind).wrappedValue, name: "graphitree-workflow-\(kind.rawValue)")
     }
 }

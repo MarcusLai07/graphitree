@@ -87,6 +87,10 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-imp
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-import" {
     exit(try workflowImportJourney(CommandLine.arguments[2]) == 0 ? 0 : 1)
 }
+if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--workflow-session" {
+    try workflowSessionDry(CommandLine.arguments[2], folder: CommandLine.arguments[3], CommandLine.arguments[4])
+    exit(0)
+}
 if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--workflow-text" {
     workflowTextDry(CommandLine.arguments[2], placing: CommandLine.arguments[3])
     exit(0)
@@ -2422,6 +2426,7 @@ try workflowChecks()
 try workflowServingChecks()
 try workflowServeManyChecks()
 try workflowCommitChecks()
+try workflowSetupChecks()
 try workflowStarterChecks()
 try workflowKeepCurrentChecks()
 try workflowSkillImportChecks()

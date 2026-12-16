@@ -39,6 +39,9 @@ enum WorkflowServing {
         var skillPurpose: String?
         /// Whether this repo runs as a team, when it differs from the workflow: nil follows it.
         var team: Bool?
+        /// When the person said the repo is set up, or needs no setup session. Nil leaves it to what
+        /// its agent file says (`WorkflowSetup.state`).
+        var setUpAt: Date?
 
         var purpose: FolderPurpose? { skillPurpose.flatMap { id in FolderPurpose.defaults.first { $0.id == id } } }
     }
@@ -358,8 +361,8 @@ enum WorkflowServing {
         }
         let agents = (repo as NSString).appendingPathComponent(Seeds.agentsFile)
         let claude = (repo as NSString).appendingPathComponent(Seeds.claudeFile)
-        if let file = [Seeds.agentsFile, Seeds.claudeFile].first(where: { hasNotice((repo as NSString).appendingPathComponent($0)) }) {
-            plan.notice = .present(realFile(file, in: repo) ?? file)
+        if let file = noticeFile(in: repo) {
+            plan.notice = .present(file)
         } else if FileManager.default.fileExists(atPath: agents) {
             plan.notice = .append(realFile(Seeds.agentsFile, in: repo) ?? Seeds.agentsFile)
         } else if FileManager.default.fileExists(atPath: claude) {
@@ -404,6 +407,11 @@ enum WorkflowServing {
         return isNotice(text)
     }
 
+    /// The agent file that holds the notice, relative to the repo.
+    static func noticeFile(in repo: String) -> String? {
+        [Seeds.agentsFile, Seeds.claudeFile].first { hasNotice((repo as NSString).appendingPathComponent($0)) }.map { realFile($0, in: repo) ?? $0 }
+    }
+
     static func isNotice(_ text: String) -> Bool {
         text.contains("`graphitree workflow`") && text.contains("`get_workflow`")
     }
@@ -424,6 +432,7 @@ enum WorkflowServing {
         guard isThere(repo) else { throw SeedError(message: goneMessage(repo)) }
         var outcome = Outcome(record: Repo(servedAt: now, covers: covers))
         outcome.record.team = previous?.team
+        outcome.record.setUpAt = previous?.setUpAt
         let wanted = Set(plan.links.map(\.path))
         for path in (previous?.links ?? []) where !wanted.contains(path) {
             removeLink(path, in: repo)
@@ -712,13 +721,18 @@ enum WorkflowServing {
 
     /// The workflow for an AI tool. Inside a served repo, `own` and `covers` say which of the
     /// repo's own skills to use at which station, and `linked` which of Graphitree's are linked in.
-    /// `team` says whether the repo runs as a team, when it's set apart from the workflow.
-    static func text(_ workflow: Workflow, playbook: Playbook, covers: [String: String] = [:], linked: Set<String>? = nil, own: Set<String> = [], team: Bool? = nil) -> String {
+    /// `team` says whether the repo runs as a team, when it's set apart from the workflow, and
+    /// `needsSetup` that the session should offer to set the repo up.
+    static func text(_ workflow: Workflow, playbook: Playbook, covers: [String: String] = [:], linked: Set<String>? = nil, own: Set<String> = [], team: Bool? = nil, needsSetup: Bool = false) -> String {
         let skills = Dictionary(playbook.skills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         var lines: [String] = []
         lines.append("# How work moves")
         lines.append("")
         lines.append("The owner's workflow, from an idea to production. Work goes through these stations in order; its size decides which ones (see Routes by size). At each station, do its job, and don't move on until its gate is met.")
+        if needsSetup {
+            lines.append("")
+            lines.append(WorkflowSetup.offer)
+        }
         /// Skills an agent here can load: Graphitree's that are ready and linked in.
         func usable(_ names: [String]) -> [String] {
             names.filter { name in
