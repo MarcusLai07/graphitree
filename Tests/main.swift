@@ -524,6 +524,13 @@ func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ name: String) {
 /// ~/Library/Preferences.
 var checkSuites: [String] = []
 
+// `--codegraph <program>` tries the real codegraph on made-up repos: see Tests/RealCodegraph.swift.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--codegraph" {
+    try realCodegraphChecks(CommandLine.arguments[2])
+    print(failures == 0 ? "\nAll checks passed." : "\n\(failures) check(s) failed.")
+    exit(failures == 0 ? 0 : 1)
+}
+
 func checkSuiteName(_ kind: String) -> String {
     let name = "graphitree-\(kind)-\(UUID().uuidString)"
     checkSuites.append(name)
@@ -2445,6 +2452,14 @@ try openCodeChecks()
 try geminiChecks()
 try copilotChecks()
 try menuBarAndWidgetChecks()
+
+// MARK: - codegraph
+
+try codegraphShapeChecks()
+try setupChecks()
+try databaseChecks()
+try projectIndexChecks()
+try projectRefresherChecks()
 
 // MARK: - Uninstall
 

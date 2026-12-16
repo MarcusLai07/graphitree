@@ -2,6 +2,7 @@
 # Builds the checks target and runs the fixture checks.
 # Usage: Scripts/test.sh
 #        Scripts/test.sh --real ~/Documents/GitHub/graphify-out
+#        Scripts/test.sh --codegraph <program>    the real codegraph, on made-up repos
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 cd "$(dirname "$0")/.."

@@ -152,7 +152,7 @@ extension GraphIndex {
     private typealias RawEdge = (String, String, Int, Int)
 
     /// The first two folders below the project, so `work/app/src/lib/a.ts` is `src/lib`.
-    fileprivate static func folderArea(of path: String, project: String) -> String {
+    static func folderArea(of path: String, project: String) -> String {
         let relative = path.hasPrefix(project + "/") ? String(path.dropFirst(project.count + 1)) : path
         let folders = relative.split(separator: "/").dropLast()
         return folders.isEmpty ? "Top level" : folders.prefix(2).joined(separator: "/")

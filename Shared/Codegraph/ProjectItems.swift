@@ -1,0 +1,38 @@
+import Foundation
+
+/// What one project's index holds, in Graphitree's terms: the files codegraph read, the things in
+/// them, and the links between those things.
+struct ProjectItems: Equatable, Sendable {
+    /// A function, type, route or file.
+    struct Item: Equatable, Sendable {
+        var id: String
+        var label: String
+        var kind: String
+        /// From the project's folder, such as `src/cart/cart.ts`.
+        var file: String
+        var line: Int
+        /// codegraph takes the file for one a tool wrote.
+        var isGenerated: Bool
+    }
+
+    struct Link: Equatable, Sendable {
+        var source: String
+        var target: String
+        /// codegraph's word for it, such as `calls` or `imports`.
+        var relation: String
+        var line: Int?
+    }
+
+    /// From the graph's root, such as `work/shop`.
+    var project: String
+    var files: [String]
+    var items: [Item]
+    var links: [Link]
+
+    /// How cleanup decisions remember an item. codegraph's own ids change when code moves down a
+    /// file, so this uses names only. `copy` counts items that share all of them, from 1.
+    static func id(project: String, file: String, kind: String, name: String, copy: Int) -> String {
+        let id = [project, file, kind, name].joined(separator: "|")
+        return copy > 1 ? "\(id)|\(copy)" : id
+    }
+}

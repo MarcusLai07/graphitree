@@ -47,11 +47,12 @@ struct GraphStamp: Equatable, Sendable {
     }
 }
 
-/// A disposable SQLite copy of `graph.json`. Rebuilt whenever the graph file changes.
+/// A disposable SQLite index the screens read. `open` copies `graph.json` into one and rebuilds it
+/// whenever that file changes. `openCombined` opens the one projects are copied into from codegraph.
 /// Never writes to the graphify output folder.
 final class GraphIndex {
     /// Bump when the schema or the classification rules change, so old indexes get rebuilt.
-    static let schemaVersion = 5
+    static let schemaVersion = 6
 
     let source: GraphSource
     let graphModifiedAt: Date
@@ -60,7 +61,7 @@ final class GraphIndex {
 
     let queue: DatabaseQueue
 
-    private init(source: GraphSource, graphModifiedAt: Date, didImport: Bool, queue: DatabaseQueue) {
+    init(source: GraphSource, graphModifiedAt: Date, didImport: Bool, queue: DatabaseQueue) {
         self.source = source
         self.graphModifiedAt = graphModifiedAt
         self.didImport = didImport
@@ -137,8 +138,12 @@ final class GraphIndex {
     }
 
     private static func cacheName(for source: GraphSource) -> String {
-        let digest = SHA256.hash(data: Data(source.outDirectory.standardizedFileURL.path.utf8))
-        return digest.prefix(8).map { String(format: "%02x", $0) }.joined() + ".sqlite"
+        shortHash(source.outDirectory.standardizedFileURL.path) + ".sqlite"
+    }
+
+    /// Names an index after a folder's path.
+    static func shortHash(_ path: String) -> String {
+        SHA256.hash(data: Data(path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func storedSignature(at path: String) -> String? {
@@ -195,8 +200,9 @@ final class GraphIndex {
         }
         let queue = try DatabaseQueue(path: temporary, configuration: configuration)
         try queue.write { db in
-            try createSchema(db)
+            try createTables(db)
             try insert(graph, scheme: source.scheme, labels: communityLabels(source, graph: graph), into: db)
+            try createIndexes(db)
             try db.execute(sql: "INSERT INTO meta(key, value) VALUES ('signature', ?)", arguments: [signature])
         }
         try queue.close()
@@ -231,7 +237,7 @@ final class GraphIndex {
         return !trimmed.isEmpty && trimmed != "Community \(community)"
     }
 
-    private static func createSchema(_ db: Database) throws {
+    static func createTables(_ db: Database) throws {
         try db.execute(sql: """
             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE nodes (
@@ -243,6 +249,7 @@ final class GraphIndex {
                 source_location TEXT,
                 community INTEGER,
                 project TEXT NOT NULL,
+                folder TEXT NOT NULL,
                 noise_kind TEXT,
                 noise_group TEXT,
                 config_key INTEGER NOT NULL,
@@ -266,6 +273,23 @@ final class GraphIndex {
                 node_count INTEGER NOT NULL,
                 is_missing INTEGER NOT NULL DEFAULT 0
             ) WITHOUT ROWID;
+            CREATE TABLE projects (
+                path TEXT PRIMARY KEY,
+                state TEXT NOT NULL,
+                indexed_at DATETIME,
+                codegraph_version TEXT,
+                stamp TEXT
+            ) WITHOUT ROWID;
+            """)
+    }
+
+    /// Apart from the tables, because filling a whole index is faster without them.
+    static func createIndexes(_ db: Database) throws {
+        try db.execute(sql: """
+            CREATE INDEX nodes_project_community ON nodes(project, community);
+            CREATE INDEX nodes_source_file ON nodes(source_file);
+            CREATE INDEX edges_source ON edges(source);
+            CREATE INDEX edges_target ON edges(target);
             """)
     }
 
@@ -320,15 +344,16 @@ final class GraphIndex {
         let insertNode = try db.makeStatement(sql: """
             INSERT OR REPLACE INTO nodes(
                 id, label, label_key, file_type, source_file, source_location,
-                community, project, noise_kind, noise_group, config_key, degree
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                community, project, folder, noise_kind, noise_group, config_key, degree
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """)
         for node in graph.nodes {
             let path = node.sourceFile ?? ""
+            let project = projectByPath[path] ?? SourcePath.noProject
             let labelKey = node.normLabel.flatMap { $0.isEmpty ? nil : $0 } ?? node.label
             try insertNode.execute(arguments: [
                 node.id, node.label, labelKey, node.fileType, path, node.sourceLocation,
-                node.community, projectByPath[path], noiseByPath[path]??.rawValue, groupByPath[path] ?? nil,
+                node.community, project, folderArea(of: path, project: project), noiseByPath[path]??.rawValue, groupByPath[path] ?? nil,
                 SourcePath.isConfigKey(labelKey: labelKey, path: path), degree[node.id] ?? 0,
             ])
         }
@@ -343,13 +368,7 @@ final class GraphIndex {
             try insertCommunity.execute(arguments: [id, label])
         }
 
-        try db.execute(sql: """
-            INSERT INTO nodes_fts(id, label, path) SELECT id, label, source_file FROM nodes;
-            CREATE INDEX nodes_project_community ON nodes(project, community);
-            CREATE INDEX nodes_source_file ON nodes(source_file);
-            CREATE INDEX edges_source ON edges(source);
-            CREATE INDEX edges_target ON edges(target);
-            """)
+        try db.execute(sql: "INSERT INTO nodes_fts(id, label, path) SELECT id, label, source_file FROM nodes")
     }
 
     // MARK: - File state
@@ -387,40 +406,54 @@ final class GraphIndex {
     /// could claim the same node, the first match gets the count.
     @discardableResult
     func apply(_ rules: RuleSet) throws -> [String: RuleEffect] {
-        var effects: [String: RuleEffect] = [:]
         try queue.write { db in
-            var hidden = Set<String>()
-            let nodeRows = try Row.fetchCursor(db, sql: "SELECT id, source_file, project, label_key, file_type FROM nodes")
-            while let row = try nodeRows.next() {
-                let facts = NodeFacts(id: row[0], path: row[1], project: row[2], labelKey: row[3], fileType: row[4])
-                if let rule = rules.hidingRule(for: facts) {
-                    hidden.insert(facts.id)
-                    effects[rule, default: RuleEffect()].nodes += 1
-                }
-            }
-
-            var removedEdges: [(rowid: Int64, reason: Int)] = []
-            let edgeRows = try Row.fetchCursor(db, sql: "SELECT rowid, source, target, relation, suspect_cross FROM edges")
-            while let row = try edgeRows.next() {
-                let source: String = row[1]
-                let target: String = row[2]
-                let relation: String = row[3] ?? ""
-                if let rule = rules.rejectingRule(source: source, target: target, relation: relation, isSuspect: row[4]) {
-                    removedEdges.append((row[0], 1))
-                    effects[rule, default: RuleEffect()].edges += 1
-                } else if hidden.contains(source) || hidden.contains(target) {
-                    removedEdges.append((row[0], 2))
-                }
-            }
-
             try db.execute(sql: "UPDATE nodes SET hidden = 0 WHERE hidden != 0")
-            let hide = try db.makeStatement(sql: "UPDATE nodes SET hidden = 1 WHERE id = ?")
-            for id in hidden { try hide.execute(arguments: [id]) }
-
             try db.execute(sql: "UPDATE edges SET removed = 0 WHERE removed != 0")
-            let remove = try db.makeStatement(sql: "UPDATE edges SET removed = ? WHERE rowid = ?")
-            for edge in removedEdges { try remove.execute(arguments: [edge.reason, edge.rowid]) }
+            return try Self.apply(rules, db)
         }
+    }
+
+    /// Marks what the rules remove where nothing is marked yet: everywhere, or in one project.
+    @discardableResult
+    static func apply(_ rules: RuleSet, to project: String? = nil, _ db: Database) throws -> [String: RuleEffect] {
+        let inProject = StatementArguments(project.map { [$0] } ?? [])
+        var effects: [String: RuleEffect] = [:]
+        var hidden = Set<String>()
+        let nodeRows = try Row.fetchCursor(
+            db,
+            sql: "SELECT id, source_file, project, label_key, file_type FROM nodes" + (project == nil ? "" : " WHERE project = ?"),
+            arguments: inProject
+        )
+        while let row = try nodeRows.next() {
+            let facts = NodeFacts(id: row[0], path: row[1], project: row[2], labelKey: row[3], fileType: row[4])
+            if let rule = rules.hidingRule(for: facts) {
+                hidden.insert(facts.id)
+                effects[rule, default: RuleEffect()].nodes += 1
+            }
+        }
+
+        var removedEdges: [(rowid: Int64, reason: Int)] = []
+        let edgeRows = try Row.fetchCursor(
+            db,
+            sql: "SELECT rowid, source, target, relation, suspect_cross FROM edges" + (project == nil ? "" : " WHERE source IN (SELECT id FROM nodes WHERE project = ?)"),
+            arguments: inProject
+        )
+        while let row = try edgeRows.next() {
+            let source: String = row[1]
+            let target: String = row[2]
+            let relation: String = row[3] ?? ""
+            if let rule = rules.rejectingRule(source: source, target: target, relation: relation, isSuspect: row[4]) {
+                removedEdges.append((row[0], 1))
+                effects[rule, default: RuleEffect()].edges += 1
+            } else if hidden.contains(source) || hidden.contains(target) {
+                removedEdges.append((row[0], 2))
+            }
+        }
+
+        let hide = try db.makeStatement(sql: "UPDATE nodes SET hidden = 1 WHERE id = ?")
+        for id in hidden { try hide.execute(arguments: [id]) }
+        let remove = try db.makeStatement(sql: "UPDATE edges SET removed = ? WHERE rowid = ?")
+        for edge in removedEdges { try remove.execute(arguments: [edge.reason, edge.rowid]) }
         return effects
     }
 
@@ -497,7 +530,8 @@ final class GraphIndex {
 
             return OverviewData(
                 graphPath: source.outDirectory.path,
-                builtAt: graphModifiedAt,
+                // Projects are copied in one at a time, so the newest says how old the whole is.
+                builtAt: try Date.fetchOne(db, sql: "SELECT MAX(indexed_at) FROM projects") ?? graphModifiedAt,
                 nodes: try count("SELECT COUNT(*) FROM nodes"),
                 edges: try count("SELECT COUNT(*) FROM edges"),
                 communities: try count("SELECT COUNT(DISTINCT community) FROM nodes"),
