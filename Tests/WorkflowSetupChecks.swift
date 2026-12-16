@@ -130,6 +130,12 @@ func workflowSetupChecks() throws {
     check(new.contains("It runs as one session now"), "and how it runs")
     check(!own.contains("--force") && !own.contains("Others work in this repo") && !own.contains("separate texts"), "with nothing said that isn't so")
     check(prompt(kiln, isShared: true).contains("don't commit or push unless I ask") && !prompt(kiln, isShared: true).contains("Ask before you commit"), "in a shared repo nothing is committed unless asked")
+    // The session's name: what it is, then where. Lists cut long names short.
+    expectEqual(WorkflowSetup.sessionName(for: "/a/personal/kiln"), "Setup · kiln", "a setup session is named by its role, then the repo's folder")
+    var named = WorkflowSetup.brief(for: kiln, record: record(kiln), workflow: workflow, isShared: false, facts: facts(kiln), outDirectory: out)
+    check(!WorkflowSetup.prompt(named).contains("Name this session"), "a session that was opened for something else keeps its name")
+    named.sessionName = "Setup · kiln"
+    expectEqual(WorkflowSetup.prompt(named).components(separatedBy: "\n").prefix(3).last, "Name this session \"Setup · kiln\" if your app lets a session rename itself. If it doesn't, carry on.", "one started for the setup is asked to name itself, near the top")
     check(prompt(split).contains("Claude Code reads only CLAUDE.md"), "two separate agent files are to be settled")
     var hidden = WorkflowServing.load(from: out)
     hidden.repos[bare]?.excluded.append("AGENTS.md")

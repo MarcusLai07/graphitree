@@ -85,6 +85,15 @@ struct WorkflowTeam: Codable, Equatable, Sendable {
             case .sessions: return "Claude app sessions"
             }
         }
+        /// What the lead reads. The raw value comes first: a lead's skill can look for that word.
+        var told: String {
+            switch self {
+            case .auto: return "auto (start them with what this app has: Herdr tabs, Claude app sessions or subagents)"
+            case .subagents: return "subagents"
+            case .herdr: return "herdr (each in its own Herdr tab)"
+            case .sessions: return "sessions (each in its own Claude app session)"
+            }
+        }
     }
 
     static let workerRange = 1...5

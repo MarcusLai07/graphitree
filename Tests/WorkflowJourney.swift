@@ -216,7 +216,7 @@ func workflowTextDry(_ folder: String, placing: String) {
     print(WorkflowServing.text(workflow, playbook: playbook), terminator: "")
 }
 
-/// `--workflow-session <graphify-out> <folder> serve|read|setup` is for trying a made-up repo with a
+/// `--workflow-session <graphify-out> <folder> serve|read|setup|sheet` is for trying a made-up repo with a
 /// real session: it serves the repo, or prints what the `graphitree` command would there. Nothing is
 /// logged. Point it only at a made-up graph.
 func workflowSessionDry(_ outDirectory: String, folder: String, _ job: String) throws {
@@ -229,6 +229,13 @@ func workflowSessionDry(_ outDirectory: String, folder: String, _ job: String) t
         let result = try WorkflowServing.serve([request], workflow: playbook.workflow ?? .standard, playbook: playbook, outDirectory: out)
         print("served \(result.served.count)", result.problems)
     case "setup": print(tools.workflowSetup(), terminator: "")
+    case "sheet":
+        // What Set Up… in the app hands over, which also names the session.
+        guard let served = WorkflowServing.load(from: out).repo(containing: folder) else { return }
+        let facts = WorkflowSetup.facts(of: served.path, store: WorkflowServing.storeURL(out))
+        var brief = WorkflowSetup.brief(for: served.path, record: served.repo, workflow: PlaybookFile.load(from: out).workflow ?? .standard, isShared: false, facts: facts, outDirectory: out)
+        brief.sessionName = WorkflowSetup.sessionName(for: served.path)
+        print(WorkflowSetup.prompt(brief))
     default: print(tools.workflow(), terminator: "")
     }
 }

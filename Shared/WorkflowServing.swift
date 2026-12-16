@@ -820,7 +820,7 @@ enum WorkflowServing {
         let workers = "Up to \(team.workers) worker\(team.workers == 1 ? "" : "s") at once. A split is allowed at \(list(places))."
         let limits = "If you were already told your work mode, follow that. If your brief says you are a worker, ignore this section."
         if let lead {
-            let host = lanes ? " Host for build workers: \(team.host.rawValue)." : ""
+            let host = lanes ? " Host for build workers: \(team.host.told)." : ""
             return ["## Work mode: team",
                     "\(workers)\(host) You are the lead: load the `\(lead)` skill first, before you shape, write a plan, build a plan or review. \(limits)"]
         }
@@ -829,6 +829,10 @@ enum WorkflowServing {
                      "",
                      "- Split only when it pays: two or more separate areas of about ten files each to look through, a change of more than about a hundred lines to review from several angles, or a plan whose lanes are real work. Otherwise do the work yourself, and don't mention a split.",
                      "- Workers are subagents, all started in one message. A worker knows nothing of this conversation, so its brief says what to find or build and why, where to look, what to hand back, and that it starts no workers of its own."]
+        let roles = (reads ? [("Scout", "looking things up"), ("Reviewer", "a review")] : []) + (lanes ? [("Builder", "a lane")] : [])
+        let names = roles.enumerated().map { "\"\($0.element.0) · \($0.offset == 0 ? "store · stock list" : "…")\" for \($0.element.1)" }
+        // Tested with real sessions: the lead renamed itself only when told to at the moment it splits.
+        lines.append("- When you split, first rename this session \"Lead · <task>\" if your app has a tool for that. Then name each worker by role, its area or lane, and the task: \(names.joined(separator: ", ")). Lists cut long names short, so keep that order.")
         if reads {
             lines.append("- A read-only worker gets one area or one angle, changes nothing, and names the file and line behind each thing it reports. Check what matters yourself, then write one answer from all the reports.")
         }

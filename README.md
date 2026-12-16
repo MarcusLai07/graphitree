@@ -153,6 +153,7 @@ The switch in **Team**, also at the top of **Repos**, says how work runs. **One 
 - **Where it may split:** each station is never split, split between read-only workers that look things up and report, or split into one worker per lane of the plan, each building in its own worktree. Shape and Review start as read-only, Build by lane, and the rest never split.
 - **Most workers at once:** one to five, three to start with.
 - **How to lead:** Graphitree's short instructions, or a skill from your Playbook. The short instructions use subagents. Herdr tabs and Claude app sessions need a skill that knows how to run them.
+- **Names:** the short instructions name each worker by role first, then its part, then the task, such as `Scout · store · stock list`, `Reviewer · …` or `Builder · …`, so a list that cuts long names short still says who is who. The lead calls itself `Lead · <task>` where the app lets a session rename itself.
 - **Cost:** in tests, a read-only split used about three times the tokens of one session, and a two-lane build one and a half to two times, in about the same time.
 
 `graphitree workflow` and `get_workflow` tell the session which it is. Working as a team lets the lead commit on the task's own branches, and nothing more: it merges into your main branch or pushes only when you ask. Every served repo follows the switch, unless you set it apart in Repos.
@@ -183,6 +184,7 @@ The workflow is general, so each served repo gets one session that works out wit
 Either way it asks one question at a time, shows the change before writing, and asks before committing. What you settle goes in the repo's agent file under "Workflow in this repo", where every later session reads it.
 
 - **Open in Claude** opens a session in the Claude app with the folder and prompt filled in. Claude asks you to confirm the folder, and you press send. **Start in Terminal** opens Claude Code there, and **Copy Prompt** is for any other tool. Graphitree writes nothing in the repo for this, and never starts a session by itself.
+- The session is called `Setup · <repo>`. Terminal starts it with that name. Elsewhere the prompt asks it to name itself, where the app allows that.
 - Until a repo is set up, `graphitree workflow` and `get_workflow` also ask the session to offer it once before its first task. "Not now" is fine, and it isn't offered to a team's workers or to Claude Code runs with nobody there to answer. `graphitree workflow --setup`, or `get_workflow` with `setup`, gives any tool the prompt.
 - **Needs setup** clears when "Workflow in this repo" is on the repo's main branch, as far as this Mac knows. In a shared repo it's enough that the agent file has it. **Mark as Set Up** clears it without a session, for several ticked repos too, and **Set Up Again…** in the ⋯ menu goes over it once more.
 - Stop Serving leaves that section in place, since it's the repo's own.

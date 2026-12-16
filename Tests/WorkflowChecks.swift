@@ -153,8 +153,8 @@ func workflowChecks() throws {
     for phrase in ["Save the original", "Test before changing anything", "record every cut", "Test after", "as a floor"] {
         check(own.contains(phrase), "make your own: \(phrase)")
     }
-    let command = WorkflowPrompts.terminalCommand(claude: "/opt/bin/claude", folder: "/Users/someone/code/it's mine", promptFile: "/tmp/prompt.txt")
-    expectEqual(command, #"cd '/Users/someone/code/it'\''s mine' && '/opt/bin/claude' "$(cat '/tmp/prompt.txt')"; rm -f '/tmp/prompt.txt'"#, "the Terminal command quotes its paths")
+    let command = WorkflowPrompts.terminalCommand(claude: "/opt/bin/claude", folder: "/Users/someone/code/it's mine", promptFile: "/tmp/prompt.txt", sessionName: "Setup · it's mine")
+    expectEqual(command, #"cd '/Users/someone/code/it'\''s mine' && '/opt/bin/claude' --name 'Setup · it'\''s mine' "$(cat '/tmp/prompt.txt')"; rm -f '/tmp/prompt.txt'"#, "the Terminal command quotes its paths, and names the session")
 
     // What changed.
     expectEqual(WorkflowDiff.changes(from: standard, to: standard), [], "no changes, nothing listed")

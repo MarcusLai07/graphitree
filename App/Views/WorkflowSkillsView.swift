@@ -152,6 +152,6 @@ struct WorkflowSkillsView: View {
 
     private func start(_ kind: WorkflowPrompts.Kind, in folder: URL) {
         guard let claude = claudeCommand else { return }
-        _ = model.startClaudeCode(claude, in: folder.path, prompt: text(kind).wrappedValue, name: "graphitree-workflow-\(kind.rawValue)")
+        _ = model.startClaudeCode(claude, in: folder.path, prompt: text(kind).wrappedValue, sessionName: "Setup · skills", script: "graphitree-workflow-\(kind.rawValue)")
     }
 }

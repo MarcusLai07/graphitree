@@ -51,12 +51,19 @@ func workflowTeamChecks() throws {
     let top = short.components(separatedBy: "\n").prefix(40).joined(separator: "\n")
     check(top.contains("## Work mode: team\nUp to 2 workers at once. A split is allowed at Shape (read-only workers), Build (one worker per lane) and Review (read-only workers). You are the lead"), "a team's section says how many workers, where, and who leads")
     check(top.contains("Lanes: none") && top.contains("no push until they ask") && top.contains("starts no workers of its own"), "with no skill for the lead, Graphitree's instructions are all near the top")
+    check(top.contains("- When you split, first rename this session \"Lead · <task>\" if your app has a tool for that. Then name each worker by role, its area or lane, and the task: \"Scout · store · stock list\" for looking things up, \"Reviewer · …\" for a review, \"Builder · …\" for a lane."), "the lead and its workers are named by role first, in the wording that was tested")
     check(top.contains("## For all work\nSkills: `house-habits` (How we work.)."), "skills for all work are listed, drafts left out")
     check((short.range(of: "## Work mode")?.lowerBound ?? short.endIndex) < (short.range(of: "## 1. Orient")?.lowerBound ?? short.startIndex), "both come before the stations")
     workflow.team.leadSkill = "run-team"
     let led = WorkflowServing.text(workflow, playbook: book)
-    check(led.contains("Host for build workers: auto. You are the lead: load the `run-team` skill first, before you shape, write a plan, build a plan or review. If you were already told your work mode, follow that. If your brief says you are a worker, ignore this section."), "with a skill for the lead, the text names it, in the wording that was tested")
-    check(!led.contains("Lanes: none"), "and leaves the how to the skill")
+    check(led.contains("Host for build workers: auto (start them with what this app has: Herdr tabs, Claude app sessions or subagents). You are the lead: load the `run-team` skill first, before you shape, write a plan, build a plan or review. If you were already told your work mode, follow that. If your brief says you are a worker, ignore this section."), "with a skill for the lead, the text names it, in the wording that was tested")
+    check(!led.contains("Lanes: none") && !led.contains("name each worker"), "and leaves the how to the skill")
+    let hosts = WorkflowTeam.Host.allCases.map { host in
+        var set = workflow
+        set.team.host = host
+        return WorkflowServing.text(set, playbook: book).components(separatedBy: "Host for build workers: ").last?.components(separatedBy: " You are the lead").first ?? ""
+    }
+    expectEqual(hosts, ["auto (start them with what this app has: Herdr tabs, Claude app sessions or subagents).", "subagents.", "herdr (each in its own Herdr tab).", "sessions (each in its own Claude app session)."], "each host starts with the word the lead's skill looks for, then says what it means")
     check(WorkflowServing.text(workflow, playbook: book, linked: ["write-spec"]).contains("Lanes: none"), "a lead's skill that isn't linked here falls back to the short instructions")
     check(WorkflowServing.text(workflow, playbook: book, linked: ["write-spec"], own: ["run-team"]).contains("load the `run-team` skill first"), "unless the repo has its own skill with that name")
     check(!WorkflowServing.text(workflow, playbook: book, team: false).contains("Work mode"), "a repo set to one session hears nothing of teams")
@@ -70,7 +77,7 @@ func workflowTeamChecks() throws {
     readers.team.leadSkill = nil
     if let build = readers.index(of: "build") { readers.stations[build].split = .never }
     let readersText = WorkflowServing.text(readers, playbook: book)
-    check(!readersText.contains("Lanes section") && readersText.contains("A read-only worker gets"), "with no lanes allowed, the text leaves lanes out")
+    check(!readersText.contains("Lanes section") && readersText.contains("A read-only worker gets") && readersText.contains("\"Reviewer · …\"") && !readersText.contains("Builder"), "with no lanes allowed, the text leaves lanes out")
 
     // Which skills are served, and the diff.
     expectEqual(WorkflowServing.uses(workflow).map(\.skill), ["house-habits", "glaze-notes", "write-spec", "run-team"], "for all work first, then the stations', then the lead's")

@@ -195,9 +195,15 @@ enum WorkflowSetup {
         var isHidden = false
         /// It was set up before.
         var isAgain = false
+        /// What the session should call itself, or nil for one that was opened for something else.
+        var sessionName: String?
         /// Served skills that help here, each with its folder.
         var helpers: [(name: String, folder: String)] = []
     }
+
+    /// A setup session's name: what it is, then the repo. Lists cut long names short, so the role
+    /// comes first.
+    static func sessionName(for repo: String) -> String { "Setup · " + (repo as NSString).lastPathComponent }
 
     /// Everything the prompt needs, read from a served repo.
     static func brief(for repo: String, record: WorkflowServing.Repo, workflow: Workflow, isShared: Bool, facts: Facts, outDirectory: URL) -> Brief {
@@ -216,6 +222,10 @@ enum WorkflowSetup {
         let facts = brief.facts
         let workflow = brief.workflow
         var lines = ["Set this repo up for my workflow, together with me. This is a conversation: ask me one question at a time, and write nothing until I say yes. Work as one session: don't split this up, whatever the workflow says about teams."]
+        if let name = brief.sessionName {
+            lines.append("")
+            lines.append("Name this session \"\(name)\" if your app lets a session rename itself. If it doesn't, carry on.")
+        }
         lines.append("")
         if facts.hasOwn {
             var has = facts.found.map { "\($0.path) (\($0.detail))" }

@@ -194,7 +194,8 @@ struct WorkflowSetupSheet: View {
         let (found, text): (WorkflowSetup.Facts, String) = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let facts = WorkflowSetup.facts(of: path, store: WorkflowServing.storeURL(out), copies: WorkflowSetup.starterCopies(of: record.project, outDirectory: out))
-                let brief = WorkflowSetup.brief(for: path, record: record, workflow: workflow, isShared: isShared, facts: facts, outDirectory: out)
+                var brief = WorkflowSetup.brief(for: path, record: record, workflow: workflow, isShared: isShared, facts: facts, outDirectory: out)
+                brief.sessionName = WorkflowSetup.sessionName(for: path)
                 continuation.resume(returning: (facts, WorkflowSetup.prompt(brief)))
             }
         }
@@ -216,7 +217,7 @@ struct WorkflowSetupSheet: View {
 
     private func startInTerminal() {
         guard let claudeCommand else { return }
-        if model.startClaudeCode(claudeCommand, in: item.path, prompt: prompt, name: "graphitree-workflow-setup") { done(started) }
+        if model.startClaudeCode(claudeCommand, in: item.path, prompt: prompt, sessionName: WorkflowSetup.sessionName(for: item.path), script: "graphitree-workflow-setup") { done(started) }
     }
 
     private func copy() {
@@ -240,9 +241,10 @@ struct WorkflowSetupSheet: View {
 }
 
 extension AppModel {
-    /// Opens Terminal in `folder` running Claude Code with the prompt. The prompt goes through a
-    /// file, so its quotes and line breaks reach Claude Code as written.
-    func startClaudeCode(_ claude: String, in folder: String, prompt: String, name: String) -> Bool {
+    /// Opens Terminal in `folder` running Claude Code with the prompt, in a session called
+    /// `sessionName`. The prompt goes through a file, so its quotes and line breaks reach Claude
+    /// Code as written. `script` names the file Terminal opens.
+    func startClaudeCode(_ claude: String, in folder: String, prompt: String, sessionName: String, script: String) -> Bool {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-workflow-prompt-\(UUID().uuidString).txt")
         do {
             try prompt.write(to: file, atomically: true, encoding: .utf8)
@@ -250,7 +252,7 @@ extension AppModel {
             errorMessage = "Couldn't write the prompt for Terminal: \(error.localizedDescription)"
             return false
         }
-        runInTerminal(WorkflowPrompts.terminalCommand(claude: claude, folder: folder, promptFile: file.path), name: name, closing: nil)
+        runInTerminal(WorkflowPrompts.terminalCommand(claude: claude, folder: folder, promptFile: file.path, sessionName: sessionName), name: script, closing: nil)
         return true
     }
 }

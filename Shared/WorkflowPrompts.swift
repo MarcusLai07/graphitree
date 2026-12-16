@@ -104,12 +104,12 @@ enum WorkflowPrompts {
         """
     }
 
-    /// The command Terminal runs: Claude Code in `folder`, given the prompt from `promptFile`, which
-    /// is removed once Claude Code exits. Reading the prompt from a file means no quoting of its
-    /// text can go wrong.
-    static func terminalCommand(claude: String, folder: String, promptFile: String) -> String {
+    /// The command Terminal runs: Claude Code in `folder`, in a session called `sessionName`, given
+    /// the prompt from `promptFile`, which is removed once Claude Code exits. Reading the prompt
+    /// from a file means no quoting of its text can go wrong.
+    static func terminalCommand(claude: String, folder: String, promptFile: String, sessionName: String) -> String {
         let quote = UpdateAgent.shellQuoted
-        return "cd \(quote(folder)) && \(quote(claude)) \"$(cat \(quote(promptFile)))\"; rm -f \(quote(promptFile))"
+        return "cd \(quote(folder)) && \(quote(claude)) --name \(quote(sessionName)) \"$(cat \(quote(promptFile)))\"; rm -f \(quote(promptFile))"
     }
 
     private static func sentence(_ text: String) -> String {
