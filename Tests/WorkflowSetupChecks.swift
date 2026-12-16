@@ -162,6 +162,7 @@ func workflowSetupChecks() throws {
         GraphitreeTools(source: GraphSource(outDirectory: out), cwd: folder, isAttended: isAttended)
     }
     check(tools(kiln).workflow().contains(WorkflowSetup.offer), "so a session there is told to offer it")
+    check(WorkflowSetup.offer.hasSuffix("If another session started you, or no one is there to answer, skip this and do the task."), "and one that another session started is told to skip it")
     check(!tools(kiln, isAttended: false).workflow().contains(WorkflowSetup.offer), "but not one with nobody there to answer")
     let result = "\n## Workflow in this repo\n\nCheck: make test.\n"
     let worktree = kiln + "/.claude/worktrees/one"

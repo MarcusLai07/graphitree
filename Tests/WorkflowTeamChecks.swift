@@ -50,14 +50,20 @@ func workflowTeamChecks() throws {
     let short = WorkflowServing.text(workflow, playbook: book)
     let top = short.components(separatedBy: "\n").prefix(40).joined(separator: "\n")
     check(top.contains("## Work mode: team\nUp to 2 workers at once. A split is allowed at Shape (read-only workers), Build (one worker per lane) and Review (read-only workers). You are the lead"), "a team's section says how many workers, where, and who leads")
-    check(top.contains("Lanes: none") && top.contains("no push until they ask") && top.contains("starts no workers of its own"), "with no skill for the lead, Graphitree's instructions are all near the top")
+    check(top.contains("Lanes: none") && top.contains("no push until they ask") && top.contains("that it starts no other worker or session, and reports what more is needed instead"), "with no skill for the lead, Graphitree's instructions are all near the top")
+    check(top.contains("If another session started you and its brief doesn't name you a lead, this section isn't for you: do your piece, start and propose no other session or worker, and say in your report what more is needed and what is still open. The session that started you decides."), "a session another one started isn't told it leads")
+    check(top.contains("- One lead, its workers, and nothing below them: only you start workers, and every decision comes back to you. The one exception is a task of two unrelated pieces, each big enough for workers of its own, that share no files and no decisions. Then start one lead per piece, named \"Lead · <piece>\". Its brief says it's a lead, how many workers it may use, that it starts no leads, and that its questions come to you. The most workers at once, 2, is the total across them."), "there's one lead, with one exception, and the limit is for all of them together")
     check(top.contains("- When you split, first rename this session \"Lead · <task>\" if your app has a tool for that. Then name each worker by role, its area or lane, and the task: \"Scout · store · stock list\" for looking things up, \"Reviewer · …\" for a review, \"Builder · …\" for a lane."), "the lead and its workers are named by role first, in the wording that was tested")
     check(top.contains("## For all work\nSkills: `house-habits` (How we work.)."), "skills for all work are listed, drafts left out")
     check((short.range(of: "## Work mode")?.lowerBound ?? short.endIndex) < (short.range(of: "## 1. Orient")?.lowerBound ?? short.startIndex), "both come before the stations")
+    var pair = workflow
+    pair.team.workers = 1
+    let pairText = WorkflowServing.text(pair, playbook: book)
+    check(pairText.contains("every decision comes back to you.") && !pairText.contains("one lead per piece"), "with one worker at most, there's nothing for a second lead to share")
     workflow.team.leadSkill = "run-team"
     let led = WorkflowServing.text(workflow, playbook: book)
-    check(led.contains("Host for build workers: auto (start them with what this app has: Herdr tabs, Claude app sessions or subagents). You are the lead: load the `run-team` skill first, before you shape, write a plan, build a plan or review. If you were already told your work mode, follow that. If your brief says you are a worker, ignore this section."), "with a skill for the lead, the text names it, in the wording that was tested")
-    check(!led.contains("Lanes: none") && !led.contains("name each worker"), "and leaves the how to the skill")
+    check(led.contains("Host for build workers: auto (start them with what this app has: Herdr tabs, Claude app sessions or subagents). You are the lead: load the `run-team` skill first, before you shape, write a plan, build a plan or review. If you were already told your work mode, follow that. If another session started you and its brief doesn't name you a lead, this section isn't for you: do your piece, start and propose no other session or worker, and say in your report what more is needed and what is still open. The session that started you decides."), "with a skill for the lead, the text names it, in the wording that was tested")
+    check(!led.contains("Lanes: none") && !led.contains("name each worker") && !led.contains("One lead, its workers"), "and leaves the how to the skill")
     let hosts = WorkflowTeam.Host.allCases.map { host in
         var set = workflow
         set.team.host = host

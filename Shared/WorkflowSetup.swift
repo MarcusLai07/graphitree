@@ -281,7 +281,7 @@ enum WorkflowSetup {
 
     /// What a session in a served repo that isn't set up reads first. The wording is tested with
     /// real sessions, so change it with a test.
-    static let offer = "**This repo isn't set up for the workflow yet.** If you're talking with the owner, offer it once, before you start their first task: ask whether to set this repo up with them now, or go on with the task. On a yes, run `graphitree workflow --setup`, or call `get_workflow` with `setup` true, and follow what it says. On a no, go on with the task and don't bring it up again. If you're a worker with a brief from another session, or no one is there to answer, skip this and do the task."
+    static let offer = "**This repo isn't set up for the workflow yet.** If you're talking with the owner, offer it once, before you start their first task: ask whether to set this repo up with them now, or go on with the task. On a yes, run `graphitree workflow --setup`, or call `get_workflow` with `setup` true, and follow what it says. On a no, go on with the task and don't bring it up again. If another session started you, or no one is there to answer, skip this and do the task."
 
     static let notServed = "This folder isn't in a repo the workflow is served to. The owner can serve it in Graphitree, under Workflow › Repos."
 

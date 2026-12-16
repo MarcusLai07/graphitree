@@ -818,7 +818,9 @@ enum WorkflowServing {
         let lanes = workflow.splitStations.contains { $0.split == .lanes }
         let places = workflow.splitStations.map { "\($0.name) (\($0.split == .read ? "read-only workers" : "one worker per lane"))" }
         let workers = "Up to \(team.workers) worker\(team.workers == 1 ? "" : "s") at once. A split is allowed at \(list(places))."
-        let limits = "If you were already told your work mode, follow that. If your brief says you are a worker, ignore this section."
+        // Tested with real sessions: told only that workers may ignore this, a session that another one
+        // started took itself for a lead and started more.
+        let limits = "If you were already told your work mode, follow that. If another session started you and its brief doesn't name you a lead, this section isn't for you: do your piece, start and propose no other session or worker, and say in your report what more is needed and what is still open. The session that started you decides."
         if let lead {
             let host = lanes ? " Host for build workers: \(team.host.told)." : ""
             return ["## Work mode: team",
@@ -828,7 +830,10 @@ enum WorkflowServing {
                      "\(workers) You are the lead: you decide, check and write, and your workers look things up or build their part. \(limits)",
                      "",
                      "- Split only when it pays: two or more separate areas of about ten files each to look through, a change of more than about a hundred lines to review from several angles, or a plan whose lanes are real work. Otherwise do the work yourself, and don't mention a split.",
-                     "- Workers are subagents, all started in one message. A worker knows nothing of this conversation, so its brief says what to find or build and why, where to look, what to hand back, and that it starts no workers of its own."]
+                     "- Workers are subagents, all started in one message. A worker knows nothing of this conversation, so its brief says what to find or build and why, where to look, what to hand back, and that it starts no other worker or session, and reports what more is needed instead."]
+        // Two leads need a worker each, so with one worker there's no second lead.
+        let leads = team.workers < 2 ? "" : " The one exception is a task of two unrelated pieces, each big enough for workers of its own, that share no files and no decisions. Then start one lead per piece, named \"Lead · <piece>\". Its brief says it's a lead, how many workers it may use, that it starts no leads, and that its questions come to you. The most workers at once, \(team.workers), is the total across them."
+        lines.append("- One lead, its workers, and nothing below them: only you start workers, and every decision comes back to you.\(leads)")
         let roles = (reads ? [("Scout", "looking things up"), ("Reviewer", "a review")] : []) + (lanes ? [("Builder", "a lane")] : [])
         let names = roles.enumerated().map { "\"\($0.element.0) · \($0.offset == 0 ? "store · stock list" : "…")\" for \($0.element.1)" }
         // Tested with real sessions: the lead renamed itself only when told to at the moment it splits.
