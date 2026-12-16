@@ -818,16 +818,17 @@ enum WorkflowServing {
         let lanes = workflow.splitStations.contains { $0.split == .lanes }
         let places = workflow.splitStations.map { "\($0.name) (\($0.split == .read ? "read-only workers" : "one worker per lane"))" }
         let workers = "Up to \(team.workers) worker\(team.workers == 1 ? "" : "s") at once. A split is allowed at \(list(places))."
-        // Tested with real sessions: told only that workers may ignore this, a session that another one
-        // started took itself for a lead and started more.
-        let limits = "If you were already told your work mode, follow that. If another session started you and its brief doesn't name you a lead, this section isn't for you: do your piece, start and propose no other session or worker, and say in your report what more is needed and what is still open. The session that started you decides."
+        // Tested with real sessions: this has to come before "you are the lead" and name the cards. Told
+        // after it, some sessions that another one started still offered more.
+        let started = "If another session started you, you are not the lead, unless its brief names you one. Do your piece and start nothing: no worker, no session, and no card or proposal for one, even where your app invites every session to offer follow-ups. Put what more is needed and what is still open in your report, and the session that started you decides."
+        let limits = "If you were already told your work mode, follow that."
         if let lead {
             let host = lanes ? " Host for build workers: \(team.host.told)." : ""
-            return ["## Work mode: team",
-                    "\(workers)\(host) You are the lead: load the `\(lead)` skill first, before you shape, write a plan, build a plan or review. \(limits)"]
+            return ["## Work mode: team", started, "",
+                    "\(workers)\(host) Otherwise you are the lead: load the `\(lead)` skill first, before you shape, write a plan, build a plan or review. \(limits)"]
         }
-        var lines = ["## Work mode: team",
-                     "\(workers) You are the lead: you decide, check and write, and your workers look things up or build their part. \(limits)",
+        var lines = ["## Work mode: team", started, "",
+                     "\(workers) Otherwise you are the lead: you decide, check and write, and your workers look things up or build their part. \(limits)",
                      "",
                      "- Split only when it pays: two or more separate areas of about ten files each to look through, a change of more than about a hundred lines to review from several angles, or a plan whose lanes are real work. Otherwise do the work yourself, and don't mention a split.",
                      "- Workers are subagents, all started in one message. A worker knows nothing of this conversation, so its brief says what to find or build and why, where to look, what to hand back, and that it starts no other worker or session, and reports what more is needed instead."]
