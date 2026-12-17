@@ -11,7 +11,7 @@ struct GraphView: View {
 
     @AppStorage("graphLayout") private var layout: GraphLayout = .links
     @AppStorage("graphShowsNames") private var showsNames = true
-    @AppStorage(BuildChoice.defaultsKey) private var buildChoice = BuildChoice.automatic
+    @AppStorage(BuildChoice.defaultsKey) private var chatChoice = BuildChoice.automatic
 
     @State private var path: [SceneLevel] = []
     @State private var titles: [String] = []
@@ -49,12 +49,12 @@ struct GraphView: View {
     private var sceneID: String {
         if let askSession {
             let state: String
-            switch askSession.shown {
+            switch askSession.answer {
             case .running: state = "running"
             case .ready(let outcome): state = "ready\(outcome.items.count)"
             case .failed: state = "failed"
             }
-            return "ask|\(askSession.id)|\(askSession.showsWithRules)|\(state)"
+            return "ask|\(askSession.id)|\(state)"
         }
         if let review {
             return "review|\(review.detector.rawValue)|\(currentFinding?.id ?? "done")|\(model.revision)"
@@ -138,6 +138,7 @@ struct GraphView: View {
         ZStack {
             canvas.ignoresSafeArea()
             windowDragStrip
+            if panel == nil, review == nil, askSession == nil, snapshot.overview.nodes == 0 { MapStatusView() }
             if let panel { panelLayer(panel) }
             chrome.ignoresSafeArea()
             if isPaletteOpen {
@@ -152,7 +153,7 @@ struct GraphView: View {
         }
         .background {
             Button("Search or Run a Command", action: openPalette).keyboardShortcut("k").hidden()
-            Button("Find a Node", action: openPalette).keyboardShortcut("f").hidden()
+            Button("Find Something in Your Projects", action: openPalette).keyboardShortcut("f").hidden()
         }
         .onKeyDown(isActive: review != nil && panel == nil && !isPaletteOpen, handleReviewKey)
         .onKeyDown(isActive: askSession != nil && panel == nil && !isPaletteOpen) { event in
@@ -186,28 +187,23 @@ struct GraphView: View {
         case "usage": panel = .usage
         case "workflow": panel = .workflow
         default:
-            // Someone new gets the setup once, before they've saved one or seen it.
-            if !UserDefaults.standard.bool(forKey: "setupSeen") && !model.isSetUp {
-                panel = .build
-            }
+            break
         }
     }
 
-    // MARK: - What builds
+    // MARK: - What the chats use
 
-    private var builderBadge: BuilderBadge {
-        BuilderBadge.current(stored: buildChoice, options: model.aiOptions.map(\.id), health: model.connectionHealth)
+    private var chatBadge: ChatBadge {
+        ChatBadge.current(stored: chatChoice, options: model.aiOptions.map(\.id), health: model.connectionHealth)
     }
 
-    private var builderHelp: String {
-        switch builderBadge {
+    private var chatHelp: String {
+        switch chatBadge {
         case .connect:
-            return "No AI model is connected. Click to connect one."
-        case .codeOnly:
-            return "Rebuilds read code only. Click to pick a model."
+            return "No AI model is connected, so the Playbook and Workflow chats can't answer. Click to connect one."
         case .model(let id, _):
             let problem = model.connectionHealth[id].flatMap { $0.isProblem ? " · \($0.status)" : nil } ?? ""
-            return "\(BuildChoice.name(of: id)) builds the graph\(problem)"
+            return "\(BuildChoice.name(of: id)) answers in the Playbook and Workflow chats\(problem)"
         }
     }
 
@@ -230,11 +226,11 @@ struct GraphView: View {
                 spotlight: spotlightIDs,
                 onEvent: handle
             )
-            .accessibilityLabel("Graph canvas")
+            .accessibilityLabel("Map")
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { canvasFrame = $0 }
             if isLoading { ProgressView() }
             if let failure {
-                ContentUnavailableView("Couldn't Draw the Graph", systemImage: "exclamationmark.triangle", description: Text(failure))
+                ContentUnavailableView("Couldn't Draw the Map", systemImage: "exclamationmark.triangle", description: Text(failure))
                     .background(Palette.ink)
             }
         }
@@ -296,15 +292,13 @@ struct GraphView: View {
                 VStack(spacing: 10) {
                     Spacer(minLength: 0)
                     NavigationRail(
-                        snapshot: snapshot,
                         panel: $panel,
-                        isSetUp: model.isSetUp,
-                        isRebuilding: model.isRebuilding,
-                        hasWaitingPass: model.waitingDocsPass != nil,
-                        builder: builderBadge,
-                        builderHelp: builderHelp
+                        chat: chatBadge,
+                        chatHelp: chatHelp
                     )
-                    legend
+                    if let scene, scene.groups.count >= 2 {
+                        MapLegend(scene: scene, isolated: $isolatedGroup).glassPanel(cornerRadius: 14)
+                    }
                 }
                 .frame(width: Self.sideWidth)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { leftColumnFrame = $0 }
@@ -345,14 +339,8 @@ struct GraphView: View {
             viewControls
             // A narrow window keeps the search box's shortcut and drops its words.
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    cleanGraphPill
-                    searchField(isCompact: false)
-                }
-                HStack(spacing: 8) {
-                    cleanGraphPill
-                    searchField(isCompact: true)
-                }
+                searchField(isCompact: false)
+                searchField(isCompact: true)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
@@ -447,7 +435,7 @@ struct GraphView: View {
                     Image(systemName: option.symbol)
                 }
                 .buttonStyle(ChromeButtonStyle(isOn: !isLocked && layout == option))
-                .help(isLocked ? "Back to the graph as \(option.title)" : option.title)
+                .help(isLocked ? "Back to the map as \(option.title)" : option.title)
                 .accessibilityLabel(option.title)
                 .accessibilityAddTraits(layout == option ? .isSelected : [])
             }
@@ -460,21 +448,21 @@ struct GraphView: View {
                 .help("Zoom in (⌘=)")
             Button("Fit", systemImage: "arrow.up.left.and.arrow.down.right") { fitRequest += 1 }
                 .keyboardShortcut("0")
-                .help("Fit the graph (⌘0)")
+                .help("Fit the map (⌘0)")
             ChromeDivider().padding(.horizontal, 3)
             Button { showsNames.toggle() } label: {
                 Text("Aa").fontWeight(.semibold)
             }
             .buttonStyle(ChromeButtonStyle(isOn: showsNames))
-            .help("Show node names")
+            .help("Show names")
             .accessibilityLabel("Names")
             .accessibilityAddTraits(showsNames ? .isSelected : [])
             Button { showHidden.toggle() } label: {
                 Image(systemName: showHidden ? "eye" : "eye.slash")
             }
             .buttonStyle(ChromeButtonStyle(isOn: showHidden))
-            .help("Show hidden nodes, greyed out")
-            .accessibilityLabel("Show hidden nodes")
+            .help("Show what you've hidden, greyed out")
+            .accessibilityLabel("Show what you've hidden")
             .accessibilityAddTraits(showHidden ? .isSelected : [])
         }
         .labelStyle(.iconOnly)
@@ -484,33 +472,6 @@ struct GraphView: View {
         .background { WindowDragArea() }
         .glassPanel(cornerRadius: 14)
         .fixedSize()
-    }
-
-    /// Short, because the Write button shares the pill once there is something to write.
-    private var cleanStatus: (text: String, colour: Color) {
-        switch snapshot.clean {
-        case .notWritten: return (model.canWriteClean ? "Clean graph" : "Clean graph not written", .secondary)
-        case .upToDate: return ("Clean graph up to date", Palette.jade)
-        case .outOfDate: return ("Clean graph", Palette.gold)
-        }
-    }
-
-    private var cleanGraphPill: some View {
-        HStack(spacing: 8) {
-            Circle().fill(cleanStatus.colour).frame(width: 7, height: 7)
-            Text(cleanStatus.text).font(.callout).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-            if model.canWriteClean {
-                Button("Write") { model.writeCleanGraph() }
-                    .buttonStyle(GoldButtonStyle())
-                    .keyboardShortcut("s")
-                    .help("Write graph.clean.json with your rules applied (⌘S)")
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 42)
-        .background { WindowDragArea() }
-        .glassPanel(cornerRadius: 14)
-        .help("graph.clean.json is your graph with the rules applied. Queries only use it once the graphify query line in CLAUDE.md points at it.")
     }
 
     private func searchField(isCompact: Bool) -> some View {
@@ -529,7 +490,7 @@ struct GraphView: View {
         }
         .buttonStyle(.plain)
         .glassPanel(cornerRadius: 14)
-        .help("Find a node or project, or run a command (⌘K)")
+        .help("Find something in your projects, or run a command (⌘K)")
         .accessibilityLabel("Search or run a command")
     }
 
@@ -551,15 +512,15 @@ struct GraphView: View {
         VStack(alignment: .leading, spacing: 8) {
             if askSession == nil {
                 HStack(spacing: 18) {
-                    vital(snapshot.overview.visibleNodes, "nodes")
-                    vital(snapshot.overview.visibleEdges, "edges")
-                    vital(snapshot.overview.communities, "communities")
+                    vital(model.projects.filter(\.isOnMap).count, "projects")
+                    vital(snapshot.overview.visibleNodes, "items")
+                    vital(snapshot.overview.visibleEdges, "links")
                 }
                 .padding(.horizontal, 4)
             }
             HStack(spacing: 10) {
                 Image(systemName: "sparkles").foregroundStyle(Palette.gold)
-                TextField("Ask the graph: where are payments handled?", text: $askText)
+                TextField("Ask about your projects: where are payments handled?", text: $askText)
                     .textFieldStyle(.plain)
                     .onSubmit { startAsk(askText) }
                     .onExitCommand {
@@ -573,7 +534,7 @@ struct GraphView: View {
                         }
                     }
                     .buttonStyle(SoftButtonStyle())
-                    .help("Back to the graph (Esc)")
+                    .help("Back to the map (Esc)")
                 } else {
                     Button { startAsk(askText) } label: { Image(systemName: "arrow.right") }
                         .buttonStyle(ChromeButtonStyle(isOn: !askText.trimmingCharacters(in: .whitespaces).isEmpty))
@@ -606,10 +567,7 @@ struct GraphView: View {
             if askSession != nil {
                 AnswerPanel(
                     session: Binding(get: { askSession ?? AskSession(question: "") }, set: { askSession = $0 }),
-                    comparison: answerComparison,
-                    suspectHubs: Set((snapshot.findings[.crossProject] ?? []).map(\.anchor)),
-                    open: { jump(toNode: $0) },
-                    writeCleanGraph: { model.writeCleanGraph() }
+                    open: { jump(toNode: $0) }
                 )
                 .frame(maxHeight: .infinity)
                 .glassPanel()
@@ -644,7 +602,9 @@ struct GraphView: View {
             } else {
                 Spacer(minLength: 0)
             }
-            if !isLocked { levelCard }
+            if !isLocked {
+                MapLevelCard(title: titles.last ?? "Map", scene: scene, level: level).glassPanel(cornerRadius: 14)
+            }
         }
     }
 
@@ -653,63 +613,10 @@ struct GraphView: View {
         switch level {
         case .projects where node.id != GraphScene.ringCenterID && GraphScene.ringChild(node.id) == nil:
             return node.id
-        case .communities(let project) where node.id == GraphScene.ringCenterID:
+        case .folders(let project) where node.id == GraphScene.ringCenterID:
             return project
         default:
             return nil
-        }
-    }
-
-    private var levelCard: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(titles.last ?? "Graph").font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-            if let scene {
-                Text(levelSummary(scene)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassPanel(cornerRadius: 14)
-    }
-
-    private func levelSummary(_ scene: GraphScene) -> String {
-        var text = "\(scene.nodes.count.formatted()) \(scene.nodes.count == 1 ? "node" : "nodes") and \(scene.edges.count.formatted()) \(scene.edges.count == 1 ? "link" : "links") drawn."
-        if scene.omittedNodes > 0 { text += " \(scene.omittedNodes.formatted()) smaller nodes aren't drawn." }
-        if !isSymbolLevel { text += " Double-click to open." }
-        return text
-    }
-
-    @ViewBuilder
-    private var legend: some View {
-        if let groups = scene?.groups, groups.count >= 2 {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], alignment: .leading, spacing: 2) {
-                    ForEach(groups) { group in
-                        Button {
-                            isolatedGroup = isolatedGroup == group.id ? nil : group.id
-                        } label: {
-                            HStack(spacing: 7) {
-                                Circle().fill(Palette.series(group.slot)).frame(width: 9, height: 9)
-                                Text(group.label).lineLimit(1).truncationMode(.middle)
-                            }
-                            .font(.caption.weight(isolatedGroup == group.id ? .semibold : .regular))
-                            .foregroundStyle(isolatedGroup == nil || isolatedGroup == group.id ? .primary : .tertiary)
-                            .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("\(group.label): \(group.count.formatted())")
-                        .accessibilityAddTraits(isolatedGroup == group.id ? .isSelected : [])
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 118)
-            .fixedSize(horizontal: false, vertical: true)
-            .glassPanel(cornerRadius: 14)
         }
     }
 
@@ -787,26 +694,14 @@ struct GraphView: View {
 
     /// Opens the level an outline item is drawn on, then selects it and moves the camera onto it.
     private func show(_ kind: OutlineItem.Kind) {
-        let byProjects = path.first == .projects
-        let levels: [SceneLevel]
-        let target: String?
-        switch kind {
-        case .symbol(let id, _, _):
+        if case .symbol(let id, _, _) = kind {
             jump(toNode: id)
             return
-        case .project(let project):
-            levels = byProjects ? [.projects] : [.communities(project: project)]
-            target = byProjects ? project : nil
-        case .community(let project, let community):
-            levels = (byProjects ? [.projects] : []) + [.communities(project: project)]
-            target = GraphIndex.communityKey(community)
-        case .file(let project, let community, let file):
-            levels = (byProjects ? [.projects] : []) + [.communities(project: project), .files(project: project, community: community)]
-            target = file
         }
+        guard let root = path.first, let place = kind.mapPlace(under: root) else { return }
         Task {
             var newTitles: [String] = []
-            for level in levels {
+            for level in place.levels {
                 newTitles.append(await model.title(of: level))
             }
             review = nil
@@ -814,9 +709,9 @@ struct GraphView: View {
             panel = nil
             selectedID = nil
             isolatedGroup = nil
-            path = levels
+            path = place.levels
             titles = newTitles
-            focus = target.map { GraphFocus(id: $0) }
+            focus = place.target.map { GraphFocus(id: $0) }
         }
     }
 
@@ -824,7 +719,7 @@ struct GraphView: View {
     private func jump(toNode id: String) {
         Task {
             guard let location = await model.location(ofNode: id) else {
-                notice = "That node has no source file, so it isn't in the graph's levels. Find it in Folders › Browse."
+                notice = "That isn't in the index any more. Its code has changed, or its project was left out."
                 return
             }
             var newTitles: [String] = []
@@ -871,7 +766,7 @@ struct GraphView: View {
         loadedSceneID = requestedID
         isLoading = false
         if let focus, loaded?.nodes.contains(where: { $0.id == focus.id }) == false {
-            notice = "That node is one of the smaller ones left out of this view."
+            notice = "That isn't drawn here. It's hidden, or one of the smaller ones left out."
             self.focus = nil
         }
     }
@@ -894,12 +789,7 @@ struct GraphView: View {
 
     // MARK: - Ask
 
-    private var answerComparison: AnswerComparison {
-        if askSession?.withRules != nil { return .available }
-        return snapshot.rules.isEmpty ? .noRules : .needsCleanGraph
-    }
-
-    /// Asks graphify as an agent would. With rules and an up-to-date clean graph, it asks both.
+    /// Looks a question's words up in every project, as an AI tool's search does.
     private func startAsk(_ text: String) {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
@@ -908,32 +798,24 @@ struct GraphView: View {
         selectedID = nil
         isolatedGroup = nil
         askText = question
-        var compares = false
-        if case .upToDate = snapshot.clean, !snapshot.rules.isEmpty { compares = true }
-        let session = AskSession(question: question, withRules: compares ? .running : nil)
+        let session = AskSession(question: question)
         askSession = session
         Task {
-            let state = await model.askGraph(question, onCleanGraph: false)
-            if askSession?.id == session.id { askSession?.now = state }
-        }
-        if compares {
-            Task {
-                let state = await model.askGraph(question, onCleanGraph: true)
-                if askSession?.id == session.id { askSession?.withRules = state }
-            }
+            let state = await model.askGraph(question)
+            if askSession?.id == session.id { askSession?.answer = state }
         }
     }
 
     private func loadAnswerScene() {
         let requestedID = sceneID
         guard let askSession else { return }
-        switch askSession.shown {
+        switch askSession.answer {
         case .running:
             return // Keep the current picture under the spinner until the answer arrives.
         case .failed:
             isLoading = false
         case .ready(let outcome):
-            scene = GraphScene.answer(question: askSession.question, found: outcome.answer.found, items: outcome.items, scheme: GraphSource(outDirectory: model.outDirectory).scheme)
+            scene = GraphScene.answer(question: askSession.question, items: outcome.items, scheme: GraphSource(outDirectory: model.outDirectory).scheme)
             loadedSceneID = requestedID
             isLoading = false
             focus = GraphFocus(id: GraphScene.ringCenterID, movesCamera: false)
@@ -995,7 +877,6 @@ struct GraphView: View {
             finding: finding,
             position: (finding.flatMap { current in queue.firstIndex { $0.id == current.id } } ?? 0) + 1,
             remaining: queue.count,
-            canWriteClean: model.canWriteClean,
             actions: ReviewActions(
                 previous: { step(forward: false) },
                 next: { step(forward: true) },
@@ -1003,8 +884,7 @@ struct GraphView: View {
                 keep: { decide(reject: false) },
                 undo: undoDecision,
                 list: { panel = .detector(session.detector) },
-                exit: { review = nil },
-                writeClean: { model.writeCleanGraph() }
+                exit: { review = nil }
             )
         )
     }
@@ -1045,7 +925,7 @@ struct GraphView: View {
                 return PaletteItem(
                     id: "project:\(name)",
                     title: name,
-                    subtitle: "\(item.count.formatted()) nodes",
+                    subtitle: "\(item.count.formatted()) items",
                     symbol: "folder",
                     run: { openProject(name) }
                 )
@@ -1060,7 +940,7 @@ struct GraphView: View {
         selectedID = nil
         isolatedGroup = nil
         Task {
-            let level = SceneLevel.communities(project: name)
+            let level = SceneLevel.folders(project: name)
             let title = await model.title(of: level)
             path = [.projects, level]
             titles = [titles.first ?? "Projects", title]
@@ -1087,30 +967,27 @@ struct GraphView: View {
                 run: { startReview(detector) }
             )
         }
-        if model.canWriteClean {
-            items.append(PaletteItem(id: "write", title: "Write Clean Graph", symbol: "square.and.arrow.down", hint: "⌘S", run: { model.writeCleanGraph() }))
-        }
         if snapshot.canUndo {
             items.append(PaletteItem(id: "undo", title: "Undo Last Decision", symbol: "arrow.uturn.backward", hint: "⌘Z", run: { model.undoLast() }))
         }
         items += [
-            PaletteItem(id: "browse", title: "Browse All Nodes", subtitle: "In Folders", symbol: "list.bullet.indent", run: { review = nil; panel = .folders(.browse) }),
-            PaletteItem(id: "build", title: model.isSetUp ? "Rebuild Graph" : "Set Up and Build", subtitle: "Pick the AI model, what graphify reads and how much AI tools get back, then build", symbol: "hammer", run: { review = nil; askSession = nil; panel = .build }),
+            PaletteItem(id: "browse", title: "Browse", subtitle: "Every project, folder, file and item, in Folders", symbol: "list.bullet.indent", run: { review = nil; panel = .folders(.browse) }),
+            PaletteItem(id: "build", title: "Build", subtitle: "Refresh or rebuild a project's index, and see what's left out", symbol: "hammer", run: { review = nil; askSession = nil; panel = .build }),
             PaletteItem(id: "rules", title: "Show Cleanup Rules", subtitle: "\(snapshot.rules.count.formatted()) saved, listed in Build", symbol: "checklist", run: { review = nil; askSession = nil; panel = .build }),
             PaletteItem(id: "workflow", title: "Workflow", subtitle: "How work moves from idea to production, and prompts for skills", symbol: "point.3.connected.trianglepath.dotted", run: { review = nil; askSession = nil; panel = .workflow }),
-            PaletteItem(id: "folders", title: "Folders", subtitle: "Browse nodes, arrange and back up folders, and tidy up", symbol: "folder", run: { review = nil; askSession = nil; panel = .folders(nil) }),
+            PaletteItem(id: "folders", title: "Folders", subtitle: "Browse your projects, arrange and back up folders, and tidy up", symbol: "folder", run: { review = nil; askSession = nil; panel = .folders(nil) }),
             PaletteItem(id: "insights", title: "Insights", subtitle: "What AI tools asked, what found nothing, jobs with no pick", symbol: "chart.bar.xaxis", run: { review = nil; askSession = nil; panel = .insights }),
-            PaletteItem(id: "map", title: "Map a Folder…", subtitle: "Open or build the graph for any folder", symbol: "folder.badge.plus", run: { isChoosingFolder = true }),
+            PaletteItem(id: "map", title: "Map a Folder…", subtitle: "Open the map of another folder, or make one", symbol: "folder.badge.plus", run: { isChoosingFolder = true }),
             PaletteItem(id: "playbook", title: "Playbook", subtitle: "Chat, libraries, stack and how you work, for AI tools", symbol: "books.vertical", run: { review = nil; askSession = nil; panel = .playbook }),
-            PaletteItem(id: "agents", title: "Set Up AI Models", subtitle: "Pick who builds the graph and connect the apps that ask it", symbol: "brain.head.profile", run: { review = nil; askSession = nil; panel = .agents }),
+            PaletteItem(id: "agents", title: "Set Up AI Models", subtitle: "Connect the AI tools that ask the map, and the model the chats use", symbol: "brain.head.profile", run: { review = nil; askSession = nil; panel = .agents }),
         ]
         items += GraphLayout.allCases.map { option in
             PaletteItem(id: "layout:\(option.rawValue)", title: "Show as \(option.title)", symbol: option.symbol, run: { review = nil; layout = option })
         }
         items += [
             PaletteItem(id: "names", title: showsNames ? "Hide Names" : "Show Names", symbol: "textformat", run: { showsNames.toggle() }),
-            PaletteItem(id: "hidden", title: showHidden ? "Hide Hidden Nodes" : "Show Hidden Nodes", symbol: "eye", run: { showHidden.toggle() }),
-            PaletteItem(id: "fit", title: "Fit Graph", symbol: "arrow.up.left.and.arrow.down.right", hint: "⌘0", run: { fitRequest += 1 }),
+            PaletteItem(id: "hidden", title: showHidden ? "Hide Hidden Items" : "Show Hidden Items", symbol: "eye", run: { showHidden.toggle() }),
+            PaletteItem(id: "fit", title: "Fit the Map", symbol: "arrow.up.left.and.arrow.down.right", hint: "⌘0", run: { fitRequest += 1 }),
         ]
         if titles.count > 1, review == nil {
             items.append(PaletteItem(id: "up", title: "Go Up One Level", symbol: "chevron.up", hint: "⌘↑", run: goUp))
@@ -1120,7 +997,70 @@ struct GraphView: View {
             .map { entry in
                 PaletteItem(id: "graph:\(entry.outDirectory.path)", title: "Switch to \(entry.name)", symbol: "point.3.connected.trianglepath.dotted", run: { model.choose(entry.outDirectory) })
             }
-        items.append(PaletteItem(id: "reload", title: "Reload Graph", symbol: "arrow.clockwise", hint: "⌘R", run: { model.load() }))
+        items.append(PaletteItem(id: "reload", title: "Reload and Refresh", symbol: "arrow.clockwise", hint: "⌘R", run: { model.load() }))
         return items
+    }
+}
+
+/// Where you are on the map, and what's drawn there.
+struct MapLevelCard: View {
+    let title: String
+    let scene: GraphScene?
+    let level: SceneLevel?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+            if let scene, let level {
+                Text(scene.summary(at: level)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// What the map's colours stand for. A click on one dims everything else.
+struct MapLegend: View {
+    let scene: GraphScene
+    @Binding var isolated: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let colouredBy = scene.colouredBy {
+                Text(colouredBy)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 9)
+            }
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], alignment: .leading, spacing: 2) {
+                    ForEach(scene.groups) { group in
+                        Button {
+                            isolated = isolated == group.id ? nil : group.id
+                        } label: {
+                            HStack(spacing: 7) {
+                                Circle().fill(Palette.series(group.slot)).frame(width: 9, height: 9)
+                                Text(group.label).lineLimit(1).truncationMode(.middle)
+                            }
+                            .font(.caption.weight(isolated == group.id ? .semibold : .regular))
+                            .foregroundStyle(isolated == nil || isolated == group.id ? .primary : .tertiary)
+                            .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("\(group.label): \(group.count.formatted())")
+                        .accessibilityAddTraits(isolated == group.id ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 118)
+            .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

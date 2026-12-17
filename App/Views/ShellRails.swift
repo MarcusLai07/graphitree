@@ -2,28 +2,23 @@ import SwiftUI
 
 /// The left rail: the way into every screen that isn't the graph.
 struct NavigationRail: View {
-    let snapshot: WorkspaceSnapshot
+    @Environment(AppModel.self) private var model
     @Binding var panel: ShellPanel?
-    var isSetUp = true
-    var isRebuilding = false
-    var hasWaitingPass = false
-    /// What builds the graph, shown at the end of the AI Models row.
-    var builder: BuilderBadge = .codeOnly
-    var builderHelp = ""
+    /// The model the chats talk to, shown at the end of the AI Models row.
+    var chat: ChatBadge
+    var chatHelp: String
 
     @ObservedObject private var usage = UsageRefresher.shared
 
-    private var data: OverviewData { snapshot.overview }
+    /// When the projects were last brought up to date, going by the latest one.
+    private var refreshedAt: Date? { model.projects.compactMap(\.indexedAt).max() }
 
-    private var builtAgo: String {
+    private var freshness: String {
+        if let project = model.refreshing { return "Refreshing \(project)" }
+        guard let refreshedAt else { return "Not indexed yet" }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
-        return formatter.localizedString(for: data.builtAt, relativeTo: .now)
-    }
-
-    private var displayPath: String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return data.graphPath.hasPrefix(home) ? "~" + data.graphPath.dropFirst(home.count) : data.graphPath
+        return "Refreshed \(formatter.localizedString(for: refreshedAt, relativeTo: .now))"
     }
 
     var body: some View {
@@ -33,21 +28,22 @@ struct NavigationRail: View {
                 row("Workflow", symbol: "point.3.connected.trianglepath.dotted", target: .workflow)
                     .help("How work moves from idea to production, and prompts for skills")
                 row("Folders", symbol: "folder", target: .folders(nil), isOn: isFoldersOpen)
-                    .help("Browse every node, arrange folders and back them up")
-                row("AI Models", symbol: "brain.head.profile", target: .agents) { builderBadge }
-                    .help(builderHelp)
+                    .help("Browse every item, arrange folders and back them up")
+                row("AI Models", symbol: "brain.head.profile", target: .agents) { chatLogo }
+                    .help(chatHelp)
                 row("Usage", symbol: "gauge.with.dots.needle.33percent", target: .usage) { usageBadge }
                     .help(usageHelp)
                 row("Playbook", symbol: "books.vertical", target: .playbook)
                 row("Insights", symbol: "chart.bar.xaxis", target: .insights)
             }
-            Text("Built \(builtAgo)")
+            Text(freshness)
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
                 .padding(.top, 8)
-                .help("\(displayPath), built \(data.builtAt.formatted(date: .abbreviated, time: .shortened))")
+                .truncationMode(.middle)
+                .help("\(AgentGuide.abbreviate(model.graphRoot)). Every project is refreshed when the window opens, and whenever something asks about it.")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 10)
@@ -60,27 +56,26 @@ struct NavigationRail: View {
         return false
     }
 
-    /// Build shows whether it's running, or that the graph still needs its setup.
+    /// Build shows whether it's running, what it waits for, or how many projects failed.
     private var buildRow: some View {
         row("Build", symbol: "hammer", target: .build) {
-            if isRebuilding {
-                ProgressView().controlSize(.mini)
-            } else if hasWaitingPass {
-                Text("Waiting").font(.caption).foregroundStyle(Palette.gold)
-            } else if !isSetUp {
+            let failed = model.projects.filter { $0.state == .failed }.count
+            if model.needsSetup {
                 Text("Set up").font(.caption).foregroundStyle(Palette.gold)
+            } else if model.refreshing != nil {
+                ProgressView().controlSize(.mini)
+            } else if failed > 0 {
+                Text("\(failed) failed").font(.caption).foregroundStyle(Palette.coral)
             }
         }
     }
 
-    /// The logo of whatever builds the graph, with a dot when it needs attention.
+    /// The logo of the model the chats talk to, with a dot when it needs attention.
     @ViewBuilder
-    private var builderBadge: some View {
-        switch builder {
+    private var chatLogo: some View {
+        switch chat {
         case .connect:
             Text("Connect").font(.caption).foregroundStyle(Palette.gold)
-        case .codeOnly:
-            Text("Code only").font(.caption).foregroundStyle(.tertiary)
         case .model(let id, let level):
             ModelLogo(id: id, size: 16, level: level)
         }
@@ -147,12 +142,7 @@ struct HealthBar: View {
     private func count(for detector: Detector) -> Int {
         switch detector {
         case .generated: return data.generatedOrVendoredNodes
-        case .crossProject: return data.suspectCrossEdges
         case .duplicates: return snapshot.count(.duplicates)
-        case .missing: return data.missingFiles
-        case .configLabels: return snapshot.count(.configLabels)
-        case .isolated: return data.isolatedNodes
-        case .noSource: return data.nodesWithoutSource
         }
     }
 
@@ -197,7 +187,7 @@ struct HealthBar: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Graph health")
         .accessibilityValue("\(noisePercent) likely noise")
-        .help("\(data.noiseNodes.formatted()) of \(data.visibleNodes.formatted()) nodes are generated, vendored or from missing files.")
+        .help("\(data.noiseNodes.formatted()) of \(data.visibleNodes.formatted()) items are build output, generated or third-party code.")
     }
 
     /// Starts review mode for a check. Hovering lights up its projects on the map.
@@ -235,12 +225,7 @@ private extension Detector {
     var shortTitle: String {
         switch self {
         case .generated: return "Generated"
-        case .crossProject: return "Cross-project"
         case .duplicates: return "Duplicates"
-        case .missing: return "Missing"
-        case .configLabels: return "Config"
-        case .isolated: return "Isolated"
-        case .noSource: return "No source"
         }
     }
 }

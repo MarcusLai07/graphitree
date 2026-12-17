@@ -1,6 +1,6 @@
 import Foundation
 
-/// A graphify output folder and the project root its `source_file` paths are relative to.
+/// Graphitree's folder, and the folder of projects it's in, which paths start from.
 struct GraphSource: Sendable {
     let outDirectory: URL
     let rootPath: String
@@ -8,7 +8,7 @@ struct GraphSource: Sendable {
 
     init(outDirectory: URL) {
         self.outDirectory = outDirectory
-        rootPath = Self.readRoot(outDirectory: outDirectory)
+        rootPath = outDirectory.deletingLastPathComponent().path
         let isRepo = FileManager.default.fileExists(atPath: rootPath + "/.git")
         if isRepo {
             scheme = ProjectScheme(singleRepoName: (rootPath as NSString).lastPathComponent)
@@ -23,17 +23,6 @@ struct GraphSource: Sendable {
 
     var graphURL: URL { outDirectory.appendingPathComponent("graph.json") }
     var labelsURL: URL { outDirectory.appendingPathComponent(".graphify_labels.json") }
-
-    /// graphify records the build root in `.graphify_root`, sometimes wrapped in quotes.
-    /// Falls back to the output folder's parent.
-    private static func readRoot(outDirectory: URL) -> String {
-        let marker = outDirectory.appendingPathComponent(".graphify_root")
-        if let text = try? String(contentsOf: marker, encoding: .utf8) {
-            let root = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
-            if root.hasPrefix("/") { return root }
-        }
-        return outDirectory.deletingLastPathComponent().path
-    }
 
     /// Where a source file is on disk, or nil if it's gone. A per-repo graph can hold paths
     /// written from a parent folder, like `personal/depot/docs/a.md`, so those check upward too.

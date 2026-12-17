@@ -72,11 +72,17 @@ struct ProjectPlaces: Sendable {
 
     private static func mainFolder(of project: String) -> String { project.split(separator: "/").first.map(String.init) ?? project }
 
-    /// The projects under a root, less the ones its `.graphifyignore` and labels leave out. For what
-    /// goes by the labels alone: starters, skills in other repos, and where notes go.
-    static func projects(root: String, map: FolderMap?) -> [String] {
-        let leftOut = MemoryCopy.leftOutFolders(root: root, map: map)
-        return list(root: root, groups: MemoryCopy.groups(in: map)).filter { project in !leftOut.contains { ("/" + project + "/").hasPrefix($0) } }
+    /// The projects that are left out but still there. A worktree isn't one of them.
+    func leftOutProjects() -> [String] {
+        folders.filter { isLeftOut($0) && WorkflowServing.mainCheckout(of: folder(of: $0).path) == nil }
+    }
+
+    /// The projects and worktrees under a root, less the ones left out. For starters and skills in
+    /// other repos, which go by the labels alone.
+    static func projects(root: String, map: FolderMap?, leftOut: LeftOut) -> [String] {
+        list(root: root, groups: MemoryCopy.groups(in: map)).filter { project in
+            !leftOut.isLeftOut(project) && map?.label(mainFolder(of: project))?.isIncluded != false
+        }
     }
 
     /// Every folder that is a project or a worktree, left out or not.

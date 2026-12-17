@@ -202,30 +202,3 @@ final class GraphRebuilder: @unchecked Sendable {
         }
     }
 }
-
-extension Workspace {
-    /// Reopens after a rebuild, reapplies the rules and refreshes the clean graph.
-    static func reopenAfterRebuild(
-        source: GraphSource,
-        cacheDirectory: URL,
-        nodesBefore: Int,
-        edgesBefore: Int
-    ) throws -> (workspace: Workspace, snapshot: WorkspaceSnapshot, report: RebuildReport) {
-        let workspace = try Workspace(source: source, cacheDirectory: cacheDirectory)
-        var snapshot = try workspace.snapshot()
-        let shouldWrite = !snapshot.rules.isEmpty || snapshot.clean != .notWritten
-        if shouldWrite {
-            try workspace.writeCleanGraph()
-            snapshot = try workspace.snapshot()
-        }
-        let report = RebuildReport(
-            nodesBefore: nodesBefore,
-            edgesBefore: edgesBefore,
-            nodesAfter: snapshot.overview.nodes,
-            edgesAfter: snapshot.overview.edges,
-            orphanedRules: snapshot.rules.filter(\.isOrphaned).count,
-            wroteCleanGraph: shouldWrite
-        )
-        return (workspace, snapshot, report)
-    }
-}

@@ -1008,6 +1008,7 @@ enum PlaybookFile {
     /// where the docs pass turns it into nodes like any other doc.
     static let graphFolder = "playbook"
     static let graphCopyDefaultsKey = "playbookInGraph"
+    private static let graphCopyMark = "<!-- A copy of graphify-out/"
 
     static func graphCopyURL(root: String) -> URL {
         URL(fileURLWithPath: root, isDirectory: true)
@@ -1026,7 +1027,7 @@ enum PlaybookFile {
 
     static func graphCopy(_ playbook: Playbook) -> String {
         let body = markdown(playbook).components(separatedBy: "\n").dropFirst().joined(separator: "\n")
-        return "<!-- A copy of graphify-out/\(markdownName) that Graphitree keeps here so graphify adds it to the knowledge graph. Edit it in Graphitree's Playbook panel: changes made here are overwritten. -->\n" + body
+        return graphCopyMark + "\(markdownName) that Graphitree keeps here so graphify adds it to the knowledge graph. Edit it in Graphitree's Playbook panel: changes made here are overwritten. -->\n" + body
     }
 
     /// Writes the copy only when it changed, so its date says when the playbook last changed.
@@ -1041,9 +1042,11 @@ enum PlaybookFile {
         return true
     }
 
-    /// Takes the copy out, and its folder when nothing else is in it.
+    /// Takes the copy out, and its folder when nothing else is in it. A file of that name that isn't
+    /// Graphitree's copy stays.
     static func removeGraphCopy(root: String) {
         let url = graphCopyURL(root: root)
+        guard (try? String(contentsOf: url, encoding: .utf8))?.hasPrefix(graphCopyMark) == true else { return }
         try? FileManager.default.removeItem(at: url)
         let folder = url.deletingLastPathComponent()
         if let rest = try? FileManager.default.contentsOfDirectory(atPath: folder.path), rest.allSatisfy({ $0 == ".DS_Store" }) {

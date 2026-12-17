@@ -39,7 +39,6 @@ struct MoveSheet: View {
             check: check?.request == request ? check : nil,
             switchRemote: $switchRemote,
             isMoving: isMoving,
-            docsLine: check.map(docsLine) ?? nil,
             onCancel: { dismiss() },
             onMove: { Task { await move() } }
         )
@@ -50,22 +49,6 @@ struct MoveSheet: View {
             let found = await model.checkMove(request, arrangement: arrangement)
             if found.request == request { check = found }
         }
-    }
-
-    private func docsLine(_ check: MoveCheck) -> String? {
-        guard !check.docs.isEmpty else { return nil }
-        let files = check.docs.files.count
-        let tokens: Int
-        if let docs = model.docsPass() {
-            tokens = model.docsCost(check.docs, docs: docs).totalTokens
-        } else {
-            tokens = check.docs.contentTokens
-        }
-        return "The next docs pass reads its \(files) doc\(files == 1 ? "" : "s") again, about \(Self.short(tokens)) tokens: graphify's cache is keyed by each file's path. Until then the graph has its code but not what AI read from its docs."
-    }
-
-    static func short(_ tokens: Int) -> String {
-        tokens >= 1_000_000 ? String(format: "%.1fM", Double(tokens) / 1_000_000) : tokens >= 1_000 ? "\(tokens / 1_000)k" : "\(tokens)"
     }
 
     private func move() async {
@@ -87,7 +70,6 @@ struct MoveSheetBody: View {
     let check: MoveCheck?
     @Binding var switchRemote: Bool
     let isMoving: Bool
-    let docsLine: String?
     let onCancel: () -> Void
     let onMove: () -> Void
 
@@ -157,9 +139,6 @@ struct MoveSheetBody: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
-                        }
-                        if let docsLine {
-                            section("Cost") { item(docsLine, symbol: "sparkles", colour: Palette.gold) }
                         }
                         section("Up to you") {
                             ForEach(check.yours, id: \.self) { item($0, symbol: "info.circle", colour: .secondary) }

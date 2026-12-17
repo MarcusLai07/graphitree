@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Playbook's first tab: a chat with the model that builds the graph. It researches libraries
+/// The Playbook's first tab: a chat with the model picked in AI Models. It researches libraries
 /// and the stack, and suggests changes that wait here until the person applies them.
 struct PlaybookChatView: View {
     @Environment(AppModel.self) private var model
@@ -147,7 +147,7 @@ struct PlaybookChatView: View {
         let overhead: Int
         if case .success(let engine) = model.chatEngine(), case .claudeCode = engine.backend { overhead = 45_000 } else { overhead = 3_000 }
         let tokens = learning.digest.count / 4 + overhead
-        return "Sends \(learning.messages.formatted()) of your own messages from the last \(AppModel.insightDays) days to \(engineName): about \(BuildView.tokens(tokens)) tokens. Tool output and pasted files aren't included, and anything that looks like a key, token or password is taken out first. It suggests notes and picks without private details, and nothing is saved until you apply them."
+        return "Sends \(learning.messages.formatted()) of your own messages from the last \(AppModel.insightDays) days to \(engineName): about \(TokenCount.short(tokens)) tokens. Tool output and pasted files aren't included, and anything that looks like a key, token or password is taken out first. It suggests notes and picks without private details, and nothing is saved until you apply them."
     }
 
     // MARK: - Conversation
@@ -155,7 +155,7 @@ struct PlaybookChatView: View {
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Ask about libraries, your stack or how you work").font(.title3.weight(.semibold))
-            Text("It sees your playbook and what your projects use. When it suggests a change, nothing is saved until you apply it. Saved changes go into the guide and the knowledge graph, so every AI tool sees them.")
+            Text("It sees your playbook and what your projects use. When it suggests a change, nothing is saved until you apply it. Saved changes go into the guide, so every AI tool sees them.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -375,5 +375,12 @@ struct PlaybookChatView: View {
         guard !model.isChatting else { return }
         model.sendChat(text, playbook: playbook, scan: scan)
         draft = ""
+    }
+}
+
+enum TokenCount {
+    /// Such as `120k`.
+    static func short(_ count: Int) -> String {
+        count >= 1_000_000 ? String(format: "%.1fM", Double(count) / 1_000_000) : count >= 1_000 ? "\(count / 1_000)k" : "\(count)"
     }
 }

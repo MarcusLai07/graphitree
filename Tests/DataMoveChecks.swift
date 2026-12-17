@@ -395,6 +395,10 @@ extension OldFolder {
         let note = home.appendingPathComponent(".claude/projects/-made-up/memory/cart.md")
         try write("The cart holds lines.\n", note.lastPathComponent, in: note.deletingLastPathComponent())
         try write("\(MemoryCopy.marker): ~/.claude/projects/-made-up/memory/cart.md. -->\nThe cart holds lines.\n", "ai-memory/work/shop/cart.md", in: root)
+        // The copy of the Playbook that graphify read.
+        var copied = Playbook()
+        copied.habits["always"] = "Plain words."
+        try PlaybookFile.writeGraphCopy(copied, root: root.path)
         // Two repos the workflow is served to. One of them has gone since.
         for project in ["work/shop", "home/gone"] { try madeUpGit(makeFolder(project), "init", "-q") }
         let requests = [WorkflowServing.Request(path: at("work/shop"), project: "work/shop", purpose: .work), WorkflowServing.Request(path: at("home/gone"), project: "home/gone", purpose: .personal)]
@@ -456,13 +460,15 @@ func dataMoveChecks() throws {
     check(everything(in: old) == oldBefore, "the old folder is left exactly as it was")
 
     var copied = own(new), kept = ownBefore
+    // The list of what's left out is made by the move, where there's none yet.
+    copied.removeValue(forKey: "left-out.json")
     let logged = copied.removeValue(forKey: "curation.jsonl"), logBefore = kept.removeValue(forKey: "curation.jsonl")
     expectEqual(copied.keys.sorted(), kept.keys.sorted(), "every file of Graphitree's is copied")
     check(copied == kept, "the same to the byte")
     let newLog = String(decoding: Data(base64Encoded: logged ?? "") ?? Data(), as: UTF8.self), oldLog = String(decoding: Data(base64Encoded: logBefore ?? "") ?? Data(), as: UTF8.self)
     check(!oldLog.isEmpty && newLog.hasPrefix(oldLog) && newLog.contains("work/shop|src/cart/cart.ts|function|legacyTotal"), "and the decisions are added to")
     expectEqual(pick(new), pickBefore, "the Playbook answers the same")
-    expectEqual(Set(try manager.contentsOfDirectory(atPath: new.path)).subtracting(DataFolder.ownFiles(in: new)), ["graphitree.json", "left-out.json", "move-report.json"], "and nothing of graphify's came along")
+    expectEqual(Set(try manager.contentsOfDirectory(atPath: new.path)).subtracting(DataFolder.ownFiles(in: new)), ["graphitree.json", "move-report.json"], "and nothing of graphify's came along")
 
     expectEqual(report.moved, DataFolder.ownFiles(in: old), "the report says what moved")
     expectEqual(report.leftOut, 2, "how many left-out paths came along")
@@ -492,6 +498,7 @@ func dataMoveChecks() throws {
 
     check(!exists(made.root.appendingPathComponent("ai-memory")), "Graphitree's copies of memory notes go")
     check(exists(home.appendingPathComponent(".claude/projects/-made-up/memory/cart.md")), "and Claude's originals stay")
+    check(!exists(made.root.appendingPathComponent("playbook")), "the copy of the Playbook that graphify read goes too")
 
     // MARK: Again
 
@@ -621,6 +628,14 @@ private func oddMoveChecks(_ base: URL, home: URL) throws {
     let stale = try DataMove.run(from: elsewhere.old, root: elsewhere.root, index: index, now: anOldDate)
     expectEqual(stale.report.leftOut, 2, "what's left out is carried from beside the folder, wherever graphify thinks it is")
     expectEqual(stale.report.problems.count, 2, "with the same things to look at")
+
+    // Something was left out in Graphitree before the folder moved.
+    let listed = try fresh("listed")
+    _ = try LeftOut.change(in: GraphSource(outDirectory: listed.old), adding: [.init(project: "home/notes", pattern: "/drafts/")])
+    let whole = LeftOut.load(from: listed.old)
+    let withList = try move(listed)
+    expectEqual(LeftOut.load(from: listed.new), whole, "a list that's Graphitree's own already comes along as it is")
+    check(withList.text.contains("What you left out: left-out.json") && !withList.text.contains(".graphifyignore"), "and the report doesn't say it came from graphify's")
 
     // The Playbook is a link to somewhere else.
     let linked = try fresh("linked")

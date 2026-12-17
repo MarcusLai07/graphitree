@@ -488,28 +488,6 @@ enum FolderScan {
     }
 }
 
-// MARK: - What labels change
-
-enum FolderIgnore {
-    /// The `.graphifyignore` line that leaves a folder out.
-    static func line(for path: String) -> String { SourcePath.ignoreLine(for: path.hasSuffix("/") ? path : path + "/") }
-
-    /// Lines to add for folders left out, and lines to take away for folders included again.
-    static func changes(for labels: [FolderLabel]) -> (add: [String], remove: [String]) {
-        (labels.filter { !$0.isIncluded }.map { line(for: $0.path) }, labels.filter(\.isIncluded).map { line(for: $0.path) })
-    }
-}
-
-extension IgnoreFile {
-    /// Takes out exact lines. Comments and everything else stay.
-    static func removing(_ lines: [String], from text: String) -> String {
-        let unwanted = Set(lines.map { $0.trimmingCharacters(in: .whitespaces) })
-        guard !unwanted.isEmpty else { return text }
-        let kept = text.components(separatedBy: "\n").filter { !unwanted.contains($0.trimmingCharacters(in: .whitespaces)) }
-        return kept.joined(separator: "\n")
-    }
-}
-
 // MARK: - Tidy-up tips
 
 struct TidyTip: Identifiable, Hashable, Sendable {
@@ -517,7 +495,7 @@ struct TidyTip: Identifiable, Hashable, Sendable {
         case label(path: String, purpose: FolderPurpose)
         /// Move these top-level items into one of these folders, after the person picks and confirms.
         case move(paths: [String], destinations: [String])
-        /// Leave these repos out of the graph through `.graphifyignore`.
+        /// Leave these repos out of the index.
         case leaveOut(paths: [String])
         /// Show these top-level items in Finder, for the person to deal with.
         case reveal(paths: [String])
@@ -571,14 +549,13 @@ enum TidyTips {
     static let staleAfter: TimeInterval = 365 * 24 * 3600
 
     /// `root` lets a tip check the destination for a file that's already there.
-    static func tips(scan: FolderScanResult, labels: [FolderLabel], ignored: Set<String>, root: String? = nil, now: Date = .now) -> [TidyTip] {
+    static func tips(scan: FolderScanResult, labels: [FolderLabel], leftOut: LeftOut = LeftOut(lines: []), root: String? = nil, now: Date = .now) -> [TidyTip] {
         var tips: [TidyTip] = []
         let byPath = Dictionary(labels.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let groups = labels.filter(\.holdsProjects).map(\.path)
         // Somewhere to put things: groups and plain folders, never someone's repo or Graphitree's playbook copy.
         let mainFolders = scan.folders.filter { $0.repo == nil && $0.path != PlaybookFile.graphFolder }.map(\.path)
         let projects = scan.folders.flatMap { $0.children.map(\.path) }
-        func isIgnored(_ path: String) -> Bool { ignored.contains(FolderIgnore.line(for: path)) }
         func when(_ date: Date) -> String { date.formatted(.dateTime.month(.abbreviated).year()) }
 
         // Loose files, grouped by the project their name points at.
@@ -592,7 +569,7 @@ enum TidyTips {
                 tips.append(TidyTip(
                     id: "loose", symbol: "doc.badge.ellipsis",
                     title: "\(count) at the top level",
-                    detail: "\(files.joined(separator: ", ")). Files outside any folder show up as projects of their own. Move them into the folder they belong to.",
+                    detail: "\(files.joined(separator: ", ")). Files outside a project aren't in the index. Move them into the folder they belong to.",
                     action: .move(paths: files, destinations: mainFolders)
                 ))
             } else {
@@ -602,7 +579,7 @@ enum TidyTips {
                     tips.append(TidyTip(
                         id: "copies:\(destination)", symbol: "doc.on.doc",
                         title: files.count == 1 ? "\(files[0]) is a copy of one in \(places.sorted().joined(separator: ", "))" : "\(files.count) loose files are copies of ones in \(places.sorted().joined(separator: ", "))",
-                        detail: "\(files.joined(separator: ", ")). The graph reads both copies.",
+                        detail: "\(files.joined(separator: ", ")). Only the copy inside the project is in the index.",
                         action: .reveal(paths: files),
                         subject: .copies(Dictionary(uniqueKeysWithValues: zip(files, copies.map { destination + "/" + $0 })))
                     ))
@@ -612,7 +589,7 @@ enum TidyTips {
                 tips.append(TidyTip(
                     id: "loose:\(destination)", symbol: "doc.badge.arrow.up",
                     title: "\(count) look\(files.count == 1 ? "s" : "") like \(files.count == 1 ? "it belongs" : "they belong") in \(destination)",
-                    detail: "\(files.joined(separator: ", ")) sit\(files.count == 1 ? "s" : "") at the top level. Moving \(files.count == 1 ? "it" : "them") puts \(files.count == 1 ? "it" : "them") with the project in the graph.\(note)",
+                    detail: "\(files.joined(separator: ", ")) sit\(files.count == 1 ? "s" : "") at the top level, outside any project. Moving \(files.count == 1 ? "it" : "them") puts \(files.count == 1 ? "it" : "them") with \(files.count == 1 ? "its" : "their") project.\(note)",
                     action: .move(paths: files, destinations: [destination] + mainFolders)
                 ))
             }
@@ -626,7 +603,7 @@ enum TidyTips {
                 tips.append(TidyTip(
                     id: "others:\(folder.path)", symbol: "person.2",
                     title: "\(folder.path) isn't yours",
-                    detail: "You've never committed to it.\(owner) Labelling it Reference leaves it out of the graph, so AI tools don't mistake it for your code.",
+                    detail: "You've never committed to it.\(owner) Labelling it Reference leaves it out of the index, so AI tools don't mistake it for your code.",
                     action: .label(path: folder.path, purpose: .reference),
                     subject: .notYours(paths: [folder.path])
                 ))
@@ -636,25 +613,25 @@ enum TidyTips {
                 tips.append(TidyTip(
                     id: "stale:\(folder.path)", symbol: "clock.arrow.circlepath",
                     title: "\(folder.path) hasn't changed since \(when(active))",
-                    detail: "Labelling it Archive leaves it out of the graph. Its files stay where they are.",
+                    detail: "Labelling it Archive leaves it out of the index. Its files stay where they are.",
                     action: .label(path: folder.path, purpose: .archive),
                     subject: .stale(paths: [folder.path], topLevel: true)
                 ))
             }
             // Repos inside a group that aren't the person's, or haven't moved in a year.
-            let others = folder.children.filter { $0.hasOwnCommits == false && !isIgnored($0.path) }.map(\.path)
+            let others = folder.children.filter { $0.hasOwnCommits == false && !leftOut.isLeftOut($0.path) }.map(\.path)
             if !others.isEmpty, label?.isIncluded != false {
                 tips.append(TidyTip(
                     id: "others-in:\(folder.path)", symbol: "person.2",
                     title: "\(others.count) repo\(others.count == 1 ? "" : "s") in \(folder.path)/ \(others.count == 1 ? "has" : "have") no commits from you",
-                    detail: "\(others.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")). If \(others.count == 1 ? "it's" : "they're") someone else's code, leaving \(others.count == 1 ? "it" : "them") out keeps the graph to your own work.",
+                    detail: "\(others.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")). If \(others.count == 1 ? "it's" : "they're") someone else's code, leaving \(others.count == 1 ? "it" : "them") out keeps answers to your own work.",
                     action: .leaveOut(paths: others),
                     subject: .notYours(paths: others)
                 ))
             }
             let stale = folder.children.filter { child in
                 guard let active = child.lastActive, child.hasOwnCommits != false else { return false }
-                return now.timeIntervalSince(active) > staleAfter && !isIgnored(child.path)
+                return now.timeIntervalSince(active) > staleAfter && !leftOut.isLeftOut(child.path)
             }.map(\.path)
             if !stale.isEmpty, label?.isIncluded != false {
                 tips.append(TidyTip(
@@ -683,7 +660,7 @@ enum TidyTips {
             tips.append(TidyTip(
                 id: "twice:\(remote)", symbol: "doc.on.doc",
                 title: "\(clones.map(\.path).joined(separator: " and ")) are the same repo",
-                detail: "Both are clones of \(remote). The graph reads both, so AI tools see every file twice.",
+                detail: "Both are clones of \(remote). The index has both, so a search finds everything twice.",
                 action: .leaveOut(paths: Array(clones.dropFirst().map(\.path))),
                 subject: .clones(paths: clones.map(\.path), remote: remote)
             ))
@@ -718,7 +695,7 @@ enum TidyTips {
         return text
     }
 
-    /// The project a loose file's name points at, such as `personal/shop-oms` for `oms-erd-draft.pdf`.
+    /// The project a loose file's name points at, such as `personal/shop-oms` for `oms-sketch.pdf`.
     static func likelyHome(of file: String, projects: [String]) -> String? {
         let stem = (file as NSString).deletingPathExtension.lowercased()
         let words = stem.split(whereSeparator: { "-_ .".contains($0) }).map(String.init).filter { $0.count >= 3 }

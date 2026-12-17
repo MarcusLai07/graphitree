@@ -10,8 +10,22 @@ struct ProjectRefresher {
     var leftOut: LeftOut
 
     /// `project` is its path from the graph's root, such as `work/shop`.
-    func refresh(_ project: String, at folder: URL, rebuild: Bool = false, wait: TimeInterval = 20) -> ProjectIndex.Refresh {
-        refresh(project, at: folder, rebuild: rebuild, wait: wait, firstWait: 120)
+    func refresh(_ project: String, at folder: URL, rebuild: Bool = false, wait: TimeInterval = 20, firstWait: TimeInterval = 120) -> ProjectIndex.Refresh {
+        let own = ProjectIndex(folder: folder, program: program, locks: locks)
+        let result = own.refresh(leftOut: leftOut.patterns(for: project), rebuild: rebuild, wait: wait, firstWait: firstWait)
+        switch result {
+        case .ready, .noCode:
+            copy(project, own)
+        case .old(_, let why):
+            // The last index can be newer than the copy, when it was refreshed from a sandbox.
+            copy(project, own)
+            markFailed(project, why)
+        case .failed(let why):
+            markFailed(project, why)
+        case .stillIndexing:
+            break
+        }
+        return result
     }
 
     /// Refreshes projects in order, until `within` seconds have passed. One refreshed less than
@@ -37,7 +51,7 @@ struct ProjectRefresher {
                 copy(project, own)
                 continue
             }
-            let result = refresh(project, at: folder, rebuild: false, wait: min(left, 20), firstWait: min(left, 120))
+            let result = refresh(project, at: folder, wait: min(left, 20), firstWait: min(left, 120))
             onEach(project, result)
             switch result {
             case .stillIndexing, .old(_, why: ProjectIndex.tookTooLong): notReached.append(project)
@@ -45,24 +59,6 @@ struct ProjectRefresher {
             }
         }
         return notReached
-    }
-
-    private func refresh(_ project: String, at folder: URL, rebuild: Bool, wait: TimeInterval, firstWait: TimeInterval) -> ProjectIndex.Refresh {
-        let own = ProjectIndex(folder: folder, program: program, locks: locks)
-        let result = own.refresh(leftOut: leftOut.patterns(for: project), rebuild: rebuild, wait: wait, firstWait: firstWait)
-        switch result {
-        case .ready, .noCode:
-            copy(project, own)
-        case .old:
-            // The last index can be newer than the copy, when it was refreshed from a sandbox.
-            copy(project, own)
-            markFailed(project)
-        case .failed:
-            markFailed(project)
-        case .stillIndexing:
-            break
-        }
-        return result
     }
 
     /// Copies a project in from its own index. When only its date moved on, only that is written.
@@ -78,11 +74,11 @@ struct ProjectRefresher {
             } else {
                 try index.store(database.items(project: project).leavingOut(leftOut.patterns(for: project)), stamp: stamp, at: date, rules: rules, codegraphVersion: database.codegraphVersion())
             }
-        } catch { markFailed(project) }
+        } catch { markFailed(project, error.localizedDescription) }
     }
 
     /// In a sandbox this can't be written either. The last copy then stays, with its date.
-    private func markFailed(_ project: String) { try? index.mark(project, .failed, at: .now) }
+    private func markFailed(_ project: String, _ why: String) { try? index.mark(project, .failed, at: .now, problem: why) }
 
     private func isCopied(_ project: String, _ own: ProjectIndex) -> Bool {
         do {

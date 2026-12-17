@@ -1,12 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// Tidy Up: what's on disk that muddies the graph (copies, second clones, other people's repos,
+/// Tidy Up: what's on disk that muddies answers (copies, second clones, other people's repos,
 /// work untouched for a year) with what to keep, what can go, and why. Nothing is deleted until the
 /// person confirms that one item, and a repo is offered only when nothing in it would be lost.
 struct TidyView: View {
     @Environment(AppModel.self) private var model
-    let openBuild: () -> Void
 
     private struct PendingMove: Identifiable {
         let paths: [String]
@@ -30,13 +29,12 @@ struct TidyView: View {
     }
 
     @State private var scan: FolderScanResult?
-    @State private var labels: [FolderLabel] = []
-    @State private var ignored: Set<String> = []
+    @State private var arrangement: Arrangement?
+    @State private var leftOut = LeftOut(lines: [])
     /// What git says about each repo a suggestion names, by its path from the root.
     @State private var checks: [String: RepoCheck] = [:]
     @State private var copies: [String: TidyAdvice.CopyVerdict] = [:]
     @State private var message: String?
-    @State private var needsRebuild = false
     @State private var pendingMove: PendingMove?
     @State private var trashing: Trashing?
     @State private var removingWorktree: Worktree?
@@ -44,6 +42,7 @@ struct TidyView: View {
     @AppStorage("dismissedTidyTips") private var dismissedRaw = ""
 
     private var root: String { model.graphRoot }
+    private var labels: [FolderLabel] { arrangement?.labels ?? [] }
     private var dismissed: Set<String> { Set(dismissedRaw.split(separator: "\n").map(String.init)) }
 
     private var repos: [String: RepoInfo] {
@@ -58,7 +57,7 @@ struct TidyView: View {
     /// Suggestions still open: not dismissed, with at least one repo or file the person hasn't kept.
     private var tips: [TidyTip] {
         guard let scan else { return [] }
-        return TidyTips.tips(scan: scan, labels: labels, ignored: ignored, root: root).filter { $0.isOpen(dismissed: dismissed) }
+        return TidyTips.tips(scan: scan, labels: labels, leftOut: leftOut, root: root).filter { $0.isOpen(dismissed: dismissed) }
     }
 
     var body: some View {
@@ -91,7 +90,7 @@ struct TidyView: View {
             Button("Move") { perform(move) }
             Button("Cancel", role: .cancel) {}
         } message: { move in
-            Text("\(move.paths.joined(separator: ", ")) will move into \(AgentGuide.abbreviate((root as NSString).appendingPathComponent(move.destination))). Editors or terminals open in \(move.paths.count == 1 ? "it" : "them") will lose track. You can undo the move here, and the next rebuild picks up the new place.")
+            Text("\(move.paths.joined(separator: ", ")) will move into \(AgentGuide.abbreviate((root as NSString).appendingPathComponent(move.destination))). Editors or terminals open in \(move.paths.count == 1 ? "it" : "them") will lose track. You can undo the move here.")
         }
         .alert(
             trashing.map { "Move \($0.paths.count == 1 ? ($0.paths[0] as NSString).lastPathComponent : "\($0.paths.count) items") to the Trash?" } ?? "",
@@ -130,11 +129,7 @@ struct TidyView: View {
                 }
             }
             if let message {
-                HStack(spacing: 8) {
-                    Text(message).font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    if needsRebuild { Button("Open Build", action: openBuild).buttonStyle(SoftButtonStyle()) }
-                }
+                Text(message).font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
             }
             if !trashed.isEmpty {
                 HStack {
@@ -288,11 +283,11 @@ struct TidyView: View {
                 if archives {
                     Button("Archive") { Task { await archive(path) } }
                         .buttonStyle(SoftButtonStyle())
-                        .help("Label it Archive: it stays on disk, out of the graph")
+                        .help("Label it Archive: it stays on disk, out of the index")
                 } else if isInGraph(path) {
-                    Button("Leave Out") { leaveOut([path]) }
+                    Button("Leave Out") { Task { await leaveOut([path]) } }
                         .buttonStyle(SoftButtonStyle())
-                        .help("Keep it on disk, out of the graph")
+                        .help("Keep it on disk, out of the index")
                 }
                 if let check, check.canDelete, isRepo {
                     if check.isWorktree, let main = repos[path]?.worktreeOf {
@@ -366,7 +361,7 @@ struct TidyView: View {
         case .reveal(let paths):
             Button("Show in Finder") { reveal(paths) }.buttonStyle(SoftButtonStyle())
         case .leaveOut(let paths):
-            Button("Leave Out") { leaveOut(paths) }.buttonStyle(SoftButtonStyle())
+            Button("Leave Out") { Task { await leaveOut(paths) } }.buttonStyle(SoftButtonStyle())
         }
     }
 
@@ -377,7 +372,7 @@ struct TidyView: View {
     private func isInGraph(_ path: String) -> Bool {
         let top = String(path.split(separator: "/").first ?? Substring(path))
         if labels.first(where: { $0.path == top })?.isIncluded == false { return false }
-        return !ignored.contains(FolderIgnore.line(for: path))
+        return !leftOut.isLeftOut(path)
     }
 
     private func absolute(_ path: String) -> String { (root as NSString).appendingPathComponent(path) }
@@ -392,31 +387,29 @@ struct TidyView: View {
         NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: absolute($0)) })
     }
 
-    private func leaveOut(_ paths: [String]) {
-        if let failure = model.leaveOut(paths) {
-            message = "Couldn't change .graphifyignore: \(failure)"
+    private func leaveOut(_ paths: [String]) async {
+        if let failure = await model.leaveOut(paths.map(LeftOut.whole)) {
+            message = "Couldn't leave \(paths.count == 1 ? "it" : "them") out: \(failure)"
         } else {
-            message = "Left out \(paths.joined(separator: ", ")). Rebuild with Allow a Smaller Graph on to take \(paths.count == 1 ? "it" : "them") out."
-            needsRebuild = true
-            ignored = model.ignoredPatterns()
+            message = "Left out \(paths.joined(separator: ", ")). \(paths.count == 1 ? "It stays" : "They stay") on disk. Put \(paths.count == 1 ? "it" : "them") back in Build."
+            await load()
         }
     }
 
-    /// Labels a main folder, and saves the labels straight away: a tidy-up is one decision.
+    /// Labels a main folder, and saves it straight away: a tidy-up is one decision.
     private func relabel(_ path: String, as purpose: FolderPurpose) async {
         let kinds = model.folderMap()?.kinds ?? FolderPurpose.defaults
-        guard let index = labels.firstIndex(where: { $0.path == path }), kinds.contains(where: { $0.id == purpose.id }) else {
+        guard let arrangement, let index = labels.firstIndex(where: { $0.path == path }), kinds.contains(where: { $0.id == purpose.id }) else {
             message = "\(purpose.title) isn't one of your labels any more. Add it back in Arrange › Labels."
             return
         }
-        var updated = labels
-        updated[index].purpose = kinds.resolve(purpose)
-        updated[index].isIncluded = !updated[index].purpose.isLeftOutByDefault
-        if let failure = await model.saveFolders(updated) {
+        var updated = arrangement
+        updated.labels[index].purpose = kinds.resolve(purpose)
+        updated.labels[index].isIncluded = !updated.labels[index].purpose.isLeftOutByDefault
+        if let failure = await model.saveArrangement(updated, from: arrangement) {
             message = failure
         } else {
-            message = "Labelled \(path) \(updated[index].purpose.title)."
-            needsRebuild = !updated[index].isIncluded
+            message = "Labelled \(path) \(updated.labels[index].purpose.title)." + (updated.labels[index].isIncluded ? "" : " It stays on disk, out of the index.")
             await load()
         }
     }
@@ -427,7 +420,7 @@ struct TidyView: View {
         if let archive = kinds.first(where: { $0.id == FolderPurpose.archive.id }) ?? kinds.first(where: \.isLeftOutByDefault) {
             await relabel(path, as: archive)
         } else {
-            leaveOut([path])
+            await leaveOut([path])
         }
     }
 
@@ -446,9 +439,9 @@ struct TidyView: View {
         }
         guard !moved.isEmpty else { return }
         trashed = moved
-        let inGraph = paths.filter(isInGraph)
-        message = "Moved \(moved.map { $0.original.lastPathComponent }.joined(separator: ", ")) to the Trash." + (inGraph.isEmpty ? "" : " Rebuild to take \(inGraph.count == 1 ? "it" : "them") out of the graph.")
-        needsRebuild = !inGraph.isEmpty
+        message = "Moved \(moved.map { $0.original.lastPathComponent }.joined(separator: ", ")) to the Trash."
+        // What's gone leaves the index.
+        model.refreshAll()
         Task { await load() }
     }
 
@@ -463,6 +456,7 @@ struct TidyView: View {
         }
         message = "Put back \(trashed.map { $0.original.lastPathComponent }.joined(separator: ", "))."
         trashed = []
+        model.refreshAll()
         Task { await load() }
     }
 
@@ -471,7 +465,6 @@ struct TidyView: View {
         let result = try? ProcessRunner.run("/usr/bin/git", ["-C", main, "worktree", "remove", absolute(worktree.path)], timeout: 60)
         if result?.status == 0 {
             message = "Removed the worktree \(worktree.path). Its branch stays in \(worktree.main)."
-            needsRebuild = isInGraph(worktree.path)
         } else {
             message = "git couldn't remove \(worktree.path): \(result?.errors.trimmingCharacters(in: .whitespacesAndNewlines) ?? "it didn't run")"
         }
@@ -483,7 +476,7 @@ struct TidyView: View {
             if let failure = await model.move(move.paths, into: move.destination) {
                 message = "Couldn't move: \(failure)"
             } else {
-                message = "Moved \(move.paths.joined(separator: ", ")) into \(move.destination). Rebuild to update the graph."
+                message = "Moved \(move.paths.joined(separator: ", ")) into \(move.destination)."
             }
             await load()
         }
@@ -493,8 +486,8 @@ struct TidyView: View {
 
     private func load() async {
         let result = await model.scanFolders()
-        labels = FolderScan.labels(saved: model.folderMap(), scan: result)
-        ignored = model.ignoredPatterns()
+        arrangement = await model.loadArrangement(scan: result)
+        leftOut = LeftOut(lines: model.leftOut())
         scan = result
         await checkSubjects()
     }
@@ -505,7 +498,7 @@ struct TidyView: View {
         let known = repos
         var repoPaths: Set<String> = []
         var copyPairs: [String: String] = [:]
-        for tip in TidyTips.tips(scan: scan ?? FolderScanResult(), labels: labels, ignored: ignored, root: root) {
+        for tip in TidyTips.tips(scan: scan ?? FolderScanResult(), labels: labels, leftOut: leftOut, root: root) {
             switch tip.subject {
             case .plain: break
             case .copies(let map): copyPairs.merge(map) { first, _ in first }

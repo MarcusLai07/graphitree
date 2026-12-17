@@ -173,7 +173,7 @@ func memoryMoveChecks() throws {
         FolderLabel(path: "personal", purpose: .personal, holdsProjects: true),
         FolderLabel(path: "work", purpose: .work, holdsProjects: true),
     ]
-    expectEqual(ProjectPlaces.projects(root: root, map: map),
+    expectEqual(ProjectPlaces.projects(root: root, map: map, leftOut: LeftOut(lines: [.init(project: "personal/depot", pattern: "")])),
                 ["docs-site", "personal/ledger", "personal/shared", "work/kiln", "work/orders", "work/orders-app", "work/shared"],
                 "memory places: projects to pick from leave out Graphitree's folders, graphify's and left-out ones")
 

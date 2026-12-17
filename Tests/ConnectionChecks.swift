@@ -1,7 +1,7 @@
 import Foundation
 
 // Checks for AI connections: what Claude Code's sign-in, a provider's answer and a local server's
-// list mean, which model builds, which problem the window raises, and when first run shows.
+// list mean, which model answers the chats, which problem the window raises, and when first run shows.
 // Nothing here goes to the network. Called from main.swift.
 
 func connectionChecks() throws {
@@ -41,6 +41,7 @@ func connectionChecks() throws {
     expectEqual(signedOut.level, .broken, "signed out is broken, whatever the date says")
     expectEqual(signedOut.status, "Signed out", "signed out says so")
     expectEqual(ConnectionCheck.claudeCode(nil, now: now).level, .unknown, "no answer from Claude Code is unknown, not broken")
+    check(signedOut.detail.contains("chats") && ended.detail.contains("chats"), "a sign-in that's gone says it's the chats that stop")
 
     // MARK: API keys
 
@@ -74,6 +75,9 @@ func connectionChecks() throws {
     expectEqual(ConnectionCheck.modelIDs(Data(#"{"models": [{"name": "qwen2.5-coder:7b"}]}"#.utf8)), ["qwen2.5-coder:7b"], "Ollama's own list is read")
     check(ConnectionCheck.modelIDs(Data("<html>".utf8)) == nil, "a page that isn't a list gives nothing")
     expectEqual(ConnectionCheck.shortAddress("http://localhost:11434/v1/"), "localhost:11434", "addresses are shown short")
+    check(notRunning.detail.contains("chat"), "a server that's off says to start it before chatting")
+    let said = [claude(endsIn: 15 * day), claude(endsIn: nil), endsSoon, ended, signedOut, ConnectionCheck.claudeCode(nil, now: now), offline, notRunning, missingModel].map(\.detail)
+    expectEqual(said.filter { $0.range(of: "graphify|build|docs", options: [.regularExpression, .caseInsensitive]) != nil }, [], "no connection's answer talks about building")
 
     // MARK: Where checks go
 
@@ -91,7 +95,7 @@ func connectionChecks() throws {
     expectEqual(ConnectionCheck.request(for: provider("ollama"), values: [:])?.url?.absoluteString, "http://localhost:11434/v1/models", "Ollama is asked at its usual address")
     check((ConnectionCheck.request(for: provider("ollama"), values: [:])?.timeoutInterval ?? 99) <= 5, "a server on this Mac gets a short wait")
     expectEqual(ConnectionCheck.request(for: provider("openai-compatible"), values: ["OPENAI_BASE_URL": "http://localhost:1234/v1/"])?.url?.absoluteString, "http://localhost:1234/v1/models", "a trailing slash on the server is handled")
-    expectEqual(ConnectionCheck.wantedModel(provider("ollama"), values: [:]), "qwen2.5-coder:7b", "Ollama checks graphify's default model when none is saved")
+    expectEqual(ConnectionCheck.wantedModel(provider("ollama"), values: [:]), "qwen2.5-coder:7b", "Ollama is asked for the default model when none is saved")
     expectEqual(ConnectionCheck.wantedModel(provider("openai-compatible"), values: [:]), nil, "a server with no saved model checks only that it answers")
 
     // Keys only go where the chat already sends them.
@@ -113,6 +117,25 @@ func connectionChecks() throws {
         check(checkHost != nil && checkHost == chatHost, "\(hosted.name)'s key is checked at the host the chat uses (\(checkHost ?? "none"))")
         hostStore.remove(hosted)
     }
+
+    // A model with nothing saved for it is shown by its default, which has to be the one a chat then uses.
+    let filledIn = ["AZURE_OPENAI_ENDPOINT": "https://example.openai.azure.com", "OPENAI_BASE_URL": "http://localhost:1234/v1"]
+    for offered in AICatalog.providers where offered.answersChats {
+        var values = Dictionary(uniqueKeysWithValues: offered.settings.map { ($0.variable, filledIn[$0.variable] ?? "made-up") })
+        values["OLLAMA_BASE_URL"] = nil
+        if offered.needsModel { values[AIProviderStore.modelVariable] = offered.defaultModel }
+        try hostStore.save(values, for: offered)
+        var used: String?
+        if case .success(let engine) = ChatEngine.engine(for: offered.id, home: "/nonexistent", store: hostStore) {
+            switch engine.backend {
+            case .anthropic(_, let model), .openAI(_, _, let model): used = model
+            case .claudeCode: used = nil
+            }
+        }
+        expectEqual(used, offered.defaultModel, "\(offered.name) chats with the model AI Models shows")
+        hostStore.remove(offered)
+    }
+    expectEqual(AICatalog.providers.filter { !$0.answersChats }.map(\.id), ["bedrock"], "Bedrock is the one the chats can't talk to, so it isn't offered")
 
     // MARK: AWS
 
@@ -147,39 +170,29 @@ func connectionChecks() throws {
     expectEqual(ConnectionCheck.bedrock(profile: "default", profiles: profiles, ssoSignedIn: nil).level, .ok, "a profile with keys is fine")
     expectEqual(ConnectionCheck.bedrock(profile: "work", profiles: profiles, ssoSignedIn: false).fix, .signInToAWS(profile: "work"), "a signed-out SSO profile offers aws sso login")
 
-    // MARK: Which model builds
+    // MARK: Which model answers the chats
 
     let fine = ConnectionHealth(level: .ok, status: "Signed in", detail: "")
     let soon = ConnectionHealth(level: .warning, status: "Sign-in ends in 2 days", detail: "", fix: .signIn)
     let gone = ConnectionHealth(level: .broken, status: "Key rejected", detail: "", fix: .replaceKey)
-    expectEqual(BuilderBadge.current(stored: BuildChoice.automatic, options: [], health: [:]), .connect, "with nothing connected, the rail asks to connect")
-    expectEqual(BuilderBadge.current(stored: BuildChoice.automatic, options: ["claude-code", "openai"], health: ["claude-code": fine]), .model(id: "claude-code", level: .ok), "automatic builds with the first model")
-    expectEqual(BuilderBadge.current(stored: "openai", options: ["claude-code", "openai"], health: ["openai": gone]), .model(id: "openai", level: .broken), "a chosen model is current, with its health")
-    expectEqual(BuilderBadge.current(stored: "openai", options: ["claude-code", "openai"], health: [:]), .model(id: "openai", level: nil), "a model not checked yet has no level")
-    expectEqual(BuilderBadge.current(stored: BuildChoice.codeOnly, options: ["claude-code"], health: [:]), .codeOnly, "code only is shown as chosen")
-    expectEqual(BuilderBadge.current(stored: "deepseek", options: ["claude-code"], health: [:]), .codeOnly, "a removed model builds code only, as rebuilds do")
+    expectEqual(ChatBadge.current(stored: BuildChoice.automatic, options: [], health: [:]), .connect, "with nothing connected, the rail asks to connect")
+    expectEqual(ChatBadge.current(stored: BuildChoice.automatic, options: ["claude-code", "openai"], health: ["claude-code": fine]), .model(id: "claude-code", level: .ok), "until you pick one, the chats use the first model")
+    expectEqual(ChatBadge.current(stored: "openai", options: ["claude-code", "openai"], health: ["openai": gone]), .model(id: "openai", level: .broken), "a chosen model is current, with its health")
+    expectEqual(ChatBadge.current(stored: "openai", options: ["claude-code", "openai"], health: [:]), .model(id: "openai", level: nil), "a model not checked yet has no level")
+    expectEqual(ChatBadge.current(stored: BuildChoice.codeOnly, options: ["claude-code"], health: [:]), .model(id: "claude-code", level: nil), "someone who built from code only in 0.11 still chats with the first model")
+    expectEqual(ChatBadge.current(stored: "deepseek", options: ["claude-code"], health: [:]), .model(id: "claude-code", level: nil), "and so does someone whose model was removed")
     check(BuildChoice.isChosen("claude-code") && !BuildChoice.isChosen(BuildChoice.automatic) && !BuildChoice.isChosen(BuildChoice.codeOnly) && !BuildChoice.isChosen(nil), "only a named model counts as chosen")
     expectEqual(BuildChoice.name(of: "claude-code"), "Claude Code", "ids have names")
-    expectEqual(BuildChoice.name(of: "gemini"), "Google Gemini", "the Gemini API, which can build, wins over Gemini CLI's matching id")
+    expectEqual(BuildChoice.name(of: "gemini"), "Google Gemini", "the Gemini API, which can chat, wins over Gemini CLI's matching id")
 
     // MARK: Which problem the window raises
 
-    expectEqual(ConnectionProblems.next(builder: "claude-code", health: ["claude-code": soon], dismissed: [:]), "claude-code", "the builder's warning is raised")
-    expectEqual(ConnectionProblems.next(builder: "claude-code", health: ["claude-code": soon], dismissed: ["claude-code": soon.problemKey]), nil, "a dismissed problem stays quiet")
-    expectEqual(ConnectionProblems.next(builder: "claude-code", health: ["claude-code": signedOut], dismissed: ["claude-code": soon.problemKey]), "claude-code", "a dismissed warning that becomes broken is raised again")
-    expectEqual(ConnectionProblems.next(builder: "claude-code", health: ["claude-code": fine, "ollama": notRunning], dismissed: [:]), nil, "another model's warning waits in AI Models")
-    expectEqual(ConnectionProblems.next(builder: "claude-code", health: ["claude-code": fine, "openai": gone], dismissed: [:]), "openai", "another model that's broken is raised")
-    expectEqual(ConnectionProblems.next(builder: nil, health: ["claude-code": fine], dismissed: [:]), nil, "nothing wrong, nothing raised")
+    expectEqual(ConnectionProblems.next(chat: "claude-code", health: ["claude-code": soon], dismissed: [:]), "claude-code", "a warning about the model the chats use is raised")
+    expectEqual(ConnectionProblems.next(chat: "claude-code", health: ["claude-code": soon], dismissed: ["claude-code": soon.problemKey]), nil, "a dismissed problem stays quiet")
+    expectEqual(ConnectionProblems.next(chat: "claude-code", health: ["claude-code": signedOut], dismissed: ["claude-code": soon.problemKey]), "claude-code", "a dismissed warning that becomes broken is raised again")
+    expectEqual(ConnectionProblems.next(chat: "claude-code", health: ["claude-code": fine, "ollama": notRunning], dismissed: [:]), nil, "another model's warning waits in AI Models")
+    expectEqual(ConnectionProblems.next(chat: "claude-code", health: ["claude-code": fine, "openai": gone], dismissed: [:]), "openai", "another model that's broken is raised")
+    expectEqual(ConnectionProblems.next(chat: nil, health: ["claude-code": fine], dismissed: [:]), nil, "nothing wrong, nothing raised")
     expectEqual(ConnectionProblems.alternative(to: "claude-code", options: ["claude-code", "openai", "ollama"], health: ["openai": gone]), "ollama", "the model offered instead is one that works")
     expectEqual(ConnectionProblems.alternative(to: "claude-code", options: ["claude-code"], health: [:]), nil, "with nothing else, nothing is offered")
-
-    // MARK: First run
-
-    check(FirstRun.shows(hasOptions: false, stored: nil, isDone: false, skippedThisLaunch: false), "a new install with nothing connected opens on first run")
-    check(FirstRun.shows(hasOptions: false, stored: "claude-code", isDone: true, skippedThisLaunch: false), "it comes back when nothing is connected any more")
-    check(FirstRun.shows(hasOptions: true, stored: BuildChoice.automatic, isDone: false, skippedThisLaunch: false), "a model found but not chosen still asks once")
-    check(FirstRun.shows(hasOptions: true, stored: BuildChoice.codeOnly, isDone: false, skippedThisLaunch: false), "after Not now, it asks again next launch")
-    check(!FirstRun.shows(hasOptions: true, stored: "claude-code", isDone: false, skippedThisLaunch: false), "a chosen model skips first run")
-    check(!FirstRun.shows(hasOptions: true, stored: BuildChoice.codeOnly, isDone: true, skippedThisLaunch: false), "code only chosen after setup doesn't bring it back")
-    check(!FirstRun.shows(hasOptions: false, stored: nil, isDone: false, skippedThisLaunch: true), "Not now hides it for this launch")
 }

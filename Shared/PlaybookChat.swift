@@ -68,7 +68,7 @@ struct ChatReply: Equatable, Sendable {
 
 // MARK: - Which model answers
 
-/// The model the chat talks to: the one that builds the graph, reached the way Graphitree can.
+/// The model the chat talks to, reached the way Graphitree can.
 struct ChatEngine: Equatable, Sendable {
     enum Backend: Equatable, Sendable {
         /// `claude -p`, on the person's plan, with web search.
@@ -87,11 +87,10 @@ struct ChatEngine: Equatable, Sendable {
 
     static let anthropicDefaultModel = "claude-opus-5-5"
 
-    /// The build model's chat engine. Code only falls back to the first model that's set up,
-    /// because chatting is something the person starts themselves.
+    /// The chat engine of the model picked in AI Models, or of the first that's set up.
     static func resolve(stored: String, home: String, store: AIProviderStore) -> Result<ChatEngine, PlaybookError> {
         let options = BuildChoice.options(home: home, store: store).map(\.id)
-        guard let id = BuildChoice.resolve(stored, options: options) ?? options.first else {
+        guard let id = BuildChoice.chatModel(stored, options: options) else {
             return .failure(PlaybookError(message: "No AI model is connected. Connect Claude Code, an API key or a model on this Mac in AI Models first."))
         }
         return engine(for: id, home: home, store: store)
@@ -105,7 +104,7 @@ struct ChatEngine: Equatable, Sendable {
             return .success(ChatEngine(id: id, name: tool.name, backend: .claudeCode(command: command), searchesWeb: true, billing: .plan))
         }
         guard let provider = AICatalog.providers.first(where: { $0.id == id }), store.isConfigured(provider) else {
-            return .failure(PlaybookError(message: "That model isn't set up any more. Pick another in Build."))
+            return .failure(PlaybookError(message: "That model isn't set up any more. Pick another in AI Models."))
         }
         let values = store.values(for: provider)
         func value(_ key: String) -> String? {
@@ -146,7 +145,7 @@ struct ChatEngine: Equatable, Sendable {
             guard let base = value("OPENAI_BASE_URL") else { break }
             return .success(openAI(base, key: nil))
         default:
-            return .failure(PlaybookError(message: "Chat can't use \(provider.name) yet. Pick Claude Code or another model in Build."))
+            return .failure(PlaybookError(message: "Chat can't use \(provider.name) yet. Pick Claude Code or another model in AI Models."))
         }
         return .failure(PlaybookError(message: "\(provider.name) is missing its key or server. Check it in AI Models."))
     }
@@ -730,21 +729,22 @@ final class ChatProcess: @unchecked Sendable {
 enum ChatStore {
     static let keptTurns = 200
 
-    static func url(for outDirectory: URL) -> URL {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    static var folder: URL { AppSupport.root.appendingPathComponent(AppSupport.folderName + "/Chats", isDirectory: true) }
+
+    static func url(for outDirectory: URL, in folder: URL = folder) -> URL {
         let name = outDirectory.standardizedFileURL.path.map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
-        return support.appendingPathComponent("Graphitree/Chats/\(name).json")
+        return folder.appendingPathComponent("\(name).json")
     }
 
-    static func load(for outDirectory: URL) -> [ChatTurn] {
-        guard let data = try? Data(contentsOf: url(for: outDirectory)) else { return [] }
+    static func load(for outDirectory: URL, in folder: URL = folder) -> [ChatTurn] {
+        guard let data = try? Data(contentsOf: url(for: outDirectory, in: folder)) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([ChatTurn].self, from: data)) ?? []
     }
 
-    static func save(_ turns: [ChatTurn], for outDirectory: URL) {
-        let url = url(for: outDirectory)
+    static func save(_ turns: [ChatTurn], for outDirectory: URL, in folder: URL = folder) {
+        let url = url(for: outDirectory, in: folder)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(Array(turns.suffix(keptTurns))) else { return }

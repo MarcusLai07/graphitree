@@ -245,21 +245,26 @@ struct Arrangement: Equatable, Sendable {
     var graphs: [GraphPlan] = []
     /// What's on disk now. Not saved.
     var projects: [ArrangeProject] = []
-    /// Lines already in `.graphifyignore`, so projects left out by hand show as left out. Not saved.
-    var ignoredLines: Set<String> = []
 
-    init(labels: [FolderLabel], arrangedAreas: [ArrangedArea] = [], placement: [String: Placement] = [:], graphs: [GraphPlan] = [], projects: [ArrangeProject] = [], ignoredLines: Set<String> = []) {
+    init(labels: [FolderLabel], arrangedAreas: [ArrangedArea] = [], placement: [String: Placement] = [:], graphs: [GraphPlan] = [], projects: [ArrangeProject] = []) {
         self.labels = labels
         self.arrangedAreas = arrangedAreas
         self.placement = placement
         self.graphs = graphs
         self.projects = projects
-        self.ignoredLines = ignoredLines
         normalise()
     }
 
-    init(map: FolderMap, labels: [FolderLabel]? = nil, graphs: [GraphPlan]?, projects: [ArrangeProject] = [], ignoredLines: Set<String> = []) {
-        self.init(labels: labels ?? map.folders, arrangedAreas: map.arrangedAreas, placement: map.placement, graphs: graphs ?? [], projects: projects, ignoredLines: ignoredLines)
+    /// `leftOut` is the whole list, so that what was left out on the map, in Build or in Tidy Up
+    /// shows as left out here too, wherever it was before.
+    init(map: FolderMap, labels: [FolderLabel]? = nil, graphs: [GraphPlan]?, projects: [ArrangeProject] = [], leftOut: LeftOut = LeftOut(lines: [])) {
+        var labels = labels ?? map.folders, placement = map.placement
+        for index in labels.indices where leftOut.names(labels[index].path) { labels[index].isIncluded = false }
+        let mainFolders = Set(labels.map(\.path))
+        for project in projects where leftOut.names(project.path) && !mainFolders.contains(project.path) && placement[project.path]?.isLeftOut != true {
+            placement[project.path] = .leftOut(reason: "Left out")
+        }
+        self.init(labels: labels, arrangedAreas: map.arrangedAreas, placement: placement, graphs: graphs ?? [], projects: projects)
         kinds = map.kinds
     }
 
@@ -307,11 +312,10 @@ struct Arrangement: Equatable, Sendable {
     }
 
     /// Where a project goes when nothing has been dragged: its main folder's area, or left out when
-    /// that folder is, when it's listed in `.graphifyignore`, or when it's a worktree of another repo.
+    /// that folder is, or when it's a worktree of another repo.
     func defaultPlacement(of path: String) -> Placement {
         guard let label = label(of: path) else { return .leftOut(reason: "Not labelled") }
         guard label.isIncluded else { return .leftOut(reason: label.purpose.title) }
-        if path != label.path, ignoredLines.contains(FolderIgnore.line(for: path)) { return .leftOut(reason: "Left out") }
         if project(path)?.worktreeOf != nil { return .leftOut(reason: "Worktree") }
         guard let area = labelAreas.first(where: { $0.labelPaths.contains(label.path) }) else { return .leftOut(reason: "Not labelled") }
         return .area(area.id)
@@ -631,19 +635,33 @@ struct Arrangement: Equatable, Sendable {
 
     // MARK: Effects
 
-    /// `.graphifyignore` lines to add and take away so the next build follows the arrangement.
-    /// Whole main folders follow their labels; single projects follow their placement.
-    var ignoreChanges: (add: [String], remove: [String]) {
-        var add = FolderIgnore.changes(for: labels).add
-        var remove = FolderIgnore.changes(for: labels).remove
+    /// What to add to the list of what's left out, and to take off it, so that the index follows the
+    /// arrangement. Whole main folders follow their labels; single projects follow their placement.
+    var leftOutChanges: (add: [LeftOut.Line], remove: [LeftOut.Line]) {
+        var add = Set(labels.filter { !$0.isIncluded }.map(\.path)), remove = Set(labels.filter(\.isIncluded).map(\.path))
         for project in projects {
             guard let label = label(of: project.path), label.isIncluded else { continue }
-            let line = FolderIgnore.line(for: project.path)
-            // A main folder that is itself the project and was dragged to Left out keeps its label
-            // switched on, so its own line is what leaves it out.
-            if placement(of: project.path).isLeftOut { add.append(line) } else if project.path != label.path { remove.append(line) }
+            if !placement(of: project.path).isLeftOut {
+                remove.insert(project.path)
+            } else if project.worktreeOf == nil {
+                // A worktree is never indexed as a project, so it needs no line for that.
+                add.insert(project.path)
+            }
         }
-        return (Array(Set(add)).sorted(), Array(Set(remove).subtracting(add)).sorted())
+        return (add.sorted().map(LeftOut.whole), remove.subtracting(add).sorted().map(LeftOut.whole))
+    }
+
+    /// Saves what changed since `before`: the labels and places, what's left out, and the graphs.
+    func save(from before: Arrangement, in source: GraphSource) throws {
+        let folder = source.outDirectory
+        // Read first, so that a file that can't be read stops it before anything is written.
+        _ = try LeftOut.now(for: source)
+        try GraphPlans.change(in: folder) { saved in
+            GraphPlans.saving(graphs, shown: before.graphs, saved: saved.map { GraphPlans.following(before.labels, $0) })
+        }
+        try FolderFile.save(folderMap, to: folder)
+        let now = leftOutChanges, then = before.leftOutChanges
+        _ = try LeftOut.change(in: source, adding: now.add, removing: now.remove.filter { !then.remove.contains($0) })
     }
 
     /// Areas by project, for the map, where a project sits somewhere its main folder doesn't put it.

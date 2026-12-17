@@ -205,7 +205,7 @@ enum AgentGuide {
 extension GraphIndex {
     /// Projects by size, each with the files most of its own code connects to.
     /// Noise, config keys, missing files, suspect hubs and names shared by many repos are left out.
-    func guideProjects(excluding hubs: Set<String>, limit: Int = AgentGuide.projectLimit) throws -> (projects: [GuideProject], others: Int) {
+    func guideProjects(limit: Int = AgentGuide.projectLimit) throws -> (projects: [GuideProject], others: Int) {
         try queue.read { db in
             let sizes = try Row.fetchAll(db, sql: """
                 SELECT project, COUNT(*) FROM nodes WHERE hidden = 0 AND project != ? GROUP BY project ORDER BY 2 DESC, 1
@@ -232,12 +232,11 @@ extension GraphIndex {
                 var scoreByFile: [String: Int] = [:]
                 var symbolsByFile: [String: [String]] = [:]
                 for candidate in candidates {
-                    let id: String = candidate[0]
                     let path: String = candidate[1]
                     let label: String = candidate[2]
                     let key: String = candidate[3]
                     let degree: Int = candidate[4]
-                    guard !hubs.contains(id), !common.contains(key) else { continue }
+                    guard !common.contains(key) else { continue }
                     scoreByFile[path, default: 0] += degree
                     // graphify names a file's own node by its path, so it repeats the file.
                     let isFileNode = path.hasSuffix(label) || label.hasSuffix((path as NSString).lastPathComponent)

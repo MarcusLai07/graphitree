@@ -220,7 +220,8 @@ func realCodegraphChecks(_ path: String, samples: String? = nil) throws {
     let sealed = index(kite).refresh(leftOut: [])
     let readWhileSealed = labels(kite)
     try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: kiteIndex.path)
-    expectEqual(sealed, .old(lastDate, why: "codegraph couldn't update it"), "a project that can't be written keeps its last index")
+    if case .old(lastDate, why: let why) = sealed { check(why.hasPrefix("codegraph said “"), "codegraph says why it can't write: \(why)") } else { check(false, "got \(sealed)") }
+    check(index(kite).refreshedAt == lastDate, "a project that can't be written keeps its last index")
     check(readWhileSealed.contains("FileStore"), "which can be read meanwhile")
     expectEqual(index(kite).refresh(leftOut: []), .ready, "and is updated once it can be")
 
@@ -250,6 +251,19 @@ func realCodegraphChecks(_ path: String, samples: String? = nil) throws {
     let halfMade = try repo("work/half", ["a.ts": "export function half(): number {\n  return 1;\n}\n"])
     try manager.createDirectory(at: halfMade.appendingPathComponent(".graphitree"), withIntermediateDirectories: true)
     expectEqual(index(halfMade).refresh(leftOut: []), .ready, "an index folder with no index in it is no hindrance")
+
+    // MARK: A project that moves
+
+    let movedTo = root.appendingPathComponent("home/half", isDirectory: true)
+    try manager.moveItem(at: halfMade, to: movedTo)
+    try write("import { half } from \"./a\";\nexport function whole(): number {\n  return half() * 2;\n}\n", "b.ts", in: movedTo)
+    let updating = Date.now
+    expectEqual(index(movedTo).refresh(leftOut: []), .ready, "a project that moved is updated from its new place")
+    print("      updated after the move in \(String(format: "%.2f", Date.now.timeIntervalSince(updating))) s")
+    check(Set(labels(movedTo)).isSuperset(of: ["half", "whole"]), "with what was there and what's new")
+    let asked = try program.run(["explore", "--", "half"], movedTo, 60).output
+    check(asked.contains("return 1;") && asked.contains("whole"), "and codegraph answers about it there")
+    check(!asked.contains("work/half"), "without its old place")
 
     // MARK: Into the combined index
 

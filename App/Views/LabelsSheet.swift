@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The person's labels for main folders: the defaults, edited, and their own. Each label decides a
-/// folder's colour on the map, whether it's in the graph to start with, whether others can read it,
+/// folder's colour on the map, whether it's indexed to start with, whether others can read it,
 /// and what AI tools are told. Changes join Arrange's draft, so they're saved with it.
 struct LabelsSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -35,7 +35,7 @@ struct LabelsSheet: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Labels").font(.title3.weight(.semibold))
-                Text("What your main folders can be. A label sets a folder's colour on the map, whether it's in the graph to start with, and what AI tools are told about it.")
+                Text("What your main folders can be. A label sets a folder's colour on the map, whether it's indexed to start with, and what AI tools are told about it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -152,7 +152,7 @@ struct LabelsSheet: View {
                         .textFieldStyle(.roundedBorder)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Leave its folders out of the graph to start with", isOn: kind.isLeftOutByDefault)
+                    Toggle("Leave its folders out of the index to start with", isOn: kind.isLeftOutByDefault)
                     Toggle("Other people can read its repos, like a job's or a client's", isOn: kind.isShared)
                     Toggle("Notes and docs rather than code", isOn: kind.isDocs)
                 }

@@ -5,10 +5,10 @@ import AppKit
 @MainActor
 enum UninstallCommand {
     static func confirmAndUninstall(model: AppModel) {
-        guard !model.isRebuilding else {
+        guard model.refreshing == nil, !model.isMoving else {
             let alert = NSAlert()
-            alert.messageText = "Graphitree is rebuilding the graph"
-            alert.informativeText = "Wait for the rebuild to finish, or stop it, then uninstall."
+            alert.messageText = model.isMoving ? "Graphitree is moving its files" : "Graphitree is refreshing your projects"
+            alert.informativeText = "Wait until that's done, or stop it, then uninstall."
             alert.runModal()
             return
         }

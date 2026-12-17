@@ -122,7 +122,7 @@ enum MemoryCopy {
                 found = newPlace(of: rest, root: root, places: places, moves: moves)
             }
             guard let found else {
-                if candidates == nil { candidates = ProjectPlaces.projects(root: root, map: map) }
+                if candidates == nil { candidates = ProjectPlaces.projects(root: root, map: map, leftOut: LeftOut(lines: [])).filter { project in !leftOutFolders(root: root, map: map).contains { ("/" + project + "/").hasPrefix($0) } } }
                 let suggestion = suggestion(for: rest, among: candidates ?? [])
                 plan.unmatched.append(Notes(folderName: name, project: "", files: files, oldPlace: rest, suggestion: suggestion))
                 continue

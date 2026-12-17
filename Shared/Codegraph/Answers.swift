@@ -92,7 +92,7 @@ struct Answers {
         case .old(let date, let why): return "This is from the index of \(Self.format(date)). It couldn't be brought up to date: \(why).\n\n"
         case .noCode: throw PlaybookError(message: "\(project) has no code codegraph can read.")
         case .stillIndexing: throw PlaybookError(message: "\(project) is being indexed for the first time. Ask again in a minute.")
-        case .failed(let why): throw PlaybookError(message: "\(project) couldn't be indexed: \(Self.plain(why))")
+        case .failed(let why): throw PlaybookError(message: "\(project) couldn't be indexed: \(why)")
         }
     }
 
@@ -125,8 +125,7 @@ struct Answers {
         let run = try program.run(["explore", "--", question], folder, 60)
         guard !run.timedOut else { throw PlaybookError(message: "codegraph took too long to answer, so it was stopped.") }
         guard run.status == 0 else {
-            let reason = (run.output + "\n" + run.errors).split(whereSeparator: \.isNewline).last.map(String.init)
-            throw PlaybookError(message: "codegraph couldn't answer: \(reason.map(Self.plain) ?? "it didn't say why.")")
+            throw PlaybookError(message: "codegraph couldn't answer: \(run.lastLine ?? "it didn't say why.")")
         }
         return run.output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -211,9 +210,6 @@ struct Answers {
         let start = text.prefix(limit + 1)
         return (start.lastIndex(of: "\n").map { start[..<$0] } ?? start.prefix(limit)) + cutNote
     }
-
-    /// codegraph puts a cross before what went wrong.
-    private static func plain(_ reason: String) -> String { reason.hasPrefix("✗ ") ? String(reason.dropFirst(2)) : reason }
 
     private static func format(_ date: Date) -> String {
         let formatter = DateFormatter()

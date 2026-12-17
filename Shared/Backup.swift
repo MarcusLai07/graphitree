@@ -1,9 +1,10 @@
+import CryptoKit
 import Foundation
 
 // Backing up a graph: Graphitree builds the files one graph's backup holds, filtered so nothing
 // from another graph gets in, copies them into its own git repo for that backup, commits with the
-// identity the owner's git rules give that account, and pushes. graphify-out itself is never
-// committed, so dated copies and build state can't slip into a backup.
+// identity the owner's git rules give that account, and pushes. A backup holds what the person
+// decided. The index isn't in it, because it's made again from their projects.
 
 // MARK: - A git repo Graphitree keeps for one backup
 
@@ -127,176 +128,120 @@ struct GitMirror {
 
 // MARK: - What a backup holds
 
-/// One row in "Saved" or "Stays on this Mac".
+/// One row in "Saved" or "Not in the backup".
 struct BackupItem: Identifiable, Hashable, Sendable {
-    enum Option: String, Sendable { case semantic, map }
-
-    let id: String
     let title: String
     let detail: String
     let why: String
-    var bytes: Int
-    var files: Int
-    var isSaved: Bool
-    /// Set when the person can switch it on or off.
-    var option: Option?
+    var bytes = 0
+    var isSaved = true
+
+    var id: String { title }
 }
 
 /// Everything one graph's backup would write, ready to copy into its repo.
 struct BackupBundle: Sendable {
     let graphID: String
-    /// Path inside the backup → contents.
+    /// Name → contents.
     let files: [String: Data]
     let items: [BackupItem]
-    let summary: GraphPartition.Summary
+    /// The projects it's about, less the ones left out.
     let projects: [String]
-    /// When the graph.json it was cut from was written, so a scheduled run knows what it covered.
-    var graphDate: Date? = nil
+    /// How many cleanup decisions and left-out paths it has.
+    let decisions: Int
+    /// The decisions that go in no graph's backup, because whose they are can't be told, in words.
+    let untold: [String]
 
+    var leftOutLines: Int { untold.count }
     var savedBytes: Int { files.values.reduce(0) { $0 + $1.count } }
 
-    var largest: (path: String, bytes: Int)? {
-        files.max { $0.value.count < $1.value.count }.map { ($0.key, $0.value.count) }
+    /// Stays the same until a decision changes. The README isn't one: it lists the projects there are.
+    var fingerprint: String {
+        var hasher = SHA256()
+        for (name, data) in files.sorted(by: { $0.key < $1.key }) where name != BackupContents.readmeName {
+            hasher.update(data: Data("\(name) \(data.count)\n".utf8))
+            hasher.update(data: data)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
 
 enum BackupContents {
-    /// GitHub warns about files over 50 MB and refuses them over 100 MB.
-    static let warnBytes = 50_000_000
-    static let limitBytes = 100_000_000
-    static let readmeName = "README.md"
-    static let joinScriptName = "join_graph.py"
+    static let readmeName = "README.md", rulesName = "curation.jsonl"
+    static let fileNames: Set<String> = [readmeName, FolderFile.fileName, GraphPlans.fileName, rulesName, LeftOut.fileName]
+    /// What a README says that tells Restore whose backup it is. Older ones say the same.
+    static let mark = "written by Graphitree", severalMark = "one of several separate graphs"
+    /// What every backup had before 0.12, when it held the graph as well.
+    static let oldGraphFile = "graph/_index.json"
 
-    /// Builds one graph's backup from graphify-out. Projects left out, and everything belonging to
-    /// another graph, stay out of every file. Anything not in an arranged project (hidden folders,
-    /// loose files) goes with the home graph.
-    /// `graph` is graph.json already read, so several backups can share one read.
-    static func build(graphID: String, arrangement: Arrangement, outDirectory: URL, graph preloaded: [String: Any]? = nil, now: Date = .now) throws -> BackupBundle {
+    /// Builds one graph's backup: what the person decided about it, and nothing that can be made
+    /// again. With several graphs, each has only its own, because each can go to another account.
+    static func build(graphID: String, arrangement: Arrangement, outDirectory: URL) throws -> BackupBundle {
+        guard DataFolder.isOne(outDirectory) else { throw PlaybookError(message: notMoved(outDirectory)) }
         guard let plan = arrangement.graphs.first(where: { $0.id == graphID }) else { throw PlaybookError(message: "That graph isn't there any more.") }
-        let isSplit = arrangement.graphs.count > 1
-        let homeID = arrangement.graphs.first(where: \.isHome)?.id ?? arrangement.graphs.first?.id
-        let groups = Set(arrangement.labels.filter(\.holdsProjects).map(\.path))
-        let arranged = Set(arrangement.projects.map(\.path))
-        func owner(ofProject project: String) -> String? {
-            arranged.contains(project) ? arrangement.graph(ofProject: project)?.id : homeID
+        /// A file's contents, or nil when there isn't one. One that can't be read never counts as
+        /// empty, because that would go over a good backup.
+        func saved(_ name: String) throws -> Data? {
+            let url = outDirectory.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            do { return try Data(contentsOf: url) } catch { throw unreadable(name) }
         }
-        func isMine(_ path: String) -> Bool { owner(ofProject: SourcePath.project(of: path, groups: groups)) == graphID }
+        func unreadable(_ name: String) -> PlaybookError { PlaybookError(message: "\(name) can't be read, so nothing was backed up. The last backup stays as it is.") }
 
-        var files: [String: Data] = [:]
-        var items: [BackupItem] = []
-        let fileManager = FileManager.default
-        func url(_ name: String) -> URL { outDirectory.appendingPathComponent(name) }
-        func size(_ name: String) -> Int { (try? fileManager.attributesOfItem(atPath: url(name).path)[.size] as? Int) ?? 0 }
+        let mapData = try saved(FolderFile.fileName), plansData = try saved(GraphPlans.fileName), leftOutData = try saved(LeftOut.fileName), rulesData = try saved(rulesName)
+        let map = FolderFile.load(from: outDirectory), plans = GraphPlans.load(from: outDirectory)
+        if mapData != nil, map == nil { throw unreadable(FolderFile.fileName) }
+        if plansData != nil, plans == nil { throw unreadable(GraphPlans.fileName) }
+        guard let rulesText = String(data: rulesData ?? Data(), encoding: .utf8) else { throw unreadable(rulesName) }
+        let source = GraphSource(outDirectory: outDirectory)
+        let leftOut: LeftOut
+        do { leftOut = try LeftOut.now(for: source) } catch { throw unreadable(LeftOut.fileName) }
 
-        // The graph, split by project.
-        let graphDate = (try? fileManager.attributesOfItem(atPath: url("graph.json").path)[.modificationDate]) as? Date
-        let whole = try preloaded ?? GraphPartition.read(url("graph.json"))
-        let graph = cut(whole, keep: isMine)
-        let parts = try GraphPartition.split(graph) { SourcePath.project(of: $0, groups: groups) }
-        for (name, data) in parts { files["graph/" + name] = data }
-        let summary = try GraphPartition.verify(parts)
-        let nodeIDs = Set((graph["nodes"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
-        let communities = Set((graph["nodes"] as? [[String: Any]] ?? []).compactMap { node -> String? in
-            if let number = node["community"] as? Int { return String(number) }
-            return node["community"] as? String
-        })
-        items.append(BackupItem(id: "graph", title: "The graph", detail: "graph/ · \(parts.count) files, one per project", why: "Everything else is built from it. Split by project, so each file stays small and git keeps only what changed.", bytes: parts.values.reduce(0) { $0 + $1.count }, files: parts.count, isSaved: true))
-
-        // The rebuild index, only for this graph's files.
-        if let data = try? Data(contentsOf: url("manifest.json")), let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            let kept = manifest.filter { isMine($0.key) }
-            let encoded = try JSONSerialization.data(withJSONObject: kept, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-            files["manifest.json"] = encoded
-            items.append(BackupItem(id: "manifest", title: "Rebuild index", detail: "manifest.json", why: "Lets the next rebuild skip files that haven't changed.", bytes: encoded.count, files: 1, isSaved: true))
-        }
-
-        // The owner's decisions.
-        var decisionBytes = 0
-        var decisionNames: [String] = []
-        let projectsHere = Set(arrangement.projects(inGraph: graphID).map(\.path))
-        do {
-            let map = arrangement.folderMap
-            var kept = map
-            if isSplit {
-                let folders = Set(projectsHere.map { String($0.split(separator: "/").first ?? "") })
-                kept.folders = map.folders.filter { folders.contains($0.path) }
-                kept.arrangedAreas = map.arrangedAreas.filter { plan.areaIDs.contains($0.id) }
-                kept.placement = map.placement.filter { projectsHere.contains($0.key) }
-            }
+        var files: [String: Data]
+        var kept: (rules: [CurationEntry], lines: [LeftOut.Line]) = ([], leftOut.lines)
+        var untold: [String] = []
+        let owners = DecisionOwners(arrangement: arrangement, map: map, plans: plans, leftOut: leftOut, rules: rulesText, repo: source.scheme.singleRepoName)
+        if owners.isSplit {
+            let (rules, unknownRules) = owners.rules(of: graphID)
+            let (lines, unknownLines) = owners.leftOut(of: graphID)
+            let (own, unknownFolders) = owners.map(of: graphID)
+            kept = (rules, lines)
+            untold = unknownRules + unknownLines + unknownFolders
             let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            let data = try encoder.encode(kept)
-            files[FolderFile.fileName] = data
-            decisionBytes += data.count
-            decisionNames.append(FolderFile.fileName)
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            files = [
+                FolderFile.fileName: try json(own), GraphPlans.fileName: try json(Graphs(graphs: [owners.plan(plan)])), LeftOut.fileName: try json(LeftOut(lines: lines)),
+                rulesName: try rules.reduce(into: Data()) { $0 += try encoder.encode($1) + Data("\n".utf8) },
+            ]
+        } else {
+            files = [
+                FolderFile.fileName: try mapData ?? json(FolderMap()), GraphPlans.fileName: try plansData ?? json(Graphs(graphs: arrangement.graphs)),
+                LeftOut.fileName: try leftOutData ?? json(leftOut), rulesName: Data(rulesText.utf8),
+            ]
+            kept.rules = owners.entries
         }
-        let plansData = try graphsFile(isSplit ? [plan] : arrangement.graphs)
-        files[GraphPlans.fileName] = plansData
-        decisionBytes += plansData.count
-        decisionNames.append(GraphPlans.fileName)
-        if let text = try? String(contentsOf: url("curation.jsonl"), encoding: .utf8) {
-            let kept = isSplit ? curationLines(text, nodeIDs: nodeIDs, isMine: isMine, isHome: graphID == homeID) : text
-            if !kept.isEmpty {
-                files["curation.jsonl"] = Data(kept.utf8)
-                decisionBytes += kept.utf8.count
-                decisionNames.append("curation.jsonl")
-            }
+        let projects = arrangement.projects.map(\.path).filter {
+            !leftOut.isLeftOut($0) && !arrangement.placement(of: $0).isLeftOut && (!owners.isSplit || owners.graph(ofProject: $0) == graphID)
         }
-        items.append(BackupItem(id: "decisions", title: "Your decisions", detail: decisionNames.joined(separator: ", "), why: "How you arranged and cleaned up the graph. Nothing can rebuild them.", bytes: decisionBytes, files: decisionNames.count, isSaved: true))
+        files[readmeName] = Data(readmeText(plan: plan, projects: owners.isSplit ? projects : nil).utf8)
 
-        // What was paid for: community names and the meaning AI extracted.
-        var namesBytes = 0
-        for name in [".graphify_labels.json", ".graphify_labels.json.sig"] {
-            guard let data = try? Data(contentsOf: url(name)), let labels = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            let kept = labels.filter { communities.contains($0.key) }
-            guard !kept.isEmpty else { continue }
-            let encoded = try JSONSerialization.data(withJSONObject: kept, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-            files[name] = encoded
-            namesBytes += encoded.count
-        }
-        items.append(BackupItem(id: "labels", title: "Community names", detail: ".graphify_labels.json, .sig", why: "Named by AI. Kept, so the next build doesn't pay to name them again.", bytes: namesBytes, files: namesBytes > 0 ? 2 : 0, isSaved: true))
+        let rules = RuleSet(entries: kept.rules).active.count
+        func size(_ name: String) -> Int { files[name]?.count ?? 0 }
+        let items = [
+            BackupItem(title: "Folder labels", detail: FolderFile.fileName, why: "What each main folder is for, and where you put each project.", bytes: size(FolderFile.fileName)),
+            BackupItem(title: "Separate graphs", detail: GraphPlans.fileName, why: "Which folders go together, and where each graph is backed up.", bytes: size(GraphPlans.fileName)),
+            BackupItem(title: "Cleanup decisions", detail: "\(rulesName) · \(rules) in force", why: "What you hid, rejected or kept. Nothing else can bring these back.", bytes: size(rulesName)),
+            BackupItem(title: "What you left out", detail: "\(LeftOut.fileName) · \(counted(kept.lines.count, "path"))", why: "So it's never indexed on another Mac either.", bytes: size(LeftOut.fileName)),
+            BackupItem(title: "How to restore", detail: readmeName, why: "Says what each file is.", bytes: size(readmeName)),
+            BackupItem(title: "The index", detail: "made from your projects", why: "Graphitree reads your projects again and makes it.", isSaved: false),
+            BackupItem(title: "Your code", detail: "in your own repos", why: "It's never copied into a backup.", isSaved: false),
+            BackupItem(title: "Your Playbook", detail: "\(PlaybookFile.markdownName), \(PlaybookFile.jsonName)", why: "It has a backup of its own, set up in the Playbook.", isSaved: false),
+        ]
+        return BackupBundle(graphID: graphID, files: files, items: items, projects: projects, decisions: rules + kept.lines.count, untold: untold)
+    }
 
-        let semantic = semanticFiles(in: url("cache/semantic"), isMine: isMine, isHome: graphID == homeID)
-        let semanticBytes = semantic.values.reduce(0) { $0 + $1.count }
-        if plan.backup.semantic {
-            for (name, data) in semantic { files["cache/semantic/" + name] = data }
-        }
-        items.append(BackupItem(id: "semantic", title: "AI-extracted meaning", detail: "cache/semantic/ · \(semantic.count) files", why: "Cheap to keep, costly to redo: making it took AI tokens.", bytes: semanticBytes, files: semantic.count, isSaved: plan.backup.semantic, option: .semantic))
-
-        // For AI tools that can't see this Mac.
-        if !isSplit, let guide = try? Data(contentsOf: url(AgentGuide.fileName)) {
-            files[AgentGuide.fileName] = guide
-            items.append(BackupItem(id: "guide", title: "AI guide", detail: AgentGuide.fileName, why: "What cloud agents read when they can't see this Mac.", bytes: guide.count, files: 1, isSaved: true))
-        }
-        if plan.isHome {
-            var bytes = 0
-            for name in [PlaybookFile.markdownName, PlaybookFile.jsonName] {
-                guard let data = try? Data(contentsOf: url(name)) else { continue }
-                files[name] = data
-                bytes += data.count
-            }
-            if bytes > 0 {
-                items.append(BackupItem(id: "playbook", title: "Playbook", detail: "\(PlaybookFile.markdownName), \(PlaybookFile.jsonName)", why: isSplit ? "How you work and your library picks. Only the home backup carries it." : "How you work and your library picks.", bytes: bytes, files: 2, isSaved: true))
-            }
-        }
-        if !isSplit {
-            var bytes = 0
-            for name in ["graph.html", "GRAPH_REPORT.md"] {
-                guard plan.backup.map, let data = try? Data(contentsOf: url(name)) else { bytes += plan.backup.map ? 0 : size(name); continue }
-                files[name] = data
-                bytes += data.count
-            }
-            items.append(BackupItem(id: "map", title: "Map page and report", detail: "graph.html, GRAPH_REPORT.md", why: "Readable on GitHub without the app.", bytes: bytes, files: 2, isSaved: plan.backup.map, option: .map))
-        }
-
-        let projects = arrangement.projects(inGraph: graphID).map(\.path)
-        let readme = readmeText(plan: plan, isSplit: isSplit, projects: projects, summary: summary, now: now)
-        files[readmeName] = Data(readme.utf8)
-        files[joinScriptName] = Data(joinScript.utf8)
-        items.append(BackupItem(id: "readme", title: "How to restore", detail: "\(readmeName), \(joinScriptName)", why: "Puts the graph back together without Graphitree.", bytes: readme.utf8.count + joinScript.utf8.count, files: 2, isSaved: true))
-
-        items += staying(outDirectory: outDirectory, isSplit: isSplit)
-        return BackupBundle(graphID: graphID, files: files, items: items, summary: summary, projects: projects, graphDate: graphDate)
+    static func notMoved(_ folder: URL) -> String {
+        "Graphitree's files haven't moved out of \(folder.lastPathComponent) yet."
     }
 
     /// The graph with only the nodes whose source file passes `keep`, plus the library nodes with
@@ -307,169 +252,352 @@ enum BackupContents {
         return GraphPartition.cut(root, keeping: sources, project: { $0 })
     }
 
-    private static func graphsFile(_ plans: [GraphPlan]) throws -> Data {
-        struct File: Encodable {
-            let version = 1
-            let graphs: [GraphPlan]
-        }
+    /// `graphs.json`, as GraphPlans writes it.
+    private struct Graphs: Encodable {
+        let version = 1
+        let graphs: [GraphPlan]
+    }
+
+    private static func json(_ value: some Encodable) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(File(graphs: plans))
+        return try encoder.encode(value)
     }
 
-    /// The cleanup rules that touch this graph: rules naming one of its nodes or a path inside it,
-    /// and rules that apply everywhere (globs without a folder). Revokes follow the rule they undo.
-    static func curationLines(_ text: String, nodeIDs: Set<String>, isMine: (String) -> Bool, isHome: Bool) -> String {
-        var keptRules = Set<String>()
-        var lines: [String] = []
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard let object = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
-            let id = object["id"] as? String
-            var keep = false
-            var decided = false
-            for key in ["node", "source", "target", "into"] {
-                if let value = object[key] as? String { decided = true; keep = keep || nodeIDs.contains(value) }
+    /// `projects` is nil when there's only one graph. No date: git records when each backup was made.
+    private static func readmeText(plan: GraphPlan, projects: [String]?) -> String {
+        var text = """
+        # \(plan.name)
+
+        A backup \(mark). It holds what its owner decided about these projects, and nothing that can be made again from the code.
+
+        ## What's here
+
+        - `\(FolderFile.fileName)`: what each main folder is for, and where each project goes.
+        - `\(GraphPlans.fileName)`: which folders go together, and where each graph is backed up.
+        - `\(rulesName)`: what was hidden, rejected or kept, one decision on each line. Undoing one adds a line.
+        - `\(LeftOut.fileName)`: what's left out of the index.
+
+        ## Restore
+
+        In Graphitree, open Folders, then Back Up, then Restore from Backup, and pick this repo. Its decisions are added to the ones you have. The index is made again from the projects.
+
+        """
+        guard let projects else { return text }
+        text += "\n## Projects\n\nThis is \(severalMark)."
+        if !projects.isEmpty { text += " It covers only these projects:\n\n" + projects.map { "- `\($0)`" }.joined(separator: "\n") }
+        return text + "\n"
+    }
+}
+
+/// "1 decision", "3 decisions".
+func counted(_ count: Int, _ thing: String) -> String { "\(count.formatted()) \(thing)\(count == 1 ? "" : "s")" }
+
+// MARK: - Whose a decision is
+
+/// Says which separate graph each decision is about. It goes by the project that's named, and then
+/// by the graph that project's folder is in. What can't be told is in no graph, and never in the
+/// home graph by default: it could be about anything.
+struct DecisionOwners {
+    enum Owner: Equatable {
+        /// It's for every project.
+        case every
+        case graphs(Set<String>)
+        case unknown
+    }
+
+    private let arrangement: Arrangement
+    /// The labels and graphs as they were saved, because that's what the person said. The arrangement
+    /// also has a label suggested for each new folder, and it hasn't got the folders that are away.
+    private let map: FolderMap?
+    private let plans: [GraphPlan]
+    private let list: LeftOut
+    private let groups: Set<String>
+    /// The one project of a map of a single repo, where paths start in the repo.
+    private let repo: String?
+    let entries: [CurationEntry]
+    private let unreadable: Int
+    /// What a pattern or a note can give away: the projects and main folders of each graph, and of none.
+    private var names: [String?: Set<String>] = [:]
+
+    init(arrangement: Arrangement, map: FolderMap?, plans saved: [GraphPlan]?, leftOut: LeftOut = LeftOut(lines: []), rules: String = "", repo: String? = nil) {
+        (self.arrangement, self.map, list, self.repo) = (arrangement, map, leftOut, repo)
+        plans = saved.map { $0.count > 1 ? $0 : arrangement.graphs } ?? arrangement.graphs
+        let labels = arrangement.labels + (map?.folders ?? [])
+        groups = Set(labels.filter(\.holdsProjects).map(\.path))
+        let lines = rules.split(separator: "\n", omittingEmptySubsequences: true).map { try? JSONDecoder().decode(CurationEntry.self, from: Data($0.utf8)) }
+        entries = lines.compactMap { $0 }
+        unreadable = lines.count - entries.count
+        let known = arrangement.projects.map(\.path) + (map?.placement.keys.map { $0 } ?? []) + labels.map(\.path)
+            + leftOut.lines.map(\.project).filter { $0 != LeftOut.everyProject } + entries.compactMap(path(of:)).map(project(of:))
+        for name in Set(known) { names[graph(ofProject: name), default: []].insert(name) }
+    }
+
+    var isSplit: Bool { plans.count > 1 }
+
+    // MARK: A project
+
+    /// The graph a project is in, left out or gone from this Mac included, or nil when nobody has said.
+    func graph(ofProject project: String) -> String? {
+        graph(ofFolder: (map ?? arrangement.folderMap).placement[project]?.areaID ?? String(project.prefix { $0 != "/" }))
+    }
+
+    /// The graph of a main folder, or of an area made in Arrange. Folders whose labels give one area
+    /// name are one area, and a graph can have it by any of their names.
+    private func graph(ofFolder folder: String) -> String? {
+        let name = map?.label(folder)?.areaName.lowercased()
+        let same = map?.folders.filter { $0.isIncluded && $0.areaName.lowercased() == name }.map(\.path) ?? []
+        return ([folder] + same).lazy.compactMap { area in plans.first { $0.areaIDs.contains(area) }?.id }.first
+    }
+
+    /// The main folders shown in a graph that nobody has put in one, as a new folder is.
+    func newFolders(in graph: GraphPlan) -> [String] {
+        isSplit ? graph.areaIDs.compactMap(arrangement.area).flatMap(\.labelPaths).filter { self.graph(ofFolder: $0) == nil } : []
+    }
+
+    /// `work/shop` for a path in it, and `work` for a pattern that covers the folder.
+    private func project(of path: String) -> String {
+        let parts = path.split(separator: "/").prefix(2)
+        return groups.contains(String(parts.first ?? "")) ? parts.joined(separator: "/") : String(parts.first ?? "")
+    }
+
+    // MARK: A decision
+
+    /// The path or item a decision names, as far as it names one project. Patterns come apart later.
+    private func path(of entry: CurationEntry) -> String? {
+        switch entry.op {
+        case CurationEntry.Op.hidePath: return entry.glob.flatMap { PathPattern($0).start }
+        case CurationEntry.Op.hideNode: return path(ofItem: entry.node)
+        case CurationEntry.Op.rejectEdges: return path(ofItem: entry.target)
+        case CurationEntry.Op.keep: return path(ofFinding: entry.finding)
+        default: return nil
+        }
+    }
+
+    /// The new index's ids start with the project. graphify's say nothing.
+    private func path(ofItem id: String?) -> String? {
+        guard let parts = id?.components(separatedBy: "|"), parts.count > 1 else { return nil }
+        return parts[0] == repo ? parts[1] : parts[0]
+    }
+
+    private func path(ofFinding finding: String?) -> String? {
+        guard let finding, let colon = finding.firstIndex(of: ":") else { return nil }
+        let rest = String(finding[finding.index(after: colon)...])
+        // The other kinds name an item.
+        return ["generated", "duplicate", "missing"].contains(String(finding[..<colon])) ? rest : path(ofItem: rest)
+    }
+
+    func owner(of entry: CurationEntry) -> Owner {
+        switch entry.op {
+        case CurationEntry.Op.hidePath:
+            return entry.glob.map(owner(ofPattern:)) ?? .unknown
+        case CurationEntry.Op.rejectEdge:
+            let ends = [entry.source, entry.target].map { path(ofItem: $0).flatMap { graph(ofProject: project(of: $0)) } }
+            // A link between two graphs is about both, so either backup would give the other away.
+            return ends[0] == ends[1] ? ends[0].map { .graphs([$0]) } ?? .unknown : .unknown
+        default:
+            return path(of: entry).flatMap { graph(ofProject: project(of: $0)) }.map { .graphs([$0]) } ?? .unknown
+        }
+    }
+
+    private func owner(ofPattern pattern: String) -> Owner {
+        let pattern = PathPattern(pattern)
+        if let start = pattern.start { return graph(ofProject: project(of: start)).map { .graphs([$0]) } ?? .unknown }
+        // `**/shop/**` is for everywhere, and still says there's a project called shop.
+        let named = names.filter { _, names in names.contains { name in name.split(separator: "/").contains { part in pattern.names.contains { $0.matches(String(part)) } } } }
+        let graphs = Set(named.keys.compactMap { $0 })
+        return named.isEmpty ? .every : graphs.isEmpty ? .unknown : .graphs(graphs)
+    }
+
+    private func owner(of line: LeftOut.Line) -> Owner {
+        if line.project == LeftOut.everyProject { return owner(ofPattern: line.pattern) }
+        if line.project == repo, !line.pattern.isEmpty { return owner(ofPattern: line.pattern.hasPrefix("/") ? String(line.pattern.dropFirst()) : line.pattern) }
+        return graph(ofProject: line.project).map { .graphs([$0]) } ?? .unknown
+    }
+
+    // MARK: One graph's share
+
+    private func isIn(_ graph: String, _ owner: Owner) -> Bool {
+        switch owner {
+        case .every: return true
+        case .graphs(let graphs): return graphs.contains(graph)
+        case .unknown: return false
+        }
+    }
+
+    /// A graph's cleanup decisions, with the ones that are in no graph, in words. Undoing a decision
+    /// goes where the decision went.
+    func rules(of graph: String) -> (kept: [CurationEntry], unknown: [String]) {
+        let undone = Set(entries.compactMap { $0.op == CurationEntry.Op.revoke ? $0.rule : nil })
+        var kept: [CurationEntry] = [], ids = Set<String>(), unknown: [String] = []
+        for entry in entries {
+            if entry.op == CurationEntry.Op.revoke {
+                if let rule = entry.rule, ids.contains(rule) { kept.append(entry) }
+                continue
             }
-            if let from = object["from"] as? [String] { decided = true; keep = keep || from.contains(where: nodeIDs.contains) }
-            if let glob = object["glob"] as? String {
-                decided = true
-                let literal = glob.split(separator: "/").prefix { !$0.contains("*") && !$0.contains("?") && !$0.contains("[") }.joined(separator: "/")
-                keep = keep || literal.isEmpty || isMine(literal + "/x")
-            }
-            if let revoked = object["rule"] as? String { decided = true; keep = keep || keptRules.contains(revoked) }
-            if !decided { keep = isHome }
-            if keep {
-                if let id { keptRules.insert(id) }
-                lines.append(String(line))
+            let owner = owner(of: entry)
+            if isIn(graph, owner) {
+                var entry = entry
+                if let note = entry.note, givesAway(note, from: graph) { entry.note = nil }
+                kept.append(entry)
+                ids.insert(entry.id)
+            } else if owner == .unknown, !undone.contains(entry.id) {
+                unknown.append(entry.inWords)
             }
         }
-        return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+        if unreadable > 0 { unknown += Array(repeating: "A line that can't be read", count: unreadable) }
+        return (kept, unknown)
     }
 
-    /// graphify's semantic cache files for this graph, by path inside `cache/semantic/`. Each file
-    /// holds the nodes AI extracted from one source file; ones naming no file go with the home graph.
-    static func semanticFiles(in folder: URL, isMine: (String) -> Bool, isHome: Bool) -> [String: Data] {
-        var result: [String: Data] = [:]
-        guard let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey]) else { return result }
-        for case let file as URL in enumerator where file.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: file) else { continue }
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let source = (object?["nodes"] as? [[String: Any]])?.lazy.compactMap { $0["source_file"] as? String }.first { !$0.isEmpty }
-            guard source.map(isMine) ?? isHome else { continue }
-            let relative = String(file.standardizedFileURL.path.dropFirst(folder.standardizedFileURL.path.count + 1))
-            result[relative] = data
+    func leftOut(of graph: String) -> (kept: [LeftOut.Line], unknown: [String]) {
+        let owned = list.lines.map { ($0, owner(of: $0)) }
+        return (owned.filter { isIn(graph, $0.1) }.map(\.0), owned.filter { $0.1 == .unknown }.map { "Leave out \($0.0.project)\($0.0.pattern.isEmpty ? "" : ": \($0.0.pattern)")" })
+    }
+
+    /// A graph's main folders, areas and placements, and only the labels of your own that those use.
+    func map(of graph: String) -> (kept: FolderMap, unknown: [String]) {
+        let whole = map ?? arrangement.folderMap
+        var kept = whole
+        kept.folders = whole.folders.filter { self.graph(ofFolder: $0.path) == graph }
+        kept.arrangedAreas = whole.arrangedAreas.filter { self.graph(ofFolder: $0.id) == graph }
+        kept.placement = whole.placement.filter { self.graph(ofProject: $0.key) == graph }
+        let used = Set(kept.folders.map(\.purpose.id) + kept.arrangedAreas.map(\.purpose.id))
+        kept.kinds = whole.kinds.compactMap { kind in used.contains(kind.id) ? kind : FolderPurpose.defaults.first { $0.id == kind.id } }
+        // Only what was saved is a decision. The rest are suggestions for new folders.
+        guard let map else { return (kept, []) }
+        let inUse = Set(map.folders.map(\.purpose.id) + map.arrangedAreas.map(\.purpose.id))
+        var unknown = map.folders.filter { self.graph(ofFolder: $0.path) == nil }.map { "The label on \($0.path)" }
+            + map.placement.keys.filter { self.graph(ofProject: $0) == nil }.sorted().map { "Where \($0) goes" }
+            + map.kinds.filter { kind in !inUse.contains(kind.id) && !FolderPurpose.defaults.contains { $0.isSame(as: kind) } }.map { "The label \($0.title), which no folder has" }
+        for place in kept.folders.indices where givesAway(kept.folders[place].note, from: graph) {
+            unknown.append("The note on \(kept.folders[place].path)")
+            kept.folders[place].note = ""
+        }
+        return (kept, unknown)
+    }
+
+    /// A graph as it was saved, so with the folders that aren't on this Mac now and without new ones.
+    func plan(_ plan: GraphPlan) -> GraphPlan { plans.first { $0.id == plan.id } ?? plan }
+
+    /// Whether a note names a project or a main folder of another graph, as "Duplicate of work/shop" does.
+    private func givesAway(_ note: String, from graph: String) -> Bool {
+        names.contains { other, names in
+            other != graph && names.contains { name in
+                // A main folder's name is an ordinary word until a slash follows it.
+                let end = groups.contains(name) ? "/" : "(?![\\w-])"
+                return note.range(of: "(?<![\\w/.-])" + NSRegularExpression.escapedPattern(for: name) + end, options: [.regularExpression, .caseInsensitive]) != nil
+            }
+        }
+    }
+}
+
+/// A `PathGlob`'s parts, to tell which project it's about.
+private struct PathPattern {
+    /// The folders it starts with, or nil when it can match anywhere.
+    let start: String?
+    /// The names in it that say something.
+    let names: [PathGlob]
+
+    init(_ pattern: String) {
+        let parts = (pattern.contains("/") ? pattern : "**/" + pattern).split(separator: "/").map(String.init)
+        let fixed = parts.prefix { !$0.contains("*") }
+        start = fixed.isEmpty ? nil : fixed.joined(separator: "/")
+        names = parts.filter { part in !part.allSatisfy { $0 == "*" } }.map { PathGlob("/" + $0) }
+    }
+}
+
+extension CurationEntry {
+    /// A decision as a person would say it.
+    var inWords: String {
+        func named(_ fallback: String?) -> String { "\"\(OldItem(path: "", label: note.flatMap { $0.isEmpty ? nil : $0 } ?? fallback ?? "").name)\"" }
+        switch op {
+        case Op.hidePath: return "Hide \(glob ?? "")"
+        case Op.hideNode: return "Hide \(named(node))"
+        case Op.hideConfigLabel: return "Hide the config key \"\(label ?? "")\""
+        case Op.rejectEdges: return "Reject links between projects on \(named(target))"
+        case Op.rejectEdge: return "Reject the link \(named("\(source ?? "") to \(target ?? "")"))"
+        case Op.keep: return "Keep \(named(finding))"
+        default: return "A decision from a newer Graphitree"
+        }
+    }
+}
+
+extension GraphPlans {
+    /// Saves a change to the graphs that are saved. A file that can't be read isn't written over.
+    static func change(in folder: URL, _ edit: ([GraphPlan]?) -> [GraphPlan]) throws {
+        let saved = load(from: folder)
+        if saved == nil, FileManager.default.fileExists(atPath: folder.appendingPathComponent(fileName).path) {
+            throw PlaybookError(message: "\(fileName) can't be read, so it wasn't changed.")
+        }
+        try save(edit(saved), to: folder)
+    }
+
+    /// The saved graphs with the backups shown in Back Up. What's in each stays as it was: a graph
+    /// whose folders aren't on this Mac now isn't shown, and a new folder is shown in the first
+    /// graph though nobody has put it there.
+    static func updating(_ saved: [GraphPlan]?, with shown: [GraphPlan]) -> [GraphPlan] {
+        guard let saved, !saved.isEmpty else { return shown }
+        return saved.map { old in
+            var new = old
+            if let backup = shown.first(where: { $0.id == old.id })?.backup { new.backup = backup }
+            return new
+        } + shown.filter { new in !saved.contains { $0.id == new.id } }
+    }
+
+    /// Puts main folders in a graph, so that what's decided about them goes in its backup.
+    static func placing(_ folders: [String], in graphID: String, _ saved: [GraphPlan]) -> [GraphPlan] {
+        saved.map { graph in
+            var graph = graph
+            graph.areaIDs.removeAll(where: folders.contains)
+            if graph.id == graphID { graph.areaIDs += folders }
+            return graph
+        }
+    }
+
+    /// The graphs to save after a change in Arrange, where `shown` is what it opened with. A new
+    /// folder that's still where it was shown stays in none, until the person says where it belongs.
+    /// Folders that aren't on this Mac now aren't shown, and stay in the graph they were in.
+    static func saving(_ draft: [GraphPlan], shown: [GraphPlan], saved: [GraphPlan]?) -> [GraphPlan] {
+        // With one graph, there's nowhere else for a folder to go.
+        guard let saved, saved.count > 1 else { return draft }
+        let placed = Set(saved.flatMap(\.areaIDs)), here = Set(shown.flatMap(\.areaIDs))
+        var result = draft
+        if draft.count > 1 {
+            for index in result.indices {
+                let new = shown.first { $0.id == result[index].id }?.areaIDs.filter { !placed.contains($0) } ?? []
+                let rest = result[index].areaIDs.filter { !new.contains($0) }
+                if !rest.isEmpty { result[index].areaIDs = rest }
+            }
+        }
+        for old in saved {
+            let away = old.areaIDs.filter { !here.contains($0) }
+            guard !away.isEmpty else { continue }
+            if let index = draft.count == 1 ? 0 : result.firstIndex(where: { $0.id == old.id }) {
+                result[index].areaIDs += away
+            } else {
+                var graph = old
+                graph.areaIDs = away
+                graph.isHome = false
+                result.append(graph)
+            }
         }
         return result
     }
 
-    /// What stays on this Mac, and why.
-    static func staying(outDirectory: URL, isSplit: Bool) -> [BackupItem] {
-        let fileManager = FileManager.default
-        func bytes(_ url: URL) -> (Int, Int) {
-            var isDirectory: ObjCBool = false
-            guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return (0, 0) }
-            guard isDirectory.boolValue else { return ((try? fileManager.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0, 1) }
-            var total = 0
-            var count = 0
-            let enumerator = fileManager.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey])
-            while let file = enumerator?.nextObject() as? URL {
-                guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { continue }
-                total += size
-                count += 1
+    /// Areas are called after their first folder, so a folder that sorts before it changes the name
+    /// of one. Its graph has to go on having it.
+    static func following(_ labels: [FolderLabel], _ saved: [GraphPlan]) -> [GraphPlan] {
+        let placed = Set(saved.flatMap(\.areaIDs))
+        return saved.map { graph in
+            var graph = graph
+            graph.areaIDs = graph.areaIDs.map { area in
+                guard let label = labels.first(where: { $0.path == area && $0.isIncluded }),
+                      let first = labels.first(where: { $0.isIncluded && $0.areaName.lowercased() == label.areaName.lowercased() })?.path else { return area }
+                return placed.contains(first) ? area : first
             }
-            return (total, count)
-        }
-        func measure(_ names: [String]) -> (Int, Int) {
-            names.map { bytes(outDirectory.appendingPathComponent($0)) }.reduce((0, 0)) { ($0.0 + $1.0, $0.1 + $1.1) }
-        }
-        let names = (try? fileManager.contentsOfDirectory(atPath: outDirectory.path)) ?? []
-        let dated = names.filter { $0.range(of: #"^\d{4}-\d{2}-\d{2}"#, options: .regularExpression) != nil }.sorted()
-        let state = names.filter { $0.hasPrefix(".graphify_build") || $0 == ".graphify_labels.pending.json" || $0 == ".graphify_analysis.json" || $0 == ".graphify_semantic_marker" || $0 == "cost.json" }
-        var rows: [(String, String, String, String, [String])] = [
-            ("dated", "Dated copies", dated.isEmpty ? "none now" : dated.map { $0 + "/" }.joined(separator: ", "), "Git history already keeps every version.", dated),
-            ("ast", "Code parse cache", "cache/ast/, cache/stat-index.json", "Rebuilt in seconds, and every update rewrites all of it.", ["cache/ast", "cache/stat-index.json", "cache/last_query_stamp"]),
-            ("state", "Build state", ".graphify_build*.json, pending labels, analysis, cost.json", "Only means something on this Mac, mid-build.", state),
-            ("derived", "Cut graphs", "graph.clean.json, folders/, graphs/", "Cut again from the graph whenever needed.", ["graph.clean.json", "folders", "graphs"]),
-            ("finder", "Finder files", ".DS_Store", "Clutter.", [".DS_Store"]),
-        ]
-        if isSplit {
-            rows.append(("whole", "Whole-graph pages", "AGENT_GUIDE.md, graph.html, GRAPH_REPORT.md", "They cover every graph, so separate backups carry a short guide in README.md instead.", [AgentGuide.fileName, "graph.html", "GRAPH_REPORT.md"]))
-        }
-        return rows.map { id, title, detail, why, paths in
-            let (size, count) = measure(paths)
-            return BackupItem(id: "stays-" + id, title: title, detail: detail, why: why, bytes: size, files: count, isSaved: false)
+            return graph
         }
     }
-
-    static func readmeText(plan: GraphPlan, isSplit: Bool, projects: [String], summary: GraphPartition.Summary, now: Date) -> String {
-        // No date: git records when each backup was made, and a date here would change every run.
-        var text = """
-        # \(plan.name) knowledge graph
-
-        A backup of a [graphify](https://github.com/safishamsi/graphify) knowledge graph, written by Graphitree. It holds \(summary.nodes.formatted()) nodes and \(summary.edges.formatted()) edges from \(projects.count) project\(projects.count == 1 ? "" : "s").
-
-        ## What's here
-
-        - `graph/`: the graph, one file per project. `_links.json` holds the links between projects, `_unattributed.json` the nodes with no source file (libraries), and `_index.json` everything else. Join them with `join_graph.py`.
-        - `manifest.json`: graphify's record of each file, so a rebuild skips files that haven't changed.
-        - `cache/semantic/`: the meaning AI extracted, so a rebuild doesn't pay for it again.
-        - `.graphify_labels.json` and `.sig`: AI-made community names.
-        - `folders.json`, `graphs.json`, `curation.jsonl`: how the owner arranged and cleaned up the graph.
-
-        ## Restore
-
-        1. Put these files in a folder called `graphify-out` at the root the graph was built from (usually `~/Documents/GitHub`).
-        2. Run `python3 join_graph.py . graph.json` inside it to rebuild `graph.json`.
-        3. Write the root's absolute path into `graphify-out/.graphify_root`, then run `graphify update <root>`. Code is re-read for free; cached AI work is reused.
-
-        """
-        if isSplit {
-            text += """
-
-            ## For AI tools
-
-            This is one of several separate graphs. It covers only these projects, and links to projects in other graphs were left out:
-
-            \(projects.map { "- `\($0)`" }.joined(separator: "\n"))
-
-            Ask it with `graphify query "<question>" --graph graph.json` after joining.
-
-            """
-        }
-        return text
-    }
-
-    /// Joins the parts with nothing but Python's standard library.
-    static let joinScript = """
-    #!/usr/bin/env python3
-    \"\"\"Joins graph/ (written by Graphitree) back into one graphify graph.json.
-
-    Usage: python3 join_graph.py [backup folder] [output file]
-    \"\"\"
-    import json
-    import pathlib
-    import sys
-
-    folder = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".") / "graph"
-    output = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else "graph.json")
-    index = json.loads((folder / "_index.json").read_text(encoding="utf-8"))
-    meta = index.pop("graphitree_parts", {})
-    key = meta.get("edge_key", "links")
-    nodes, edges = [], []
-    for part in sorted(folder.rglob("*.json")):
-        if part.name == "_index.json":
-            continue
-        data = json.loads(part.read_text(encoding="utf-8"))
-        nodes += data.get("nodes", [])
-        edges += data.get(key, [])
-    index["nodes"] = nodes
-    index[key] = edges
-    output.write_text(json.dumps(index), encoding="utf-8")
-    print(f"{len(nodes)} nodes and {len(edges)} edges written to {output}")
-    if meta and (len(nodes), len(edges)) != (meta.get("nodes"), meta.get("edges")):
-        sys.exit("The counts don't match what the backup recorded.")
-
-    """
 }
 
 // MARK: - Running a backup
@@ -494,8 +622,8 @@ enum BackupStore {
         var lastCommit: String?
         var lastError: String?
         var target: String?
-        /// The graph.json the last successful backup was cut from.
-        var graphDate: Date?
+        /// The mark of the decisions in the last successful backup. Records from before 0.12 have none.
+        var decisions: String?
         /// "app" or "background", for the status line.
         var ranFrom: String?
     }
@@ -517,6 +645,14 @@ enum BackupStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? encoder.encode(all).write(to: stateURL(in: folder), options: .atomic)
+    }
+
+    /// Notes a failure from before there was anything to back up, so that Back Up shows it, and it
+    /// isn't tried again right away.
+    static func save(_ failure: Error, for graphID: String, ranFrom: String, in folder: URL = folder) {
+        var record = records(in: folder)[graphID] ?? Record()
+        (record.lastAttempt, record.lastError, record.ranFrom) = (.now, failure.localizedDescription, ranFrom)
+        save(record, for: graphID, in: folder)
     }
 
     /// One backup at a time, between Graphitree and its command line.
@@ -543,8 +679,9 @@ struct BackupOutcome: Sendable {
 }
 
 enum BackupRunner {
-    /// Copies a built backup into its repo, checks the graph parts still join up, commits as
-    /// `identity` and pushes. `remote` overrides the GitHub URL (the checks use a local repo).
+    /// Copies a built backup into its repo, commits as `identity` and pushes. What an older backup
+    /// had and this one doesn't comes out in the same commit, and stays in the repo's history.
+    /// `remote` overrides the GitHub URL (the checks use a local repo).
     static func run(
         bundle: BackupBundle,
         graph: GraphPlan,
@@ -570,7 +707,7 @@ enum BackupRunner {
                 record.lastSuccess = .now
                 record.lastCommit = outcome.commit ?? record.lastCommit
                 record.lastError = nil
-                record.graphDate = bundle.graphDate ?? record.graphDate
+                record.decisions = bundle.fingerprint
                 BackupStore.save(record, for: graph.id, in: store)
                 return outcome
             } catch {
@@ -581,13 +718,6 @@ enum BackupRunner {
         }
 
         func perform() throws -> BackupOutcome {
-            // The graph's parts must add back up to the graph before anything is written.
-            let graphParts = bundle.files.filter { $0.key.hasPrefix("graph/") }
-            let checked = try GraphPartition.verify(Dictionary(uniqueKeysWithValues: graphParts.map { (String($0.key.dropFirst("graph/".count)), $0.value) }))
-            log("Checked the graph: \(checked.nodes.formatted()) nodes and \(checked.edges.formatted()) edges join back up")
-            if let largest = bundle.largest, largest.bytes > BackupContents.limitBytes {
-                throw PlaybookError(message: "\(largest.path) is \(largest.bytes / 1_000_000) MB, over GitHub's 100 MB limit. Nothing was committed.")
-            }
             if plan.destination == .github, createRepo, overrideRemote == nil, let login = plan.login {
                 if try !BackupRemote.exists(login: login, repo: plan.repo) {
                     try BackupRemote.create(login: login, repo: plan.repo, graphName: graph.name)
@@ -631,16 +761,21 @@ enum BackupRemote {
     /// Whether the repo already holds a backup Graphitree wrote. Older backups made another way
     /// may still have projects this one leaves out in their history.
     static func isGraphitreeBackup(login: String, repo: String) -> Bool? {
-        guard let gh = PlaybookBackup.gh(), let token = try? PlaybookBackup.token(for: login),
-              let result = try? ProcessRunner.run(gh, ["api", "repos/\(login)/\(repo)/contents/graph/_index.json", "--silent"], environment: ["GH_TOKEN": token], timeout: 30) else { return nil }
-        if result.status == 0 { return true }
-        return (result.errors + result.output).contains("404") ? false : nil
+        guard let gh = PlaybookBackup.gh(), let token = try? PlaybookBackup.token(for: login) else { return nil }
+        /// A file's text, empty when the repo has none, or nil when GitHub can't say.
+        func read(_ name: String) -> String? {
+            guard let result = try? ProcessRunner.run(gh, ["api", "-H", "Accept: application/vnd.github.raw+json", "repos/\(login)/\(repo)/contents/\(name)"], environment: ["GH_TOKEN": token], timeout: 30) else { return nil }
+            if result.status == 0 { return result.output }
+            return (result.errors + result.output).contains("404") ? "" : nil
+        }
+        guard let readme = read(BackupContents.readmeName) else { return nil }
+        return readme.contains(BackupContents.mark) ? true : read(BackupContents.oldGraphFile).map { !$0.isEmpty }
     }
 
     static func create(login: String, repo: String, graphName: String) throws {
         guard let gh = PlaybookBackup.gh() else { throw PlaybookError(message: "The GitHub command (gh) isn't installed.") }
         let token = try PlaybookBackup.token(for: login)
-        let result = try ProcessRunner.run(gh, ["repo", "create", "\(login)/\(repo)", "--private", "--description", "\(graphName) knowledge graph, backed up by Graphitree"], environment: ["GH_TOKEN": token], timeout: 60)
+        let result = try ProcessRunner.run(gh, ["repo", "create", "\(login)/\(repo)", "--private", "--description", "\(graphName), backed up by Graphitree"], environment: ["GH_TOKEN": token], timeout: 60)
         guard result.status == 0 else {
             let message = result.errors.trimmingCharacters(in: .whitespacesAndNewlines)
             throw PlaybookError(message: message.isEmpty ? "gh couldn't create \(login)/\(repo)." : message)
@@ -653,12 +788,12 @@ enum BackupRemote {
 /// Facts about a backup worth acting on. Nothing here guesses who owns code from folder names:
 /// accounts come from the owner's git rules.
 struct BackupWarning: Identifiable, Hashable, Sendable {
-    enum Level: Sendable { case info, warning }
-
     enum Action: Hashable, Sendable {
         case splitByAccount
         case useLogin(String)
         case newRepo(String)
+        /// Say that these main folders belong in the graph they're shown in.
+        case place([String])
         case dismiss(String)
     }
 
@@ -668,49 +803,50 @@ struct BackupWarning: Identifiable, Hashable, Sendable {
     }
 
     let id: String
-    let level: Level
     let title: String
     let detail: String
     let buttons: [Button]
 }
 
 enum BackupWarnings {
-    /// `repoHasOtherHistory` is true when the chosen repo exists and wasn't written by Graphitree.
-    static func warnings(graph: GraphPlan, arrangement: Arrangement, accounts: GitAccounts, root: String, largestBytes: Int?, repoHasOtherHistory: Bool?, dismissed: Set<String>) -> [BackupWarning] {
+    /// `newFolders` are the ones `DecisionOwners` finds. `repoHasOtherHistory` is true when the
+    /// chosen repo exists and wasn't written by Graphitree.
+    static func warnings(graph: GraphPlan, arrangement: Arrangement, accounts: GitAccounts, root: String, newFolders: [String], repoHasOtherHistory: Bool?, dismissed: Set<String>) -> [BackupWarning] {
         let plan = graph.backup
         var result: [BackupWarning] = []
+        if !newFolders.isEmpty {
+            let isOne = newFolders.count == 1
+            result.append(BackupWarning(
+                id: "new-" + graph.id,
+                title: "\(newFolders.joined(separator: ", ")) \(isOne ? "isn't" : "aren't") in a graph yet",
+                detail: "\(isOne ? "It's" : "They're") only shown here. Until you say where \(isOne ? "it belongs" : "they belong"), what you decide about \(isOne ? "it" : "them") is in no backup. To pick another graph, press Change.",
+                buttons: [BackupWarning.Button(action: .place(newFolders), title: "Keep in \(graph.name)")]
+            ))
+        }
         let byLogin = loginsByFolder(graph: graph, arrangement: arrangement, accounts: accounts, root: root)
         if plan.destination == .github {
             let logins = byLogin.keys.sorted()
             if logins.count > 1, !dismissed.contains("mix-" + graph.id) {
                 let lines = logins.map { login in "\(byLogin[login]!.folders.joined(separator: ", ")) → \(login) (\(byLogin[login]!.count) project\(byLogin[login]!.count == 1 ? "" : "s"))" }
                 result.append(BackupWarning(
-                    id: "mix-" + graph.id, level: .info,
+                    id: "mix-" + graph.id,
                     title: "Your git rules send these folders to different accounts",
                     detail: lines.joined(separator: " and ") + ". A backup goes to one account, so as set, all of it goes to \(plan.login ?? "the account you pick").",
                     buttons: [BackupWarning.Button(action: .splitByAccount, title: "Split by Account"), BackupWarning.Button(action: .dismiss("mix-" + graph.id), title: "Keep Them Together")]
                 ))
             } else if logins.count == 1, let only = logins.first, let chosen = plan.login, chosen != only {
                 result.append(BackupWarning(
-                    id: "follow-" + graph.id, level: .info,
+                    id: "follow-" + graph.id,
                     title: "Your git rules send \(byLogin[only]!.folders.joined(separator: ", ")) to \(only)",
                     detail: "This backup goes to \(chosen) instead.",
                     buttons: [BackupWarning.Button(action: .useLogin(only), title: "Use \(only)")]
                 ))
             }
         }
-        if let largestBytes, largestBytes > BackupContents.warnBytes, plan.destination == .github {
-            result.append(BackupWarning(
-                id: "big-" + graph.id, level: .warning,
-                title: "One file is \(largestBytes / 1_000_000) MB",
-                detail: "GitHub warns above 50 MB and refuses files over 100 MB, so a little more code in that project would stop every backup.",
-                buttons: []
-            ))
-        }
         if plan.destination == .github, repoHasOtherHistory == true, !dismissed.contains("history-" + graph.id) {
             let fresh = GraphPlan.suggestedRepo(for: graph.name)
             result.append(BackupWarning(
-                id: "history-" + graph.id, level: .info,
+                id: "history-" + graph.id,
                 title: "\(plan.repo) has commits Graphitree didn't make",
                 detail: "Its history may still hold projects this backup leaves out: new backups leave them out, but git keeps old commits as they were. A new repo starts with a clean history, and \(plan.repo) stays on GitHub until you delete it there.",
                 buttons: (fresh == plan.repo ? [] : [BackupWarning.Button(action: .newRepo(fresh), title: "Start \(fresh)")]) + [BackupWarning.Button(action: .dismiss("history-" + graph.id), title: "Keep Using \(plan.repo)")]
@@ -746,15 +882,24 @@ enum BackupWarnings {
 }
 
 enum BackupMessages {
-    /// "Back up Personal: 21,034 nodes, 15 Nov 2026".
-    static func defaultMessage(graph: GraphPlan, nodes: Int, now: Date = .now) -> String {
-        "Back up \(graph.name): \(nodes.formatted()) nodes, \(now.formatted(date: .abbreviated, time: .omitted))"
+    /// "Back up Personal: 12 decisions, 17 Dec 2026".
+    static func defaultMessage(graph: GraphPlan, decisions: Int, now: Date = .now) -> String {
+        "Back up \(graph.name): \(counted(decisions, "decision")), \(now.formatted(date: .abbreviated, time: .omitted))"
     }
+
+    /// "1 decision is in no backup".
+    static func untold(_ count: Int) -> String { "\(counted(count, "decision")) \(count == 1 ? "is" : "are") in no backup" }
 }
 
 /// What a backup would change in its repo, compared with the copy from the last backup. A folder
-/// of many files, like `graph/`, is one line.
+/// of many files, like the `graph/` older backups had, is one line.
 enum BackupDiff {
+    /// What to say before the backup that takes the graph out of an older one.
+    static func note(_ lines: [Line]) -> String? {
+        guard lines.contains(where: { $0.status == "D" && $0.path == "graph/" }) else { return nil }
+        return "Backups used to hold the graph as well. It's made from your projects now, so an ordinary commit takes those files out. The repo's history keeps them."
+    }
+
     struct Line: Hashable, Identifiable, Sendable {
         /// "A" added, "M" changed, "D" removed.
         let status: String
@@ -796,15 +941,10 @@ enum BackupDiff {
         let size = { (bytes: Int) in ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
         return counts.sorted { $0.key < $1.key }.compactMap { path, entry in
             guard entry.added + entry.changed + entry.removed > 0 else { return nil }
-            if path.hasSuffix("/") {
-                var parts: [String] = []
-                if entry.added > 0 { parts.append("\(entry.added) added") }
-                if entry.changed > 0 { parts.append("\(entry.changed) changed") }
-                if entry.removed > 0 { parts.append("\(entry.removed) removed") }
-                let status = entry.removed > 0 && entry.added + entry.changed == 0 ? "D" : (entry.changed + entry.removed == 0 ? "A" : "M")
-                return Line(status: status, path: path, detail: parts.joined(separator: ", ") + (entry.bytes > 0 ? " · \(size(entry.bytes))" : ""))
+            if entry.removed > 0 {
+                let files = path.hasSuffix("/") ? counted(entry.removed, "file") + ", no" : "No"
+                return Line(status: "D", path: path, detail: files + " longer saved. The repo's history keeps \(entry.removed == 1 ? "it" : "them").")
             }
-            if entry.removed > 0 { return Line(status: "D", path: path, detail: "stays on this Mac") }
             return Line(status: entry.added > 0 ? "A" : "M", path: path, detail: size(entry.bytes))
         }
     }

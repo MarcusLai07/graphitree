@@ -52,7 +52,7 @@ struct GraphStamp: Equatable, Sendable {
 /// Never writes to the graphify output folder.
 final class GraphIndex {
     /// Bump when the schema or the classification rules change, so old indexes get rebuilt.
-    static let schemaVersion = 6
+    static let schemaVersion = 7
 
     let source: GraphSource
     let graphModifiedAt: Date
@@ -278,7 +278,8 @@ final class GraphIndex {
                 state TEXT NOT NULL,
                 indexed_at DATETIME,
                 codegraph_version TEXT,
-                stamp TEXT
+                stamp TEXT,
+                problem TEXT
             ) WITHOUT ROWID;
             """)
     }
@@ -474,8 +475,12 @@ final class GraphIndex {
         }
     }
 
+    /// The decisions about something that isn't there any more. None is, until every project has
+    /// been read since it was made: Build offers to remove these.
     func orphanedRules(_ rules: RuleSet) throws -> Set<String> {
         try queue.read { db in
+            guard let allRead = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'all_read'").flatMap(Double.init) else { return [] }
+            let dates = ISO8601DateFormatter()
             let nodes = Set(try String.fetchAll(db, sql: "SELECT id FROM nodes"))
             let paths = try String.fetchAll(db, sql: "SELECT path FROM files")
             let pathSet = Set(paths)
@@ -498,6 +503,7 @@ final class GraphIndex {
 
             var orphaned = Set<String>()
             for entry in rules.active {
+                guard let made = dates.date(from: entry.at), made.timeIntervalSince1970 < allRead else { continue }
                 let isLive: Bool
                 switch entry.op {
                 case CurationEntry.Op.hidePath:

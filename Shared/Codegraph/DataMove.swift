@@ -67,8 +67,10 @@ enum DataMove {
         report.relinked = links.done
         report.problems += links.problems
         try? onStep(.notes)
-        // graphify was the only reader of these copies. Claude Code's own notes stay where they are.
+        // graphify was the only reader of these copies. Claude Code's own notes stay where they are,
+        // and so does the Playbook.
         MemoryCopy.remove(root: root.path)
+        PlaybookFile.removeGraphCopy(root: root.path)
         try? save(report, in: folder)
         return (folder, report)
     }
@@ -115,13 +117,14 @@ enum DataMove {
         // of a root that has since been moved.
         let source = GraphSource(outDirectory: partial)
         var leftOut = try LeftOut.now(for: source)
-        report.leftOut = leftOut.lines.count
+        let isFromGraphify = !report.moved.contains(LeftOut.fileName)
+        report.leftOut = isFromGraphify ? leftOut.lines.count : 0
         // Where git follows the old folder, the new one isn't hidden from it, so codegraph would read it.
         if let repo = source.scheme.singleRepoName, DataFolder.isOldOneInGit(root) {
             leftOut.lines.append(.init(project: repo, pattern: "/\(DataFolder.name)/"))
         }
         try leftOut.save(to: partial)
-        report.problems += LeftOut.notCarried(for: source).map { "The line \"\($0)\" in .graphifyignore has no match in the new list, so what it brings back stays left out." }
+        if isFromGraphify { report.problems += LeftOut.notCarried(for: source).map { "The line \"\($0)\" in .graphifyignore has no match in the new list, so what it brings back stays left out." } }
 
         try onStep(.decisions)
         var log = try CurationLog(url: partial.appendingPathComponent("curation.jsonl"))
@@ -143,7 +146,7 @@ enum DataMove {
         "graph.json", "graph.json.*", ".graph*", "graph.html", "graph.svg", "graph.graphml", "GRAPH_REPORT.md", "GRAPH_TREE.html", "cypher.txt",
         "manifest.json", "cost.json", "needs_update", ".needs_update", ".vocab.txt", ".rebuild.lock", ".cloud-cta-shown", "cross-repo-graph.json", "merged-graph.json",
         "cache", "obsidian", "wiki", "memory", "reflections", "converted", "transcripts", "downloads",
-        "graph.clean.json", "folders", "graphs", MemoryCopy.placesFile, LeftOut.fileName, ".gitignore", ".DS_Store",
+        "graph.clean.json", "folders", "graphs", MemoryCopy.placesFile, ".gitignore", ".DS_Store",
     ].map { PathGlob("/" + $0) }
 
     private static func leftBehind(in old: URL) throws -> [String] {

@@ -75,13 +75,15 @@ struct GraphCanvas: NSViewRepresentable {
     let spotlight: [String]?
     let onEvent: (GraphCanvasEvent) -> Void
 
+    /// Where the page is. The picture tool has no bundle, so it says where.
+    static var page = Bundle.main.url(forResource: "graph", withExtension: "html")
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(context.coordinator, name: "studio")
-        let page = Bundle.main.url(forResource: "graph", withExtension: "html")
-        if let page {
+        if let page = Self.page {
             let server = CanvasPageServer(directory: page.deletingLastPathComponent())
             configuration.setURLSchemeHandler(server, forURLScheme: CanvasPageServer.scheme)
         }
@@ -92,7 +94,7 @@ struct GraphCanvas: NSViewRepresentable {
         webView.isInspectable = true
         #endif
         context.coordinator.webView = webView
-        if page != nil {
+        if Self.page != nil {
             webView.load(URLRequest(url: CanvasPageServer.pageURL))
         }
         return webView

@@ -6,24 +6,31 @@ import SwiftUI
 //
 //   GraphitreeShots <panel> <out.png> [-key value …]
 //
-// `window` renders the whole main window instead, at `-width 1240 -height 720`, to check how the
-// chrome arranges itself at a size. The graph is drawn by a web page that ships only inside the
-// app, so the canvas is empty there.
+// It only runs with a home folder `Scripts/test.sh --made-up` made, which Scripts/shot.sh gives it,
+// and draws the Graphitree folder there. `-dataDirectory` picks another inside that home.
 //
-// `firstrun` renders the "Connect an AI model" screen a new install opens on.
+// `window` renders the whole main window, at `-width 1240 -height 720`, to check how the chrome
+// arranges itself at a size. The map is drawn by a web page, which these pictures leave out, so
+// the canvas is empty there. `map` draws the map alone (Shots/MapShot.swift).
 //
-// Panels: build, workflow, folders, playbook, agents, browse, insights, usage. The panels' own launch options pick the
-// state, such as `-buildMode home`, `-setupStep noise`, `-playbookTab stack`, `-agentsTab keys`
-// or `-readsDocsOnRebuild YES`. For the Playbook's libraries: `-playbookLibraryView list`,
+// Panels: build, workflow, folders, playbook, agents, browse, tidy, backup, restore, insights, usage.
+// The panels' own launch options pick the state, such as `-foldersTab arrange`, `-playbookTab stack` or
+// `-agentsTab keys`. For the Playbook's libraries: `-playbookLibraryView list`,
 // `-playbookOpen <library name>` to open its card, or `-playbookReview YES` to start reviewing drafts.
-// For the workflow: `-workflowTab repos` opens a tab, `-workflowStation <id>` a station, and `-workflowSample YES` shows a made-up
-// change in the preview, without asking a model. `commit` renders the sheet for committing the notice in the
-// graph's repos and `serverepos` the one for serving several, with `-serveAll YES` to tick them all: point
-// `-graphOutDirectory` at a made-up graph for both. `serve` renders the sheet for changing the stations of a
-// made-up repo, with made-up skills, in a temporary folder that's removed after. `skillimport` renders adding
-// made-up skills from a temporary folder to the Playbook, or with `-importWorkflow YES` a made-up workflow with them. `-settle 6` is how many seconds to let the panel load, and
-// `-height 2000` makes the picture taller for long panels. Graphitree's
-// saved settings are read but never written: the tool writes only to its own defaults.
+// For the workflow: `-workflowTab repos` opens a tab, `-workflowStation <id>` a station, and
+// `-workflowSample YES` shows a made-up change in the preview, without asking a model.
+//
+// `firstrun`, `move` and `build` also show states no made-up folder is in (Shots/CodegraphShots.swift).
+// `widgets` and `lab` are in their own files here.
+//
+// Sheets: `movesheet`, `newfolder`, `labels`, `usagesettings`, `claudesignin`. `commit` is the sheet
+// for committing the notice in the graph's repos and `serverepos` the one for serving several, with
+// `-serveAll YES` to tick them all. `serve` is the sheet for changing the stations of a made-up repo,
+// with made-up skills, in a temporary folder that's removed after. `skillimport` is adding made-up
+// skills from a temporary folder to the Playbook, or with `-importWorkflow YES` a made-up workflow with them.
+//
+// `-settle 6` is how many seconds to let the panel load, and `-height 2000` makes the picture taller
+// for long panels.
 
 final class ShotDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -48,10 +55,11 @@ struct ShotError: LocalizedError {
 func shoot() async throws {
     let arguments = CommandLine.arguments
     guard arguments.count >= 3 else {
-        throw ShotError(message: "usage: GraphitreeShots <window|firstrun|build|folders|playbook|agents|browse> <out.png> [-key value …]")
+        throw ShotError(message: "usage: GraphitreeShots <panel> <out.png> [-key value …]. Shots/main.swift lists the panels.")
     }
+    try checkHome()
     let panel: ShellPanel
-    if arguments[1] == "move" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" || arguments[1] == "commit" || arguments[1] == "serverepos" || arguments[1] == "setup" || arguments[1] == "skillimport" {
+    if arguments[1] == "movesheet" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" || arguments[1] == "commit" || arguments[1] == "serverepos" || arguments[1] == "setup" || arguments[1] == "skillimport" {
         try await shootSheet(arguments[1], output: URL(fileURLWithPath: arguments[2]))
         return
     }
@@ -59,8 +67,12 @@ func shoot() async throws {
         try await shootWindow(output: URL(fileURLWithPath: arguments[2]))
         return
     }
-    if arguments[1] == "firstrun" {
-        try await shootFirstRun(output: URL(fileURLWithPath: arguments[2]))
+    if arguments[1] == "firstrun" || arguments[1] == "move" {
+        try await shootFirstRun(output: URL(fileURLWithPath: arguments[2])) { arguments[1] == "move" ? AnyView(moveShot()) : AnyView(installShot()) }
+        return
+    }
+    if arguments[1] == "map" {
+        try await shootMap(output: URL(fileURLWithPath: arguments[2]))
         return
     }
     if arguments[1] == "widgets" {
@@ -80,6 +92,7 @@ func shoot() async throws {
     case "agents": panel = .agents
     case "browse": panel = .folders(.browse)
     case "tidy": panel = .folders(.tidy)
+    case "backup", "restore": panel = .folders(.backup)
     case "insights": panel = .insights
     case "usage": panel = .usage
     case "workflow": panel = .workflow
@@ -88,21 +101,16 @@ func shoot() async throws {
     let output = URL(fileURLWithPath: arguments[2])
     let settle = UserDefaults.standard.double(forKey: "settle") > 0 ? UserDefaults.standard.double(forKey: "settle") : 6
 
-    let model = AppModel()
-    model.load()
-    // Usage shows its last stored reading; a screenshot never asks the keychain for Claude's sign-in.
-    UsageRefresher.readsLimits = false
-    let deadline = Date().addingTimeInterval(180)
-    while model.snapshot == nil {
-        if case .failed(let message) = model.state { throw ShotError(message: message) }
-        guard Date() < deadline else { throw ShotError(message: "the graph didn't open in time") }
-        try await Task.sleep(for: .milliseconds(200))
-    }
+    let model = try await openModel()
     guard let snapshot = model.snapshot else { return }
 
     let height = UserDefaults.standard.double(forKey: "height")
     let size = NSSize(width: 1060, height: height > 0 ? height : 900)
-    let view = PanelContent(panel: panel, snapshot: snapshot, open: { _ in })
+    // The steps inside Back Up open from a launch option, as in the app.
+    if arguments[1] == "restore" { UserDefaults.standard.register(defaults: ["backupStep": "restore"]) }
+    let view = Group {
+        if panel == .build { buildShot(model, snapshot) } else { PanelContent(panel: panel, snapshot: snapshot, open: { _ in }) }
+    }
         .environment(model)
         .environment(\.closePanel, {})
         .frame(width: size.width, height: size.height)
@@ -134,14 +142,7 @@ func shoot() async throws {
 func shootWindow(output: URL) async throws {
     let defaults = UserDefaults.standard
     let settle = defaults.double(forKey: "settle") > 0 ? defaults.double(forKey: "settle") : 4
-    let model = AppModel()
-    model.load()
-    let deadline = Date().addingTimeInterval(180)
-    while model.snapshot == nil {
-        if case .failed(let message) = model.state { throw ShotError(message: message) }
-        guard Date() < deadline else { throw ShotError(message: "the graph didn't open in time") }
-        try await Task.sleep(for: .milliseconds(200))
-    }
+    let model = try await openModel()
     let size = NSSize(
         width: defaults.double(forKey: "width") > 0 ? defaults.double(forKey: "width") : 1400,
         height: defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : 860
@@ -168,22 +169,20 @@ func shootWindow(output: URL) async throws {
     print("wrote \(output.path)")
 }
 
-/// The "Connect an AI model" screen a new install opens on, at `-width` by `-height` points. It
-/// looks for Claude Code and servers on this Mac for real; `-claudeSignInPreview` doesn't apply here.
+/// The screens that take the whole window before the map can, at `-width` by `-height` points.
 @MainActor
-func shootFirstRun(output: URL) async throws {
+func shootFirstRun(output: URL, _ screen: () -> AnyView) async throws {
     let defaults = UserDefaults.standard
-    let settle = defaults.double(forKey: "settle") > 0 ? defaults.double(forKey: "settle") : 4
-    let model = AppModel()
+    let settle = defaults.double(forKey: "settle") > 0 ? defaults.double(forKey: "settle") : 2
     let size = NSSize(
         width: defaults.double(forKey: "width") > 0 ? defaults.double(forKey: "width") : 1400,
         height: defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : 900
     )
     let root = ZStack {
         CanvasBackdrop()
-        FirstRunView()
+        screen()
     }
-    .environment(model)
+    .environment(AppModel())
     .frame(width: size.width, height: size.height)
     .preferredColorScheme(.dark)
     .tint(Palette.gold)
@@ -202,8 +201,38 @@ func shootFirstRun(output: URL) async throws {
     print("wrote \(output.path)")
 }
 
-/// The move sheet or the new folder sheet, on their own. `-moveItem personal/app -moveTo work`
-/// shows a move; `-moveItem personal/app -moveName app2` a rename; `-folderName clients` fills the
+/// Graphitree on the made-up folder, once its map is open.
+@MainActor
+func openModel() async throws -> AppModel {
+    let model = AppModel()
+    model.load()
+    let deadline = Date().addingTimeInterval(30)
+    while model.snapshot == nil {
+        if case .failed(let message) = model.state { throw ShotError(message: message) }
+        guard Date() < deadline else { throw ShotError(message: "the map didn't open in time") }
+        try await Task.sleep(for: .milliseconds(200))
+    }
+    return model
+}
+
+/// Stops unless this runs in a made-up home folder, and draws a Graphitree folder inside it.
+func checkHome() throws {
+    let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
+    guard let marker = try? String(contentsOfFile: home + "/made-up-home.txt", encoding: .utf8) else {
+        throw ShotError(message: "this only draws made-up projects. Run Scripts/shot.sh, which makes a home folder for it.")
+    }
+    // An index of another version opens empty, and the pictures with it.
+    guard marker.contains("index \(GraphIndex.schemaVersion)\n") else {
+        throw ShotError(message: "the made-up home in \(home) is from another version of Graphitree. Delete that folder, then run Scripts/shot.sh again.")
+    }
+    for key in [DataFolder.settingsKey, DataFolder.oldSettingsKey, "indexDirectory", "agentHomeOverride"] {
+        guard let path = UserDefaults.standard.string(forKey: key) else { continue }
+        guard URL(fileURLWithPath: path).resolvingSymlinksInPath().path.hasPrefix(home + "/") else { throw ShotError(message: "-\(key) has to be inside \(home)") }
+    }
+}
+
+/// The move sheet or the new folder sheet, on their own. `-moveItem home/notes -moveTo work`
+/// shows a move; `-moveItem home/notes -moveName notes2` a rename; `-folderName clients` fills the
 /// new folder's name. The sheet checks for real (git, lsof) but nothing moves: no button is pressed.
 @MainActor
 func shootSheet(_ kind: String, output: URL) async throws {
@@ -274,7 +303,7 @@ func shootSheet(_ kind: String, output: URL) async throws {
     } else if kind == "labels" {
         let map = model.folderMap()
         view = AnyView(LabelsSheet(kinds: map?.kinds ?? FolderPurpose.defaults, uses: { kind in map?.folders.filter { $0.purpose == kind }.count ?? 0 }) { _ in })
-    } else if kind == "move" {
+    } else if kind == "movesheet" {
         guard let item = defaults.string(forKey: "moveItem") else { throw ShotError(message: "pass -moveItem <folder>") }
         let request = defaults.string(forKey: "moveTo").map { MoveRequest(item: item, newParent: $0) } ?? MoveRequest.rename(item, to: defaults.string(forKey: "moveName") ?? (item as NSString).lastPathComponent)
         let arrangement = await model.loadArrangement()
@@ -283,7 +312,7 @@ func shootSheet(_ kind: String, output: URL) async throws {
         view = AnyView(NewFolderSheet(initialName: defaults.string(forKey: "folderName") ?? "", initialRule: defaults.string(forKey: "folderRule") ?? "") { _ in })
     }
     let height = defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : (kind == "claudesignin" ? 400 : 720)
-    let size = NSSize(width: kind == "skillimport" && defaults.bool(forKey: "importWorkflow") ? 760 : kind == "serverepos" || kind == "setup" ? 660 : kind == "serve" || kind == "commit" || kind == "skillimport" ? 640 : kind == "move" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
+    let size = NSSize(width: kind == "skillimport" && defaults.bool(forKey: "importWorkflow") ? 760 : kind == "serverepos" || kind == "setup" ? 660 : kind == "serve" || kind == "commit" || kind == "skillimport" ? 640 : kind == "movesheet" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
                       height: kind == "labels" ? 520 : (kind == "usagesettings" ? 640 : height))
     let root = view
         .environment(model)
@@ -316,8 +345,8 @@ MainActor.assumeIsolated {
     UsageRefresher.readsLimits = false
 }
 
-// Read Graphitree's own settings, such as which graph is open. Writes stay in this tool's domain.
-UserDefaults.standard.addSuite(named: "com.marcuslai.Graphitree")
+// Every picture starts from the same settings, whatever an earlier one left.
+UserDefaults.standard.removePersistentDomain(forName: ProcessInfo.processInfo.processName)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = ShotDelegate()

@@ -22,6 +22,11 @@ struct ProjectStatus: Equatable, Sendable {
     var codegraphVersion: String?
     /// `ProjectDatabase.stamp()` of the copy that's here.
     var stamp: String?
+    /// What went wrong, when the last refresh failed.
+    var problem: String?
+
+    /// Whether there's anything of it to show.
+    var isOnMap: Bool { state != .noCode && indexedAt != nil }
 }
 
 extension GraphIndex {
@@ -162,21 +167,21 @@ extension GraphIndex {
     }
 
     /// Records how a refresh went when there's nothing to copy: it failed, the project has no code,
-    /// or its files hadn't changed.
-    func mark(_ project: String, _ state: ProjectState, at date: Date) throws {
+    /// or its files hadn't changed. `problem` is what went wrong.
+    func mark(_ project: String, _ state: ProjectState, at date: Date, problem: String? = nil) throws {
         try queue.write { db in
             switch state {
             case .ready:
                 try db.execute(sql: """
                     INSERT INTO projects(path, state, indexed_at) VALUES (?, ?, ?)
-                    ON CONFLICT(path) DO UPDATE SET state = excluded.state, indexed_at = excluded.indexed_at
+                    ON CONFLICT(path) DO UPDATE SET state = excluded.state, indexed_at = excluded.indexed_at, problem = NULL
                     """, arguments: [project, state.rawValue, date])
             case .failed:
                 // The last copy still answers, so it keeps its date.
                 try db.execute(sql: """
-                    INSERT INTO projects(path, state) VALUES (?, ?)
-                    ON CONFLICT(path) DO UPDATE SET state = excluded.state
-                    """, arguments: [project, state.rawValue])
+                    INSERT INTO projects(path, state, problem) VALUES (?, ?, ?)
+                    ON CONFLICT(path) DO UPDATE SET state = excluded.state, problem = excluded.problem
+                    """, arguments: [project, state.rawValue, problem])
             case .noCode:
                 // Without a stamp, it's copied again as soon as there's code.
                 try Self.removeItems(of: project, db)
@@ -196,11 +201,38 @@ extension GraphIndex {
         }
     }
 
+    /// Records that every project was read by a round that began then, or with nil, that one still
+    /// has to be. A decision that matches nothing is only called that when it's older.
+    func markAllRead(since date: Date?) throws {
+        try queue.write { db in
+            if let date {
+                try db.execute(sql: "INSERT OR REPLACE INTO meta(key, value) VALUES ('all_read', ?)", arguments: [String(date.timeIntervalSince1970)])
+            } else {
+                try db.execute(sql: "DELETE FROM meta WHERE key = 'all_read'")
+            }
+        }
+    }
+
     func projectStatuses() throws -> [ProjectStatus] {
         try queue.read { db in
-            try Row.fetchAll(db, sql: "SELECT path, state, indexed_at, codegraph_version, stamp FROM projects ORDER BY path").map { row in
-                ProjectStatus(project: row[0], state: ProjectState(rawValue: row[1]) ?? .failed, indexedAt: row[2], codegraphVersion: row[3], stamp: row[4])
+            try Row.fetchAll(db, sql: "SELECT path, state, indexed_at, codegraph_version, stamp, problem FROM projects ORDER BY path").map { row in
+                ProjectStatus(project: row[0], state: ProjectState(rawValue: row[1]) ?? .failed, indexedAt: row[2], codegraphVersion: row[3], stamp: row[4], problem: row[5])
             }
+        }
+    }
+
+    /// Tells whether something else has written to the index, without reading what's in it.
+    struct Version: Equatable {
+        /// SQLite's own count of what other connections wrote.
+        fileprivate var writes: Int
+        /// Each project with the stamp of its copy. A refresh that found nothing new leaves it be.
+        var contents: [String: String]
+    }
+
+    func version() throws -> Version {
+        try queue.read { db in
+            let stamps = try Row.fetchAll(db, sql: "SELECT path, stamp FROM projects").map { (($0[0] as String), ($0[1] as String?) ?? "") }
+            return Version(writes: try Int.fetchOne(db, sql: "PRAGMA data_version") ?? 0, contents: Dictionary(uniqueKeysWithValues: stamps))
         }
     }
 

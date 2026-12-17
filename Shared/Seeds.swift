@@ -181,11 +181,11 @@ enum Seeds {
 
     /// Each repo's side comes from its purpose and, given `owners`, from its remote: never from a
     /// folder's name.
-    static func survey(root: String, map: FolderMap?, book: Book, moves: [FolderMove], owners: Owners? = nil, now: Date = .now) -> Survey {
+    static func survey(root: String, map: FolderMap?, leftOut: LeftOut = LeftOut(lines: []), book: Book, moves: [FolderMove], owners: Owners? = nil, now: Date = .now) -> Survey {
         var survey = Survey()
         guard let map else { return survey }
         let projectAreas = map.areasByProject
-        for project in ProjectPlaces.projects(root: root, map: map) {
+        for project in ProjectPlaces.projects(root: root, map: map, leftOut: leftOut) {
             let full = (root as NSString).appendingPathComponent(project)
             guard FolderScan.isRepo(full) else { continue }
             let folder = String(project.split(separator: "/").first ?? "")
@@ -649,11 +649,11 @@ extension Seeds {
 
     /// Skills in the graph's repos that Graphitree didn't put there, by project then name. A skill
     /// linked into two folders counts once.
-    static func foundSkills(root: String, map: FolderMap?, book: Book, moves: [FolderMove], owners: Owners? = nil) -> [FoundSkill] {
+    static func foundSkills(root: String, map: FolderMap?, leftOut: LeftOut = LeftOut(lines: []), book: Book, moves: [FolderMove], owners: Owners? = nil) -> [FoundSkill] {
         guard let map else { return [] }
         let areas = map.areasByProject
         var found: [FoundSkill] = []
-        for project in ProjectPlaces.projects(root: root, map: map) {
+        for project in ProjectPlaces.projects(root: root, map: map, leftOut: leftOut) {
             let folder = String(project.split(separator: "/").first ?? "")
             guard let purpose = areas[project]?.purpose ?? map.label(folder)?.purpose,
                   !purpose.isDocs, purpose.id != FolderPurpose.reference.id, purpose.id != FolderPurpose.archive.id else { continue }

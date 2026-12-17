@@ -171,12 +171,12 @@ func databaseChecks() throws {
     expectEqual([overview.isolatedNodes, overview.missingFiles, overview.crossProjectEdges], [0, 0, 0], "nothing stands alone, is missing, or crosses projects")
     expectEqual(overview.builtAt, monday, "the index is as old as its newest project")
 
-    // The screens still go through clusters, which codegraph has none of.
-    let cartFile = SceneLevel.symbols(project: "work/shop", community: nil, path: "work/shop/src/cart/cart.ts")
-    expectEqual(try index.location(ofNode: add)?.levels, [.projects, .communities(project: "work/shop"), .files(project: "work/shop", community: nil), cartFile], "the map can go straight to an item")
+    // The map and Browse go through folders.
+    let cartFile = SceneLevel.symbols(project: "work/shop", folder: "src/cart", path: "work/shop/src/cart/cart.ts")
+    expectEqual(try index.location(ofNode: add)?.levels, [.projects, .folders(project: "work/shop"), .files(project: "work/shop", folder: "src/cart"), cartFile], "the map can go straight to an item")
     expectEqual(try index.scene(at: cartFile, showHidden: false).groups.map(\.label).sorted(), ["Class", "File", "Method"], "a file's items are coloured by kind")
     var row = try index.outlineChildren(of: nil).first { $0.title == "work/shop" }
-    for _ in 1...2 { row = try index.outlineChildren(of: row).first { $0.title == "cart.ts" || $0.title == "No community" } }
+    for _ in 1...2 { row = try index.outlineChildren(of: row).first { $0.title == "cart.ts" || $0.title == "src/cart" } }
     expectEqual(try index.outlineChildren(of: row).map(\.title).sorted(), ["Cart", "add", "cart.ts", "total", "total"], "Browse opens down to a file's items")
 
     // A map of one repo has its paths from the repo.
@@ -239,16 +239,20 @@ func databaseChecks() throws {
     expectEqual(try index.projectStatuses().map(\.project), ["home/notes", "work/shop"], "every project copied in has a status")
     expectEqual(try status("work/shop", in: index), ProjectStatus(project: "work/shop", state: .ready, indexedAt: monday, codegraphVersion: "1.6.7", stamp: shopStamp),
                 "with when it was read, and what read it")
-    try index.mark("work/shop", .failed, at: tuesday)
-    expectEqual(try status("work/shop", in: index), ProjectStatus(project: "work/shop", state: .failed, indexedAt: monday, codegraphVersion: "1.6.7", stamp: shopStamp),
-                "a failed refresh keeps the old items' age")
+    try index.mark("work/shop", .failed, at: tuesday, problem: "The disk is full.")
+    expectEqual(try status("work/shop", in: index), ProjectStatus(project: "work/shop", state: .failed, indexedAt: monday, codegraphVersion: "1.6.7", stamp: shopStamp, problem: "The disk is full."),
+                "a failed refresh keeps the old items' age, and says what went wrong")
     expectEqual(try labels(in: index, "work/shop"), before, "and the old items")
     try index.mark("work/shop", .ready, at: tuesday)
     expectEqual(try status("work/shop", in: index), ProjectStatus(project: "work/shop", state: .ready, indexedAt: tuesday, codegraphVersion: "1.6.7", stamp: shopStamp),
                 "a refresh that found nothing new makes it current without a copy")
-    try index.mark("work/broken", .failed, at: tuesday)
-    expectEqual(try status("work/broken", in: index), ProjectStatus(project: "work/broken", state: .failed, indexedAt: nil, codegraphVersion: nil, stamp: nil),
+    try index.mark("work/broken", .failed, at: tuesday, problem: "The disk is full.")
+    expectEqual(try status("work/broken", in: index), ProjectStatus(project: "work/broken", state: .failed, indexedAt: nil, codegraphVersion: nil, stamp: nil, problem: "The disk is full."),
                 "a project that never worked has no age")
+    try index.mark("work/shop", .failed, at: tuesday, problem: "It took too long.")
+    expectEqual(try status("work/shop", in: index)?.problem, "It took too long.", "the last thing that went wrong is the one that's told")
+    try store("work/shop", in: index)
+    expectEqual(try status("work/shop", in: index)?.problem, nil, "and it goes once a copy works")
 
     try store("work/till", in: index)
     try index.mark("work/till", .noCode, at: tuesday)
@@ -268,10 +272,10 @@ func databaseChecks() throws {
     // MARK: Cleanup rules
 
     let rules = RuleSet(entries: [
-        CurationEntry(id: "r1", at: "", op: CurationEntry.Op.hideNode, node: add),
-        CurationEntry(id: "r2", at: "", op: CurationEntry.Op.hidePath, glob: "work/shop/src/client/**"),
-        CurationEntry(id: "r3", at: "", op: CurationEntry.Op.rejectEdge, target: "work/shop|src/pay/checkout.ts|function|formatPrice", source: submitOrder, relation: "calls"),
-        CurationEntry(id: "r4", at: "", op: CurationEntry.Op.hidePath, glob: "home/notes/web/**"),
+        CurationEntry(id: "r1", at: "2026-12-14T09:20:00Z", op: CurationEntry.Op.hideNode, node: add),
+        CurationEntry(id: "r2", at: "2026-12-14T09:20:00Z", op: CurationEntry.Op.hidePath, glob: "work/shop/src/client/**"),
+        CurationEntry(id: "r3", at: "2026-12-14T09:20:00Z", op: CurationEntry.Op.rejectEdge, target: "work/shop|src/pay/checkout.ts|function|formatPrice", source: submitOrder, relation: "calls"),
+        CurationEntry(id: "r4", at: "2026-12-14T09:20:00Z", op: CurationEntry.Op.hidePath, glob: "home/notes/web/**"),
     ])
     func hidden(_ index: GraphIndex) throws -> [String] {
         try index.queue.read { try String.fetchAll($0, sql: "SELECT label FROM nodes WHERE hidden != 0 ORDER BY label") }
@@ -283,6 +287,7 @@ func databaseChecks() throws {
     try store("work/shop", in: index, rules: rules)
     expectEqual(try hidden(index), hiddenEverywhere, "a hidden item stays hidden when its project is copied again")
     expectEqual(try index.overview().removedEdges, removedEverywhere, "and so does a link that was taken out")
+    try index.markAllRead(since: .now)
     expectEqual(try index.orphanedRules(rules), [], "no rule is taken for one whose item has gone")
     try store("work/shop", in: index)
     expectEqual(try hidden(index), ["app.js", "bundled"], "copying one project leaves the other's hidden items alone")

@@ -57,7 +57,6 @@ struct PlaybookView: View {
     @State private var isBackingUp = false
     /// The repo's playbook, when a backup stopped because the repo has changes this Mac hasn't seen.
     @State private var conflict: (remote: String, theirs: Playbook)?
-    @State private var addsToGraph = true
     /// Which folder's stack the Stack tab edits. Empty means everywhere.
     @State private var stackScope = ""
     @State private var stackFolders: [String] = []
@@ -839,7 +838,7 @@ struct PlaybookView: View {
                 Image(systemName: "stethoscope").foregroundStyle(Palette.gold)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Library check").font(.body.weight(.medium))
-                    Text("Claude Code looks every library up again and flags any that became unmaintained or changed how they install. About \(BuildView.tokens(batches * 25_000)) tokens of your plan for \(playbook.libraries.count). What changed appears in Chat for you to apply.")
+                    Text("Claude Code looks every library up again and flags any that became unmaintained or changed how they install. About \(TokenCount.short(batches * 25_000)) tokens of your plan for \(playbook.libraries.count). What changed appears in Chat for you to apply.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1233,12 +1232,11 @@ struct PlaybookView: View {
 
     private var storageTab: some View {
         VStack(alignment: .leading, spacing: 10) {
-            graphCard
-            Text("Backup").font(.headline).padding(.top, 6)
+            Text("Backup").font(.headline)
             choice(isOn: !backup.github, title: "Only on this Mac", detail: "PLAYBOOK.md and playbook.json stay next to the guide in \(AgentGuide.abbreviate(model.playbookDirectory.path)).") {
                 backup.github = false
             }
-            choice(isOn: backup.github, title: "Also back up to a private GitHub repo", detail: "Graphitree pushes a copy of the two playbook files to a private repo of yours. The graph itself never leaves this Mac. Each graph has its own playbook, so each backs up to its own repo.") {
+            choice(isOn: backup.github, title: "Also back up to a private GitHub repo", detail: "Graphitree pushes a copy of the two playbook files to a private repo of yours. Your code and its index never leave this Mac. Each graph has its own playbook, so each backs up to its own repo.") {
                 backup.github = true
             }
             if backup.github { githubCard }
@@ -1251,37 +1249,6 @@ struct PlaybookView: View {
                 Spacer()
             }
         }
-    }
-
-    /// The copy under the graph's root, which graphify's docs pass turns into nodes.
-    private var graphCard: some View {
-        let copy = PlaybookFile.graphCopyURL(root: model.graphRoot)
-        return VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: Binding(get: { addsToGraph }, set: { adds in
-                model.setPlaybookAddsToGraph(adds)
-                addsToGraph = adds
-            })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Add it to the knowledge graph")
-                    Text("Graphitree keeps a copy in \(AgentGuide.abbreviate(copy.deletingLastPathComponent().path)), where graphify reads it. The next rebuild that reads docs adds it, so graph questions that name a library or part of your stack return your entry next to your code. The guide lists your picks by job either way.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if addsToGraph && FileManager.default.fileExists(atPath: copy.path) {
-                HStack {
-                    Label(model.playbookIsNewerThanGraph ? "Changed since the last build. Rebuild with docs to update the graph." : "The copy is up to date.", systemImage: model.playbookIsNewerThanGraph ? "arrow.triangle.2.circlepath" : "checkmark.circle")
-                        .font(.caption)
-                        .foregroundStyle(model.playbookIsNewerThanGraph ? Palette.gold : Palette.jade)
-                    Spacer()
-                    Button("Show Copy") { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
-                        .buttonStyle(SoftButtonStyle())
-                }
-                .padding(.leading, 20)
-            }
-        }
-        .modifier(RowCard())
     }
 
     private var githubCard: some View {
@@ -1462,7 +1429,6 @@ struct PlaybookView: View {
         if source.scheme.singleRepoName == nil {
             stackFolders = model.folderMap()?.folders.filter { $0.isIncluded && !$0.purpose.isDocs }.map(\.path).sorted() ?? source.scheme.groups.sorted()
         }
-        addsToGraph = model.playbookAddsToGraph
         starterOffers = await model.starterSurvey().offers.count
         isLoaded = true
         if let raw = UserDefaults.standard.string(forKey: "playbookTab"), let start = PlaybookTab(rawValue: raw) { tab = start }
@@ -1691,7 +1657,7 @@ private enum PlaybookTab: String, CaseIterable, Identifiable {
         case .starters: return "A starter for each repo with no setup of its own: an AGENTS.md from your rules and stack, a CLAUDE.md that imports it, and your skills. Written once, after you see it. The repo owns it from then on."
         case .stack: return "What new work should start from. Pick your defaults; existing projects keep what they use."
         case .habits: return "How you like to work, written once so every AI tool knows it. Like memory, but yours to edit. The Chat tab can also learn it from your recent sessions."
-        case .storage: return "The playbook lives next to the guide, and a copy goes into the knowledge graph. Keep it on this Mac, or back it up to a private repo."
+        case .storage: return "The playbook lives next to the guide. Keep it on this Mac, or back it up to a private repo."
         }
     }
 }

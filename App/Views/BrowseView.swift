@@ -14,13 +14,13 @@ enum Editor {
     }
 }
 
-/// Browse: every node in the graph as an outline to search, open and show on the map, and the
-/// pointers that carry the owner's playbook into each repo for cloud agents. It lives in Folders,
-/// which owns its search box and the switch between the graph and the repos.
+/// Browse: every project as an outline to search, open and show on the map, and the pointers that
+/// carry the owner's playbook into each repo for cloud agents. It lives in Folders, which owns its
+/// search box and the switch between the outline and the repos.
 struct BrowseView: View {
     @Binding var query: String
     @Binding var showsInspector: Bool
-    /// Lists the repos to tick for pointers, instead of the graph.
+    /// Lists the repos to tick for pointers, instead of the outline.
     @Binding var showsPointers: Bool
 
     private struct Row: Identifiable {
@@ -114,6 +114,7 @@ struct BrowseView: View {
                 refreshed[row.id] = await model.outlineChildren(of: row)
             }
             children = refreshed
+            await openLaunchRow()
         }
         .task(id: model.settingsRevision) { pointers = await model.pointerRepos() }
         .alert(changeTitle, isPresented: Binding(get: { change != nil }, set: { if !$0 { change = nil } }), presenting: change) { change in
@@ -124,7 +125,7 @@ struct BrowseView: View {
         }
     }
 
-    // MARK: - The graph
+    // MARK: - The outline
 
     private var outline: some View {
         List(visibleRows, selection: $selection) { row in
@@ -139,7 +140,7 @@ struct BrowseView: View {
             }
             .tag(row.id)
             .contextMenu {
-                if let showOnMap, canShowOnMap(row.item) {
+                if let showOnMap {
                     Button("Show on Map") { showOnMap(row.item.kind) }
                 }
             }
@@ -155,14 +156,6 @@ struct BrowseView: View {
     private func projectPath(_ item: OutlineItem) -> String? {
         if case .project(let name) = item.kind { return name }
         return nil
-    }
-
-    /// Nodes with no source file have no project, so they're on no level of the map.
-    private func canShowOnMap(_ item: OutlineItem) -> Bool {
-        switch item.kind {
-        case .project(let name), .community(let name, _), .file(let name, _, _): return name != SourcePath.noProject
-        case .symbol: return true
-        }
     }
 
     @ViewBuilder
@@ -191,26 +184,27 @@ struct BrowseView: View {
                     mapBar(inspected.kind)
                     FileInspector(item: inspected)
                 }
-            case .community, .symbol:
+            case .folder, .symbol:
                 VStack(alignment: .leading, spacing: 8) {
                     mapBar(inspected.kind)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(inspected.title).font(.headline)
-                        Text("\(inspected.count.formatted()) \(inspected.count == 1 ? "node" : "nodes")").foregroundStyle(.secondary)
+                        Text(inspected.title).font(.headline).textSelection(.enabled)
+                        Text(inspected.countLine).foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 12)
+                    .padding(12)
                     Spacer()
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         } else {
-            ContentUnavailableView("Nothing Selected", systemImage: "scope", description: Text("Select a project, file or symbol to see it here."))
+            ContentUnavailableView("Nothing Selected", systemImage: "scope", description: Text("Select a project, folder, file or item to see it here."))
         }
     }
 
     /// The details' top row: where the item is on the map.
     @ViewBuilder
     private func mapBar(_ kind: OutlineItem.Kind) -> some View {
-        if let showOnMap, canShowOnMap(OutlineItem(kind: kind, title: "", subtitle: "", count: 0, hiddenCount: 0)) {
+        if let showOnMap {
             HStack {
                 Spacer()
                 Button("Show on Map", systemImage: "scope") { showOnMap(kind) }
@@ -361,6 +355,22 @@ struct BrowseView: View {
         roots + children.values.flatMap { $0 }
     }
 
+    /// `-browseOpen work/shop,src/cart,cart.ts` opens each of those rows at launch and selects the
+    /// last, for screenshots.
+    private func openLaunchRow() async {
+        guard expanded.isEmpty, let titles = UserDefaults.standard.string(forKey: "browseOpen") else { return }
+        var rows = roots
+        for title in titles.components(separatedBy: ",") {
+            guard let item = rows.first(where: { $0.title == title }) else { return }
+            if item.isExpandable {
+                rows = await model.outlineChildren(of: item)
+                children[item.id] = rows
+                expanded.insert(item.id)
+            }
+            selection = item.id
+        }
+    }
+
     private func toggle(_ item: OutlineItem) {
         if expanded.contains(item.id) {
             expanded.remove(item.id)
@@ -503,29 +513,25 @@ private struct ProjectInspector: View {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.title).font(.headline).textSelection(.enabled)
-                    Text("\(item.count.formatted()) \(item.count == 1 ? "node" : "nodes")\(item.hiddenCount > 0 ? ", \(item.hiddenCount.formatted()) hidden" : "")")
+                    Text(item.countLine)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                if name != SourcePath.noProject {
-                    HStack(spacing: 6) {
-                        if let showOnMap { Button("Show on Map", systemImage: "scope") { showOnMap(item.kind) } }
-                        let folder = (model.graphRoot as NSString).appendingPathComponent(name)
-                        if FileManager.default.fileExists(atPath: folder) {
-                            Button("Show in Finder", systemImage: "folder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
-                            }
+                HStack(spacing: 6) {
+                    if let showOnMap { Button("Show on Map", systemImage: "scope") { showOnMap(item.kind) } }
+                    let folder = (model.graphRoot as NSString).appendingPathComponent(name)
+                    if FileManager.default.fileExists(atPath: folder) {
+                        Button("Show in Finder", systemImage: "folder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
                         }
                     }
-                    .buttonStyle(SoftButtonStyle())
                 }
+                .buttonStyle(SoftButtonStyle())
                 Rectangle().fill(Palette.hairline).frame(height: 1)
                 if let pointer {
                     PointerSection(repo: pointer, change: change)
                 } else {
-                    Text(name == SourcePath.noProject
-                         ? "Nodes with no source file. They're on no level of the map."
-                         : "No pointer: this project isn't a repo of its own, or its folder is labelled to stay out of the graph.")
+                    Text("No pointer: this project isn't a repo of its own, or its folder is labelled to stay out of the index.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -548,14 +554,14 @@ private struct OutlineRow: View {
     private var symbol: String {
         switch item.kind {
         case .project: return "folder"
-        case .community: return "circle.hexagongrid"
+        case .folder: return "folder"
         case .file: return "doc.text"
         case .symbol: return "function"
         }
     }
 
     private var countText: String {
-        if case .symbol = item.kind { return "\(item.count.formatted()) \(item.count == 1 ? "link" : "links")" }
+        if case .symbol = item.kind { return item.countLine }
         return item.count.formatted()
     }
 
@@ -621,8 +627,7 @@ private struct FileInspector: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(item.title).font(.headline).textSelection(.enabled)
             Text(path).foregroundStyle(.secondary).textSelection(.enabled)
-            Text("\(item.count.formatted()) \(item.count == 1 ? "node" : "nodes") in this community")
-                .foregroundStyle(.secondary)
+            Text(item.countLine).foregroundStyle(.secondary)
             if let absolute = GraphSource(outDirectory: model.outDirectory).existingPath(for: path), !path.isEmpty {
                 Button("Open in Editor", systemImage: "arrow.up.forward.app") {
                     Editor.open(path: absolute, location: nil)
@@ -664,7 +669,7 @@ struct NodeInspector: View {
                 Text(detail.path.isEmpty ? "No source file" : detail.path + (detail.location.map { " " + $0 } ?? ""))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
-                Text([detail.project, detail.fileType, detail.communityLabel].compactMap { $0 }.joined(separator: " · "))
+                Text("\(detail.project) · \(GraphIndex.kindName(detail.fileType))")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
@@ -722,10 +727,7 @@ struct NodeInspector: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 4)
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text(neighbour.relation).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                            Text(neighbour.confidence.capitalized).font(.callout).foregroundStyle(.tertiary).lineLimit(1)
-                        }
+                        Text(neighbour.relation).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .opacity(neighbour.isRemoved ? 0.5 : 1)
                     .contentShape(Rectangle())

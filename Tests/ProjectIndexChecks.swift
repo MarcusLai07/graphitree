@@ -159,10 +159,9 @@ func projectIndexChecks() throws {
 
     // MARK: When a refresh doesn't work
 
-    let couldNot = "codegraph couldn't update it"
     guard let lastRefresh = index(shop).refreshedAt else { return check(false, "the project was refreshed before") }
     standIn.fails[shop.path] = "Sync could not acquire the file lock"
-    expectEqual(refresh(shop).result, .old(lastRefresh, why: couldNot), "a project that can't be updated keeps its last index")
+    expectEqual(refresh(shop).result, .old(lastRefresh, why: "codegraph said “Failed to sync: Sync could not acquire the file lock”"), "a project that can't be updated keeps its last index, with what codegraph said")
     expectEqual(index(shop).refreshedAt, lastRefresh, "and its date stays the last one that worked")
     expectEqual(itemNames(shop), ["addToCart", "emptyCart"], "and it still answers")
     standIn.fails[shop.path] = nil
@@ -170,14 +169,14 @@ func projectIndexChecks() throws {
     expectEqual(index(shop).refresh(leftOut: [], wait: 0.2), .old(lastRefresh, why: "it took too long"), "a slow refresh keeps it too")
     standIn.slow[shop.path] = nil
     let gone = CodegraphProgram { _, _, _ in throw PlaybookError(message: "codegraph isn't there any more.") }
-    expectEqual(ProjectIndex(folder: shop, program: gone, locks: locks).refresh(leftOut: []), .old(lastRefresh, why: couldNot), "so does a codegraph that can't be started")
+    expectEqual(ProjectIndex(folder: shop, program: gone, locks: locks).refresh(leftOut: []), .old(lastRefresh, why: "codegraph isn't there any more"), "so does a codegraph that can't be started")
 
     // An AI tool in a sandbox can read a project and not write to it.
     let shopIndex = shop.appendingPathComponent(".graphitree")
     try manager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: shopIndex.path)
     let readOnly = refresh(shop).result
     try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shopIndex.path)
-    expectEqual(readOnly, .old(lastRefresh, why: couldNot), "a project that can't be written keeps its last index")
+    expectEqual(readOnly, .old(lastRefresh, why: "codegraph said “Failed to sync: Sync could not acquire the file lock”"), "a project that can't be written keeps its last index")
     expectEqual(refresh(shop).result, .ready, "once it can be written, it's refreshed")
     check((index(shop).refreshedAt ?? .distantPast) > lastRefresh, "and the date moves on")
 
@@ -191,12 +190,12 @@ func projectIndexChecks() throws {
 
     let broken = try project("work/till-broken", holding: "pay")
     standIn.fails[broken.path] = "disk is full"
-    expectEqual(refresh(broken).result, .failed("✗ Failed to sync: disk is full"), "with no index at all, it's codegraph's own last line")
+    expectEqual(refresh(broken).result, .failed("Failed to sync: disk is full"), "with no index at all, it's codegraph's own last line")
     check(index(broken).refreshedAt == nil, "and it doesn't count as refreshed")
     expectEqual(ProjectIndex(folder: broken, program: gone, locks: locks).refresh(leftOut: []), .failed("codegraph isn't there any more."), "or why codegraph couldn't be started")
     // Such as a first index that was left to finish, which nobody has seen work.
     try writeMadeUpDatabase(MadeUpCode(files: ["a.ts"], items: [], links: []), in: broken)
-    expectEqual(refresh(broken).result, .failed("✗ Failed to sync: disk is full"), "an index with no date can't be called old")
+    expectEqual(refresh(broken).result, .failed("Failed to sync: disk is full"), "an index with no date can't be called old")
 
     // MARK: A first index that takes long
 
@@ -215,7 +214,7 @@ func projectIndexChecks() throws {
     expectEqual(refresh(large).result, .ready, "once it's done, the project is refreshed like any other")
     standIn.fails[large.path] = "disk is full"
     try writeMadeUpDatabase(MadeUpCode(files: [], items: [], links: []), in: large, state: "indexing")
-    expectEqual(refresh(large).result, .failed("✗ Failed to sync: disk is full"), "and an update that breaks later isn't taken for that first index")
+    expectEqual(refresh(large).result, .failed("Failed to sync: disk is full"), "and an update that breaks later isn't taken for that first index")
     standIn.fails[big.path] = "Sync could not acquire the file lock"
     expectEqual(refresh(big).result, .stillIndexing, "asked again meanwhile, it's still that, and not a failure")
     expectEqual(refresh(big, rebuild: true).commands, [update], "and starting over doesn't delete it from under codegraph")
@@ -227,7 +226,7 @@ func projectIndexChecks() throws {
         }
     }
     try age(big)
-    expectEqual(refresh(big).result, .failed("✗ Failed to sync: Sync could not acquire the file lock"), "two hours later nothing is still at it, so it's a failure")
+    expectEqual(refresh(big).result, .failed("Failed to sync: Sync could not acquire the file lock"), "two hours later nothing is still at it, so it's a failure")
     expectEqual(refresh(big, rebuild: true).commands, [firstIndex], "and it can be started over")
     standIn.fails[big.path] = nil
     expectEqual(refresh(big).result, .ready, "which works once codegraph does")
@@ -269,7 +268,8 @@ func projectIndexChecks() throws {
     expectEqual(standIn.calls.map(\.arguments), [update, firstIndex], "starting over isn't skipped for an update that just ended")
     guard let beforeFailing = index(shop).refreshedAt else { return check(false, "the project was refreshed before") }
     standIn.fails[shop.path] = "disk is full"
-    expectEqual(twoAtOnce(shop), [.old(beforeFailing, why: couldNot), .old(beforeFailing, why: couldNot)], "one that waited for a refresh that failed")
+    let fullDisk = ProjectIndex.Refresh.old(beforeFailing, why: "codegraph said “Failed to sync: disk is full”")
+    expectEqual(twoAtOnce(shop), [fullDisk, fullDisk], "one that waited for a refresh that failed")
     expectEqual(standIn.calls.map(\.arguments), [update, update], "tries for itself")
     standIn.fails[shop.path] = nil
 
@@ -389,7 +389,7 @@ func projectIndexChecks() throws {
     // The index holds a path that should be out until the second update works.
     let halfDone = try repo("work/till-in-git")
     standIn.onCall = { arguments, project in if arguments == update { standIn.fails[project.path] = "disk is full" } }
-    expectEqual(leavingOut(["/src/gen/"], halfDone).result, .failed("✗ Failed to sync: disk is full"), "a left-out path that's still in the index isn't called ready")
+    expectEqual(leavingOut(["/src/gen/"], halfDone).result, .failed("Failed to sync: disk is full"), "a left-out path that's still in the index isn't called ready")
     check(index(halfDone).refreshedAt == nil, "or refreshed")
     standIn.onCall = nil
     standIn.fails[halfDone.path] = nil
@@ -571,6 +571,7 @@ func projectRefresherChecks() throws {
     standIn.fails[shop.folder.path] = "disk is full"
     if case .old = refresher.refresh("work/shop", at: shop.folder) { check(true, "a refresh that fails is an old answer") } else { check(false, "a refresh that fails is an old answer") }
     expectEqual(status("work/shop")?.state, .failed, "and the combined index says it failed")
+    expectEqual(status("work/shop")?.problem, "codegraph said “Failed to sync: disk is full”", "and why")
     expectEqual(status("work/shop")?.indexedAt, lastDate, "with the date of what it still has")
     expectEqual(copied("work/shop"), ["addToCart", "emptyCart"], "which still answers")
 
@@ -598,6 +599,7 @@ func projectRefresherChecks() throws {
     let failing = ProjectRefresher(index: combined, program: gutted, locks: locks, rules: RuleSet(entries: []), leftOut: LeftOut(lines: []))
     _ = failing.refresh("work/till", at: till.folder)
     expectEqual(status("work/till")?.state, .failed, "a project that can't be copied isn't called up to date")
+    expectEqual(status("work/till")?.problem, "Its index can't be read.", "and it says why")
     expectEqual(refresher.refresh("work/till", at: till.folder, rebuild: true), .ready, "starting over puts it right")
     expectEqual(copied("work/till"), ["openDrawer"], "and it's copied")
 
@@ -619,7 +621,8 @@ func projectRefresherChecks() throws {
         return (results, standIn.calls.map { String($0.project.dropFirst(root.path.count + 1)) }, notReached)
     }
     let all = refreshAll([shop, broken, till, notes])
-    expectEqual(all.results, ["work/shop": .ready, "work/broken": .failed("✗ Failed to sync: disk is full"), "work/till": .ready, "home/notes": .ready], "each project's result comes back")
+    expectEqual(all.results, ["work/shop": .ready, "work/broken": .failed("Failed to sync: disk is full"), "work/till": .ready, "home/notes": .ready], "each project's result comes back")
+    expectEqual(status("work/broken")?.problem, "Failed to sync: disk is full", "what went wrong is kept with the project")
     expectEqual(all.ran, ["work/shop", "work/broken", "work/till", "home/notes"], "in the order they were given")
     expectEqual(all.notReached, [], "and all of them were reached")
     check(status("work/broken")?.state == .failed && status("home/notes")?.state == .ready, "one failure doesn't stop the rest")

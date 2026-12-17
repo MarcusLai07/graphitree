@@ -20,6 +20,7 @@ enum DataFolder {
         ("Folder labels", [FolderFile.fileName]),
         ("Separate graphs", [GraphPlans.fileName]),
         ("Cleanup decisions", ["curation.jsonl"]),
+        ("What you left out", [LeftOut.fileName]),
         ("The workflow your repos are served", [WorkflowServing.recordName, "served"]),
         ("What new repos were given", [Seeds.recordName, Seeds.copiesFolder]),
         ("Folders you moved", [FolderMoves.fileName]),
@@ -64,6 +65,18 @@ enum DataFolder {
     static func oldFolderToMove(in root: URL) -> URL? {
         inside(root).flatMap { $0.lastPathComponent == oldName ? $0 : nil }
     }
+
+    /// The one the app opens: what's saved, or what's in the usual place. Where there's none yet,
+    /// it's where one would be made.
+    static func opened(saved: (String) -> String?, home: String) -> URL {
+        // In the top folder of the disk, so that where the app was started from never counts.
+        GraphLocator.outDirectory(cwd: "/", home: home, saved: saved)
+            ?? URL(fileURLWithPath: home + "/Documents/GitHub", isDirectory: true).appendingPathComponent(name, isDirectory: true)
+    }
+
+    /// Whether there's one at this path, moved or not. Until there is, nobody has said which
+    /// projects to map.
+    static func isThere(_ folder: URL) -> Bool { isOne(folder) || isOld(folder) }
 
     /// Whether a folder's name makes it Graphitree's or graphify's, or a copy of one, so that it's
     /// never taken for a project.

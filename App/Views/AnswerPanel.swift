@@ -1,10 +1,7 @@
 import SwiftUI
 
 struct AskOutcome: Equatable, Sendable {
-    let answer: QueryAnswer
     let items: [AnswerItem]
-
-    var noiseCount: Int { items.filter(\.isNoise).count }
 }
 
 enum AskState: Equatable {
@@ -13,43 +10,26 @@ enum AskState: Equatable {
     case failed(String)
 }
 
-/// One question to the graph, asked of the graph as it is and, when possible, with the rules applied.
+/// One question to the map.
 struct AskSession: Equatable {
     let id = UUID()
     let question: String
-    var now: AskState = .running
-    /// Nil when there is no up-to-date clean graph to compare with.
-    var withRules: AskState?
-    var showsWithRules = false
-
-    var shown: AskState { showsWithRules ? (withRules ?? now) : now }
+    var answer: AskState = .running
 }
 
-/// Whether the answer can be compared with the clean graph, and if not, why.
-enum AnswerComparison {
-    case available
-    case needsCleanGraph
-    case noRules
-}
-
-/// The right-hand panel for an answer: what an agent would get back, and which of it is noise.
+/// The right-hand panel for an answer: what a search finds, and which of it is noise.
 struct AnswerPanel: View {
     @Binding var session: AskSession
-    let comparison: AnswerComparison
-    /// Nodes that other projects' code links to by name match, such as `Json`.
-    let suspectHubs: Set<String>
     let open: (String) -> Void
-    let writeCleanGraph: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("What an agent gets back").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                Text("What a search finds").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                 Text(session.question)
                     .font(.headline)
                     .lineLimit(3)
                     .textSelection(.enabled)
-                compareControl
                 summary
             }
             .padding(14)
@@ -59,38 +39,12 @@ struct AnswerPanel: View {
     }
 
     @ViewBuilder
-    private var compareControl: some View {
-        switch comparison {
-        case .available:
-            Picker("Graph", selection: $session.showsWithRules) {
-                Text("Now").tag(false)
-                Text("With your rules").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-        case .needsCleanGraph:
-            HStack(spacing: 8) {
-                Text("Write the clean graph, then ask again to compare with your rules.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Button("Write", action: writeCleanGraph).buttonStyle(GoldButtonStyle())
-            }
-        case .noRules:
-            Text("No rules yet, so the clean graph would give the same answer.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
     private var summary: some View {
-        switch session.shown {
+        switch session.answer {
         case .running:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Asking graphify…").foregroundStyle(.secondary)
+                Text("Searching…").foregroundStyle(.secondary)
             }
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.triangle")
@@ -101,55 +55,32 @@ struct AnswerPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(countLine(outcome)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 noiseChips(outcome)
-                if let delta = comparisonLine { Text(delta).font(.caption).foregroundStyle(Palette.jade) }
             }
         }
     }
 
-    private func isSuspectHub(_ item: AnswerItem) -> Bool {
-        item.nodeID.map(suspectHubs.contains) ?? false
-    }
-
     private func countLine(_ outcome: AskOutcome) -> String {
-        let shown = outcome.items.count
-        guard let found = outcome.answer.found else {
-            return shown == 0 ? "graphify found nothing for that." : "\(shown.formatted()) \(shown == 1 ? "node" : "nodes") returned."
-        }
-        if let cut = outcome.answer.cut, cut > 0 {
-            return "\(found.formatted()) found. \(shown.formatted()) fit in the answer, \(cut.formatted()) were cut to stay within the token budget."
-        }
-        return "\(found.formatted()) found, all \(shown.formatted()) returned."
+        let count = outcome.items.count
+        return count == 0 ? "Nothing has a name like that." : "Found by name, best first: \(count.formatted())"
     }
 
     private func noiseChips(_ outcome: AskOutcome) -> some View {
         let generated = outcome.items.filter(\.isGenerated).count
         let missing = outcome.items.filter { $0.isMissingFile && !$0.isGenerated }.count
         let hidden = outcome.items.filter(\.isHidden).count
-        let hubs = outcome.items.filter { isSuspectHub($0) }.count
         return HStack(spacing: 6) {
             if generated > 0 { Tag(text: "\(generated) generated", colour: Palette.gold) }
-            if hubs > 0 { Tag(text: "\(hubs) suspect \(hubs == 1 ? "hub" : "hubs")", colour: Palette.magenta) }
             if missing > 0 { Tag(text: "\(missing) from missing files", colour: Palette.gold) }
             if hidden > 0 { Tag(text: "\(hidden) hidden by your rules", colour: .secondary) }
-            if generated + missing + hidden + hubs == 0, !outcome.items.isEmpty {
+            if generated + missing + hidden == 0, !outcome.items.isEmpty {
                 Tag(text: "No noise found", colour: Palette.jade)
             }
         }
     }
 
-    /// How much the rules trim the noise, once both answers are in.
-    private var comparisonLine: String? {
-        guard case .ready(let now) = session.now, case .ready(let clean)? = session.withRules else { return nil }
-        let difference = now.noiseCount - clean.noiseCount
-        guard difference != 0 else { return "Your rules don't change the noise in this answer." }
-        return difference > 0
-            ? "Your rules remove \(difference) noisy \(difference == 1 ? "node" : "nodes") from this answer."
-            : "This answer has \(-difference) more noisy \(difference == -1 ? "node" : "nodes") with your rules."
-    }
-
     @ViewBuilder
     private var results: some View {
-        if case .ready(let outcome) = session.shown, !outcome.items.isEmpty {
+        if case .ready(let outcome) = session.answer, !outcome.items.isEmpty {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(outcome.items) { item in
@@ -186,10 +117,9 @@ struct AnswerPanel: View {
                 } else if item.isMissingFile {
                     Tag(text: "Missing", colour: Palette.gold)
                 }
-                if isSuspectHub(item) { Tag(text: "Suspect hub", colour: Palette.magenta) }
                 if item.isHidden { Tag(text: "Hidden", colour: .secondary) }
             }
-            .opacity(item.isNoise || item.isHidden || isSuspectHub(item) ? 0.75 : 1)
+            .opacity(item.isNoise || item.isHidden ? 0.75 : 1)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .contentShape(Rectangle())
@@ -197,8 +127,8 @@ struct AnswerPanel: View {
         .buttonStyle(.plain)
         .disabled(item.nodeID == nil)
         .help(item.nodeID == nil
-            ? "Graphitree couldn't match this node to its index."
-            : isSuspectHub(item) ? "Other projects link here only because a name matches. Review it under Cross-Project Links." : "Show it in the graph")
+            ? "It's not on the map."
+            : "Show it on the map")
     }
 }
 

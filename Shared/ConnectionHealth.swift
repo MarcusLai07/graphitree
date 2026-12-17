@@ -156,10 +156,10 @@ enum ConnectionCheck {
 
     static func claudeCode(_ signIn: ClaudeSignIn?, now: Date) -> ConnectionHealth {
         guard let signIn else {
-            return ConnectionHealth(level: .unknown, status: "Couldn't check", detail: "Graphitree couldn't read Claude Code's sign-in. Rebuilds still try it.")
+            return ConnectionHealth(level: .unknown, status: "Couldn't check", detail: "Graphitree couldn't read Claude Code's sign-in. Your chats can still try it.")
         }
         guard signIn.loggedIn else {
-            return ConnectionHealth(level: .broken, status: "Signed out", detail: "Claude Code is signed out, so rebuilds can't read docs. Sign in again in Terminal.", fix: .signIn)
+            return ConnectionHealth(level: .broken, status: "Signed out", detail: "Claude Code is signed out, so it can't answer your chats. Sign in again in Terminal.", fix: .signIn)
         }
         let plan = signIn.planName.map { "your \($0)" } ?? "an API key"
         guard let expires = signIn.expiresAt else {
@@ -168,12 +168,12 @@ enum ConnectionCheck {
         let left = expires.timeIntervalSince(now)
         let day = expires.formatted(.dateTime.day().month(.abbreviated))
         if left <= 0 {
-            return ConnectionHealth(level: .broken, status: "Sign-in ended", detail: "Claude Code's sign-in ended on \(day), so rebuilds can't read docs. Sign in again in Terminal.", fix: .signIn)
+            return ConnectionHealth(level: .broken, status: "Sign-in ended", detail: "Claude Code's sign-in ended on \(day), so it can't answer your chats. Sign in again in Terminal.", fix: .signIn)
         }
         if left < endsSoon {
             let days = Int((left / 86400).rounded(.up))
             let when = days <= 1 ? "within a day" : "in \(days) days"
-            return ConnectionHealth(level: .warning, status: "Sign-in ends \(when)", detail: "Signed in with \(plan). Sign in again before \(day) to keep building.", fix: .signIn)
+            return ConnectionHealth(level: .warning, status: "Sign-in ends \(when)", detail: "Signed in with \(plan). Sign in again before \(day) to keep chatting.", fix: .signIn)
         }
         return ConnectionHealth(level: .ok, status: "Signed in", detail: "Signed in with \(plan), until \(day).")
     }
@@ -211,7 +211,7 @@ enum ConnectionCheck {
     static func localServer(_ name: String, address: String, models: [String]?, wanted: String?) -> ConnectionHealth {
         let shown = shortAddress(address)
         guard let models else {
-            return ConnectionHealth(level: .warning, status: "Not running", detail: "Nothing answers at \(shown). Start \(name) before you rebuild, or docs are left out.", fix: .startServer)
+            return ConnectionHealth(level: .warning, status: "Not running", detail: "Nothing answers at \(shown). Start \(name) before you chat with it.", fix: .startServer)
         }
         if let wanted, !server(models, has: wanted) {
             let others = models.isEmpty ? "It has no models yet." : "It has \(models.prefix(3).joined(separator: ", "))\(models.count > 3 ? " and \(models.count - 3) more" : "")."
@@ -282,7 +282,7 @@ enum ConnectionCheck {
         "deepseek": "https://api.deepseek.com/v1",
     ]
 
-    /// The model a local server should have: the one saved, or graphify's default.
+    /// The model a local server should have: the one saved, or the one the chats use without one.
     static func wantedModel(_ provider: ModelProvider, values: [String: String]) -> String? {
         let saved = (values[AIProviderStore.modelVariable] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !saved.isEmpty { return saved }
@@ -328,32 +328,30 @@ enum ConnectionCheck {
     }
 }
 
-// MARK: - Which model builds
+// MARK: - Which model answers the chats
 
-/// A model that can build the graph now.
+/// A model that can answer the Playbook and Workflow chats now.
 struct ModelOption: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
 }
 
-/// What the AI Models row in the rail shows.
-enum BuilderBadge: Equatable, Sendable {
-    /// Nothing that can build is connected.
+/// What the AI Models row in the rail shows: the model the Playbook and Workflow chats talk to.
+enum ChatBadge: Equatable, Sendable {
     case connect
-    /// The person chose to build from code only.
-    case codeOnly
-    /// This model builds the graph. The level is nil until it has been checked.
+    /// The level is nil until it has been checked.
     case model(id: String, level: ConnectionHealth.Level?)
 
-    static func current(stored: String, options: [String], health: [String: ConnectionHealth]) -> BuilderBadge {
-        guard !options.isEmpty else { return .connect }
-        guard let id = BuildChoice.resolve(stored, options: options) else { return .codeOnly }
-        return .model(id: id, level: health[id]?.level)
+    static func current(stored: String, options: [String], health: [String: ConnectionHealth]) -> ChatBadge {
+        BuildChoice.chatModel(stored, options: options).map { .model(id: $0, level: health[$0]?.level) } ?? .connect
     }
 }
 
 extension BuildChoice {
-    /// Whether the person has picked what builds, rather than leaving it to the first model found.
+    /// The one that's picked, or the first that's set up, since a chat only starts when you type.
+    static func chatModel(_ stored: String, options: [String]) -> String? { resolve(stored, options: options) ?? options.first }
+
+    /// Whether the person has picked a model, rather than leaving it to the first one found.
     static func isChosen(_ stored: String?) -> Bool {
         guard let stored, !stored.isEmpty else { return false }
         return stored != automatic && stored != codeOnly
@@ -368,34 +366,21 @@ extension BuildChoice {
     }
 }
 
-/// The "Connect an AI model" screen a new install opens on.
-enum FirstRun {
-    /// Set once someone connects a model from that screen, or picks one in AI Models.
-    static let doneKey = "aiSetupDone"
-
-    /// It shows until something is connected and chosen. "Not now" hides it for this launch only.
-    static func shows(hasOptions: Bool, stored: String?, isDone: Bool, skippedThisLaunch: Bool) -> Bool {
-        if skippedThisLaunch { return false }
-        if !hasOptions { return true }
-        return !isDone && !BuildChoice.isChosen(stored)
-    }
-}
-
-/// Which problem the main window raises, one at a time: the builder's warning or breakage first,
+/// Which problem the main window raises, one at a time: a warning or breakage of the model chats use first,
 /// then another connection that's broken. Warnings about the others, such as a server that isn't
 /// running, wait in AI Models. Dismissed problems stay quiet until they change.
 enum ConnectionProblems {
-    static func next(builder: String?, health: [String: ConnectionHealth], dismissed: [String: String]) -> String? {
+    static func next(chat: String?, health: [String: ConnectionHealth], dismissed: [String: String]) -> String? {
         func isNew(_ id: String) -> Bool { health[id].map { dismissed[id] != $0.problemKey } ?? false }
-        if let builder, let found = health[builder], found.isProblem, isNew(builder) { return builder }
-        return health.filter { $0.key != builder && $0.value.isBroken && isNew($0.key) }
+        if let chat, let found = health[chat], found.isProblem, isNew(chat) { return chat }
+        return health.filter { $0.key != chat && $0.value.isBroken && isNew($0.key) }
             .sorted { $0.key < $1.key }
             .first?.key
     }
 
-    /// A usable model to switch to when the builder breaks.
-    static func alternative(to builder: String, options: [String], health: [String: ConnectionHealth]) -> String? {
-        options.first { $0 != builder && health[$0]?.isBroken != true }
+    /// A usable model to switch to when one breaks.
+    static func alternative(to model: String, options: [String], health: [String: ConnectionHealth]) -> String? {
+        options.first { $0 != model && health[$0]?.isBroken != true }
     }
 }
 
@@ -404,7 +389,7 @@ enum ConnectionProblems {
 enum ConnectionChecker {
     /// Checks one coding tool or provider. Nil when Graphitree has no way to check it.
     static func check(_ id: String, home: String, store: AIProviderStore, now: Date = .now) async -> ConnectionHealth? {
-        // Gemini CLI and the Gemini API share an id, so only a tool that builds is matched here.
+        // Gemini CLI and the Gemini API share an id, so only a tool the chats can use is matched here.
         if let tool = AICatalog.codingTools.first(where: { $0.id == id && $0.graphitreeBackend != nil }) {
             guard let command = ToolLocator.command(tool.commands, home: home) else { return nil }
             return ConnectionCheck.claudeCode(await claudeSignIn(command: command), now: now)

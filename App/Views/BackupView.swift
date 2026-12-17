@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Back Up: where each graph's backup goes, what it saves and what stays on this Mac, then a
-/// review of exactly what will be committed and pushed. Accounts follow the owner's git rules.
-/// Nothing is pushed until the person presses Back Up Now.
+/// Back Up: where each graph's backup goes and what's in it, then a review of exactly what will be
+/// committed and pushed. Accounts follow the owner's git rules. Nothing is pushed until the person
+/// presses Back Up Now.
 struct BackupView: View {
     @Environment(AppModel.self) private var model
     let openArrange: () -> Void
@@ -14,6 +14,8 @@ struct BackupView: View {
     @State private var accounts: GitAccounts?
     @State private var bundles: [String: BackupBundle] = [:]
     @State private var bundleErrors: [String: String] = [:]
+    /// The main folders on each card that nobody has put in a graph.
+    @State private var newFolders: [String: [String]] = [:]
     @State private var diffs: [String: [BackupDiff.Line]] = [:]
     @State private var repoExists: [String: Bool] = [:]
     @State private var repoHasOtherHistory: [String: Bool] = [:]
@@ -39,9 +41,11 @@ struct BackupView: View {
                             switch step {
                             case .setup:
                                 ForEach(arrangement.graphs) { graph in setupCard(graph, arrangement: arrangement, accounts: accounts) }
+                                untoldCard
                                 ownRepoNote
                             case .review:
                                 ForEach(arrangement.graphs) { graph in reviewCard(graph, arrangement: arrangement, accounts: accounts) }
+                                untoldCard
                             case .restore:
                                 RestorePane(plans: arrangement.graphs, logins: accounts.logins)
                             }
@@ -63,11 +67,13 @@ struct BackupView: View {
         }
         .task(id: model.settingsRevision) { await load() }
         .onAppear {
-            // `-backupStep review` opens the review at launch, for screenshots.
+            // `-backupStep review` opens the review at launch, for screenshots, and `restored` does a
+            // restore from the backups there are.
             switch UserDefaults.standard.string(forKey: "backupStep") {
             case "review": step = .review
-            case "restore": step = .restore
-            default: break
+            case "restore", "restored": step = .restore
+            // A restore opens the map again, and this screen with it.
+            default: if model.restoreResult != nil { step = .restore }
             }
         }
     }
@@ -76,8 +82,8 @@ struct BackupView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(step == .setup ? "Back up" : "Review and back up").font(.headline)
             Text(step == .setup
-                 ? "Pick where each graph's backup goes. Graphitree saves only what can't be rebuilt cheaply, and each graph goes to the account your git rules give its folders."
-                 : "What each backup will write, commit and push. Files marked D stop being tracked; they stay on this Mac.")
+                 ? "Pick where each graph's backup goes. A backup holds what you decided, because the index can be made again from your projects. Each graph goes to the account your git rules give its folders."
+                 : "What each backup will write, commit and push. Files marked D come out of the backup, and its history keeps them.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -93,7 +99,7 @@ struct BackupView: View {
             HStack(spacing: 8) {
                 Circle().fill(colour(graph, arrangement)).frame(width: 12, height: 12)
                 Text(graph.name).font(.body.weight(.semibold))
-                Text("\(arrangement.nodes(inGraph: graph.id).formatted()) nodes").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(counted(arrangement.projects(inGraph: graph.id).count, "project")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if graph.isHome && arrangement.graphs.count > 1 { Text("Home").font(.caption2).foregroundStyle(Palette.gold) }
                 Spacer()
                 lastBackup(graph)
@@ -130,13 +136,13 @@ struct BackupView: View {
                 Text("A git repo in Graphitree's own folder keeps every version, so you can roll back. Nothing leaves this Mac.")
                     .font(.caption).foregroundStyle(.secondary).padding(.leading, 112)
             case .none:
-                Text("Nothing is saved. If this Mac is lost, rebuilding means paying for the AI extraction again.")
+                Text("Nothing is saved. If this Mac is lost, your decisions about these projects are lost with it.")
                     .font(.caption).foregroundStyle(.secondary).padding(.leading, 112)
             }
             if plan.destination != .none {
                 field("When") {
-                    Picker("When", selection: Binding(get: { plan.when }, set: { value in update(graph.id, rebuild: false) { $0.when = value } })) {
-                        Text("After Each Rebuild").tag(BackupPlan.When.rebuild)
+                    Picker("When", selection: Binding(get: { plan.when }, set: { value in update(graph.id) { $0.when = value } })) {
+                        Text("When Decisions Change").tag(BackupPlan.When.rebuild)
                         Text("Daily").tag(BackupPlan.When.daily)
                         Text("When I Ask").tag(BackupPlan.When.manual)
                     }
@@ -148,7 +154,7 @@ struct BackupView: View {
                     Text(note).font(.caption).foregroundStyle(.secondary).padding(.leading, 112).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            ForEach(BackupWarnings.warnings(graph: graph, arrangement: arrangement, accounts: accounts, root: root, largestBytes: bundle?.largest?.bytes, repoHasOtherHistory: repoHasOtherHistory[graph.id], dismissed: dismissed)) { warning in
+            ForEach(BackupWarnings.warnings(graph: graph, arrangement: arrangement, accounts: accounts, root: root, newFolders: newFolders[graph.id] ?? [], repoHasOtherHistory: repoHasOtherHistory[graph.id], dismissed: dismissed)) { warning in
                 warningRow(warning, graph: graph)
             }
             if plan.destination != .none {
@@ -188,7 +194,7 @@ struct BackupView: View {
         field("Repo") {
             HStack(spacing: 6) {
                 Text("\(plan.login ?? "?")/").font(.callout.monospaced()).foregroundStyle(.secondary)
-                TextField("name", text: Binding(get: { plan.repo }, set: { value in update(graph.id, rebuild: false) { $0.repo = value.filter { $0.isLetter || $0.isNumber || "-_.".contains($0) } } }))
+                TextField("name", text: Binding(get: { plan.repo }, set: { value in update(graph.id) { $0.repo = value.filter { $0.isLetter || $0.isNumber || "-_.".contains($0) } } }))
                     .textFieldStyle(.roundedBorder)
                     .font(.callout.monospaced())
                     .frame(maxWidth: 220)
@@ -206,7 +212,7 @@ struct BackupView: View {
         field("Pushes to") {
             Text(BackupStore.remote(for: plan) ?? "Pick an account and a name").font(.caption.monospaced()).textSelection(.enabled)
         }
-        Text("Graphitree signs and pushes each backup itself, with that account's gh login. graphify-out sits outside your rule folders, so git alone would sign it with your global identity.")
+        Text("Graphitree signs and pushes each backup itself, with that account's gh login. It keeps the repo outside your rule folders, so git alone would sign it with your global identity.")
             .font(.caption2)
             .foregroundStyle(.tertiary)
             .fixedSize(horizontal: false, vertical: true)
@@ -215,8 +221,7 @@ struct BackupView: View {
 
     private func warningRow(_ warning: BackupWarning, graph: GraphPlan) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: warning.level == .warning ? "exclamationmark.triangle.fill" : "info.circle.fill")
-                .foregroundStyle(warning.level == .warning ? Palette.coral : Palette.gold)
+            Image(systemName: "info.circle.fill").foregroundStyle(Palette.gold)
             VStack(alignment: .leading, spacing: 4) {
                 Text(warning.title).font(.callout.weight(.medium))
                 Text(warning.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -230,26 +235,43 @@ struct BackupView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background((warning.level == .warning ? Palette.coral : Palette.gold).opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+        .background(Palette.gold.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private func fileColumns(_ bundle: BackupBundle, graph: GraphPlan) -> some View {
-        let saved = bundle.items.filter(\.isSaved)
-        let stays = bundle.items.filter { !$0.isSaved }
-        let savedBytes = saved.reduce(0) { $0 + $1.bytes }
-        return HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .top, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                columnTitle(graph.backup.destination == .github ? "Saved to GitHub" : "Saved in git on this Mac", symbol: "checkmark", bytes: savedBytes)
-                ForEach(saved) { item in itemRow(item, graph: graph) }
+                columnTitle(graph.backup.destination == .github ? "Saved to GitHub" : "Saved in git on this Mac", symbol: "checkmark", bytes: bundle.savedBytes)
+                ForEach(bundle.items.filter(\.isSaved), content: itemRow)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 8) {
-                columnTitle("Stays on this Mac", symbol: "laptopcomputer", bytes: nil)
-                ForEach(stays) { item in itemRow(item, graph: graph) }
+                columnTitle("Not in the backup", symbol: "minus", bytes: nil)
+                ForEach(bundle.items.filter { !$0.isSaved }, content: itemRow)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.top, 4)
+    }
+
+    /// What's decided that goes in no backup. It's the same for every card, so it's said once.
+    @ViewBuilder
+    private var untoldCard: some View {
+        let untold = (arrangement?.graphs ?? []).flatMap { bundles[$0.id]?.untold ?? [] }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        if !untold.isEmpty {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "questionmark.circle.fill").foregroundStyle(Palette.gold)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(BackupMessages.untold(untold.count)).font(.callout.weight(.medium))
+                    Text("Graphitree can't tell which graph \(untold.count == 1 ? "it's" : "they're") about. So that nothing goes to the wrong account, \(untold.count == 1 ? "it stays" : "they stay") on this Mac only.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ForEach(untold.prefix(6), id: \.self) { Text($0).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle) }
+                    if untold.count > 6 { Text("And \(untold.count - 6) more.").font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 0)
+            }
+            .modifier(RowCard())
+        }
     }
 
     private func columnTitle(_ title: String, symbol: String, bytes: Int?) -> some View {
@@ -262,21 +284,12 @@ struct BackupView: View {
         .foregroundStyle(.secondary)
     }
 
-    private func itemRow(_ item: BackupItem, graph: GraphPlan) -> some View {
+    private func itemRow(_ item: BackupItem) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            if let option = item.option {
-                Toggle("", isOn: Binding(
-                    get: { option == .semantic ? graph.backup.semantic : graph.backup.map },
-                    set: { value in update(graph.id) { if option == .semantic { $0.semantic = value } else { $0.map = value } } }
-                ))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-            } else {
-                Image(systemName: item.isSaved ? "checkmark.circle.fill" : "xmark.circle")
-                    .foregroundStyle(item.isSaved ? Palette.jade : .secondary)
-                    .font(.caption)
-                    .padding(.top, 2)
-            }
+            Image(systemName: item.isSaved ? "checkmark.circle.fill" : "minus.circle")
+                .foregroundStyle(item.isSaved ? Palette.jade : .secondary)
+                .font(.caption)
+                .padding(.top, 2)
             VStack(alignment: .leading, spacing: 1) {
                 HStack {
                     Text(item.title).font(.caption.weight(.medium))
@@ -287,7 +300,6 @@ struct BackupView: View {
                 Text(item.why).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .opacity(item.isSaved || item.option == nil ? 1 : 0.6)
     }
 
     @ViewBuilder
@@ -308,7 +320,7 @@ struct BackupView: View {
         if let waiting = BackupSchedule.waitingReason(plan, record: model.backupRecords()[graph.id]) { return waiting }
         let closed = model.backgroundBackupsReady ? " Also while Graphitree is closed, by the background job, which looks every four hours." : ""
         switch plan.when {
-        case .rebuild: return "After each rebuild, at most once an hour." + closed
+        case .rebuild: return "After you decide something, at most once an hour." + closed
         case .daily: return "Once a day." + closed
         case .manual: return nil
         }
@@ -321,7 +333,7 @@ struct BackupView: View {
         if let remote = FolderScan.originURL(inConfig: config) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "info.circle").foregroundStyle(.secondary)
-                Text("graphify-out is also a git repo of its own, pushing to \(remote). Graphitree's backups don't use it, so its history and that repo stay as they are. Anything else that commits there still does.")
+                Text("\(out.lastPathComponent) is also a git repo of its own, pushing to \(remote). Graphitree's backups don't use it, so its history and that repo stay as they are. Anything else that commits there still does.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -352,13 +364,15 @@ struct BackupView: View {
                 }
                 Spacer()
                 if plan.destination != .none, let bundle {
-                    Text("\(graph.name) · \(size(bundle.savedBytes)) in \(bundle.files.count) files").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("\(graph.name) · \(counted(bundle.decisions, "decision")) in \(bundle.files.count) files").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
             if plan.destination != .none {
                 if let bundle {
-                    if let largest = bundle.largest, plan.destination == .github { sizeMeter(largest) }
                     if let lines = diffs[graph.id] {
+                        if let note = BackupDiff.note(lines) {
+                            Text(note).font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
+                        }
                         VStack(alignment: .leading, spacing: 3) {
                             if lines.isEmpty { Text("Nothing changed since the last backup.").font(.caption).foregroundStyle(.secondary) }
                             ForEach(lines) { line in
@@ -375,7 +389,7 @@ struct BackupView: View {
                     }
                     field("Message") {
                         TextField("Message", text: Binding(
-                            get: { commitMessages[graph.id] ?? BackupMessages.defaultMessage(graph: graph, nodes: bundle.summary.nodes) },
+                            get: { commitMessages[graph.id] ?? BackupMessages.defaultMessage(graph: graph, decisions: bundle.decisions) },
                             set: { commitMessages[graph.id] = $0 }
                         ))
                         .textFieldStyle(.roundedBorder)
@@ -395,30 +409,6 @@ struct BackupView: View {
         .modifier(RowCard())
     }
 
-    private func sizeMeter(_ largest: (path: String, bytes: Int)) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("Largest file: \(largest.path) · \(size(largest.bytes))").font(.caption2).foregroundStyle(.secondary)
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.07))
-                    Capsule().fill(largest.bytes > BackupContents.warnBytes ? Palette.coral : Palette.jade)
-                        .frame(width: proxy.size.width * min(1, CGFloat(largest.bytes) / CGFloat(BackupContents.limitBytes)))
-                    Rectangle().fill(Color.white.opacity(0.35)).frame(width: 1).offset(x: proxy.size.width * 0.5)
-                }
-            }
-            .frame(height: 5)
-            HStack {
-                Text("0")
-                Spacer()
-                Text("50 MB warning")
-                Spacer()
-                Text("100 MB limit")
-            }
-            .font(.caption2)
-            .foregroundStyle(.tertiary)
-        }
-    }
-
     // MARK: - Side column
 
     private func sideColumn(arrangement: Arrangement, accounts: GitAccounts) -> some View {
@@ -428,9 +418,9 @@ struct BackupView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("What gets saved, and why").font(.headline)
-                    principle("checkmark", "Save what you decided or paid for.", "Your arrangement and cleanup rules, community names and the meaning AI extracted.")
-                    principle("checkmark", "Save the graph itself,", "one file per project, so each stays under GitHub's limits and git keeps only what changed.")
-                    principle("xmark", "Skip what rebuilds in seconds", "or is already in git history: the parse cache, dated copies and build state.")
+                    principle("checkmark", "Save what you decided.", "Labels, separate graphs, cleanup decisions and what you left out. Nothing else can bring those back.")
+                    principle("xmark", "Skip what can be made again.", "The index comes from your projects, and your code has its own repos.")
+                    principle("arrow.triangle.branch", "Keep graphs apart.", "A backup only has what's about its own projects. What Graphitree can't place goes in none.")
                     principle("lock", "Follow your git rules.", "Each graph goes to the account your rules give its folders, signed as that account.")
                     Text("Your git rules").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
                     ForEach(accounts.rules.rules) { rule in
@@ -455,10 +445,14 @@ struct BackupView: View {
             Rectangle().fill(Palette.hairline).frame(height: 1)
             HStack(spacing: 8) {
                 if step == .restore {
-                    Button("Back", systemImage: "chevron.left") { step = .setup }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(SoftButtonStyle())
-                    Text("Nothing in use changes.").font(.caption).foregroundStyle(.secondary)
+                    Button("Back", systemImage: "chevron.left") {
+                        model.finishRestore()
+                        step = .setup
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(SoftButtonStyle())
+                    .disabled(model.isRestoring)
+                    Text("Nothing you have is replaced.").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                 } else if step == .review {
                     Button("Back", systemImage: "chevron.left") { step = .setup }
@@ -467,7 +461,7 @@ struct BackupView: View {
                     Spacer()
                     Button(model.backingUp.isEmpty ? "Back Up Now" : "Backing Up…") { Task { await backUpAll(arrangement: arrangement, accounts: accounts) } }
                         .buttonStyle(GoldButtonStyle())
-                        .disabled(active.isEmpty || !ready || !model.backingUp.isEmpty || bundles.count < arrangement.graphs.filter { $0.backup.destination != .none }.count)
+                        .disabled(active.isEmpty || !ready || !model.backingUp.isEmpty || active.contains { bundles[$0.id] == nil })
                 } else {
                     Text(active.isEmpty ? "Nothing is set to be backed up." : "\(active.count) of \(arrangement.graphs.count) graph\(arrangement.graphs.count == 1 ? "" : "s") will be saved.")
                         .font(.caption)
@@ -531,9 +525,9 @@ struct BackupView: View {
 
     private func size(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
 
-    /// Changes one graph's backup settings and saves them. Options that change the files rebuild
-    /// the preview.
-    private func update(_ graphID: String, rebuild: Bool = true, _ edit: (inout BackupPlan) -> Void) {
+    /// Changes one graph's backup settings and saves them. They're in the backup too, so it's built
+    /// again.
+    private func update(_ graphID: String, _ edit: (inout BackupPlan) -> Void) {
         guard var arrangement, let index = arrangement.graphs.firstIndex(where: { $0.id == graphID }) else { return }
         var plan = arrangement.graphs[index].backup
         edit(&plan)
@@ -546,7 +540,7 @@ struct BackupView: View {
             repoHasOtherHistory[graphID] = nil
         }
         message = model.saveGraphPlans(arrangement.graphs)
-        if rebuild { bundles[graphID] = nil; Task { await buildBundle(graphID, arrangement: arrangement) } }
+        if plan.destination != .none { Task { await buildBundle(graphID, arrangement: arrangement) } }
     }
 
     private func setDestination(_ destination: BackupPlan.Destination, graph: GraphPlan, arrangement: Arrangement, accounts: GitAccounts) {
@@ -567,13 +561,16 @@ struct BackupView: View {
             update(graph.id) { $0.login = login }
         case .newRepo(let name):
             update(graph.id) { $0.repo = name }
+        case .place(let folders):
+            message = model.place(folders, inGraph: graph.id)
         case .splitByAccount:
-            guard var arrangement, let accounts else { return }
+            guard let opened = arrangement, let accounts else { return }
+            var arrangement = opened
             let root = self.root
             let made = arrangement.splitByAccount(graph.id) { accounts.login(for: (root as NSString).appendingPathComponent($0)) }
             guard !made.isEmpty else { return }
             Task {
-                let failure = await model.saveArrangement(arrangement)
+                let failure = await model.saveArrangement(arrangement, from: opened)
                 message = failure ?? "Split into \(arrangement.graphs.count) graphs, one per account. Check each one's repo below."
             }
         }
@@ -582,13 +579,20 @@ struct BackupView: View {
     private func load() async {
         let loaded = await model.loadArrangement()
         accounts = await model.gitAccounts(for: loaded)
-        let changed = arrangement.map { $0.graphs != loaded.graphs || $0.placement != loaded.placement || $0.labels != loaded.labels } ?? true
+        let owners = DecisionOwners(arrangement: loaded, map: model.folderMap(), plans: GraphPlans.load(from: model.outDirectory))
+        let new = Dictionary(uniqueKeysWithValues: loaded.graphs.map { ($0.id, owners.newFolders(in: $0)) })
+        let changed = arrangement.map { $0.graphs != loaded.graphs || $0.placement != loaded.placement || $0.labels != loaded.labels || newFolders != new } ?? true
         arrangement = loaded
-        guard changed else { return }
+        newFolders = new
+        if changed { await buildBundles(loaded) }
+        if step == .review, diffs.isEmpty { await openReview(arrangement: loaded) }
+    }
+
+    private func buildBundles(_ arrangement: Arrangement) async {
         bundles = [:]
         bundleErrors = [:]
-        for graph in loaded.graphs where graph.backup.destination != .none {
-            await buildBundle(graph.id, arrangement: loaded)
+        for graph in arrangement.graphs where graph.backup.destination != .none {
+            await buildBundle(graph.id, arrangement: arrangement)
         }
     }
 
@@ -598,6 +602,7 @@ struct BackupView: View {
             bundles[graphID] = bundle
             bundleErrors[graphID] = nil
         case .failure(let error):
+            bundles[graphID] = nil
             bundleErrors[graphID] = error.message
         }
     }
@@ -608,7 +613,7 @@ struct BackupView: View {
         step = .review
         diffs = [:]
         for graph in arrangement.graphs where graph.backup.destination != .none {
-            if bundles[graph.id] == nil { await buildBundle(graph.id, arrangement: arrangement) }
+            await buildBundle(graph.id, arrangement: arrangement)
             guard let bundle = bundles[graph.id] else { continue }
             let mirror = BackupStore.mirror(for: graph.backup, graph: graph)
             diffs[graph.id] = await withCheckedContinuation { continuation in
@@ -633,7 +638,7 @@ struct BackupView: View {
         message = nil
         for graph in arrangement.graphs where graph.backup.destination != .none {
             let identity = BackupJob.identity(for: graph, accounts: accounts)
-            let text = commitMessages[graph.id] ?? BackupMessages.defaultMessage(graph: graph, nodes: bundles[graph.id]?.summary.nodes ?? arrangement.nodes(inGraph: graph.id))
+            let text = commitMessages[graph.id] ?? BackupMessages.defaultMessage(graph: graph, decisions: bundles[graph.id]?.decisions ?? 0)
             switch await model.backUp(graphID: graph.id, arrangement: arrangement, identity: identity, message: text) {
             case .success(let outcome): results[graph.id] = outcome
             case .failure(let error): results[graph.id] = error.message

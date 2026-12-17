@@ -1,12 +1,12 @@
 import Foundation
 import GRDB
 
-/// A place in the drill-down, from whole projects to individual symbols.
+/// A place in the drill-down, from every project to what's in one file.
 enum SceneLevel: Hashable, Sendable {
     case projects
-    case communities(project: String)
-    case files(project: String, community: Int?)
-    case symbols(project: String, community: Int?, path: String?)
+    case folders(project: String)
+    case files(project: String, folder: String)
+    case symbols(project: String, folder: String, path: String)
 }
 
 struct SceneNode: Codable, Sendable {
@@ -33,14 +33,19 @@ struct SceneEdge: Codable, Sendable {
     let weight: Int
     /// Rings view only: a parent-to-child line rather than a real link.
     var tree: Bool? = nil
-    /// How many of the links merged into this edge are suspect links between projects.
-    var suspect: Int? = nil
 }
 
 /// Where a node sits in the drill-down, for jumping straight to it.
 struct NodeLocation: Equatable, Sendable {
     let levels: [SceneLevel]
     let isHidden: Bool
+}
+
+/// Where a row of Browse is on the map: the levels to open, and what to point at in the last one.
+struct MapPlace: Equatable, Sendable {
+    let levels: [SceneLevel]
+    /// Nil when the level itself is what was asked for.
+    let target: String?
 }
 
 /// A legend entry. `slot` is a colour position, or -1 for the neutral colour.
@@ -56,9 +61,9 @@ struct GraphScene: Codable, Sendable {
     static let colourSlots = 3
     static let legendLimit = 12
     static let nodeLimit = 5_000
-    /// Rings show this many children per item. A project with 500 communities would otherwise fill the view.
+    /// Rings show this many children per item. A folder with 500 files would otherwise fill the view.
     static let ringChildLimit = 48
-    /// Rings show this many items around the centre. Hundreds of communities would shrink to specks.
+    /// Rings show this many items around the centre. Hundreds of files would shrink to specks.
     static let ringItemLimit = 72
 
     var nodes: [SceneNode]
@@ -66,6 +71,27 @@ struct GraphScene: Codable, Sendable {
     var groups: [SceneGroup]
     /// Nodes left out to stay under the limit.
     var omittedNodes: Int
+    /// What the colours stand for, for the legend. Nil for a finding or an answer.
+    var colouredBy: String? = nil
+
+    /// What the map is showing, in words.
+    func summary(at level: SceneLevel) -> String {
+        let shown = nodes.filter { $0.ring == nil || $0.ring == 1 }.count
+        let lines = edges.filter { $0.tree != true }.count
+        let noun: String
+        switch level {
+        case .projects: noun = "project"
+        case .folders: noun = "folder"
+        case .files: noun = "file"
+        case .symbols: noun = "item"
+        }
+        var text = "\(shown.formatted()) \(noun)\(shown == 1 ? "" : "s")"
+        if lines > 0 { text += ", joined by \(lines.formatted()) \(lines == 1 ? "line" : "lines")" }
+        text += "."
+        if omittedNodes > 0 { text += " \(omittedNodes.formatted()) smaller \(omittedNodes == 1 ? "one isn't" : "ones aren't") drawn." }
+        if case .symbols = level { return text }
+        return text + (shown == 1 ? " Double-click to open it." : " Double-click one to open it.")
+    }
 
     static let ringCenterID = "ring:center"
     private static let ringChildPrefix = "ring2\u{1F}"
@@ -84,23 +110,21 @@ struct GraphScene: Codable, Sendable {
 }
 
 extension GraphIndex {
-    /// The top of the drill-down. A single-project graph starts at its communities.
+    /// The top of the drill-down. With a single project, that's its folders.
     func rootLevel() throws -> SceneLevel {
-        let projects = try queue.read { db in
-            try String.fetchAll(db, sql: "SELECT DISTINCT project FROM nodes WHERE project != ?", arguments: [SourcePath.noProject])
-        }
-        return projects.count == 1 ? .communities(project: projects[0]) : .projects
+        let projects = try queue.read { try String.fetchAll($0, sql: "SELECT DISTINCT project FROM nodes") }
+        return projects.count == 1 ? .folders(project: projects[0]) : .projects
     }
 
     /// The level reached by opening a node, or nil at the bottom.
     func childLevel(of level: SceneLevel, nodeID: String) -> SceneLevel? {
         switch level {
         case .projects:
-            return .communities(project: nodeID)
-        case .communities(let project):
-            return .files(project: project, community: Int(nodeID))
-        case .files(let project, let community):
-            return .symbols(project: project, community: community, path: nodeID)
+            return .folders(project: nodeID)
+        case .folders(let project):
+            return .files(project: project, folder: nodeID)
+        case .files(let project, let folder):
+            return .symbols(project: project, folder: folder, path: nodeID)
         case .symbols:
             return nil
         }
@@ -110,15 +134,12 @@ extension GraphIndex {
         switch level {
         case .projects:
             return "Projects"
-        case .communities(let project):
+        case .folders(let project):
             return project
-        case .files(_, let community):
-            guard let community else { return "No community" }
-            return try queue.read { db in
-                try String.fetchOne(db, sql: "SELECT label FROM communities WHERE id = ?", arguments: [community])
-            } ?? "Community \(community)"
+        case .files(_, let folder):
+            return folder
         case .symbols(_, _, let path):
-            return path.map { ($0 as NSString).lastPathComponent } ?? "Symbols"
+            return (path as NSString).lastPathComponent
         }
     }
 
@@ -127,12 +148,12 @@ extension GraphIndex {
             switch level {
             case .projects:
                 return try Self.projectScene(db, scheme: source.scheme, showHidden: showHidden, nodeLimit: nodeLimit)
-            case .communities(let project):
-                return try Self.communityScene(db, project: project, showHidden: showHidden, nodeLimit: nodeLimit)
-            case .files(let project, let community):
-                return try Self.fileScene(db, project: project, community: community, showHidden: showHidden, nodeLimit: nodeLimit)
-            case .symbols(let project, let community, let path):
-                return try Self.symbolScene(db, project: project, community: community, path: path, showHidden: showHidden, nodeLimit: nodeLimit)
+            case .folders(let project):
+                return try Self.folderScene(db, project: project, showHidden: showHidden, nodeLimit: nodeLimit)
+            case .files(let project, let folder):
+                return try Self.fileScene(db, scheme: source.scheme, project: project, folder: folder, showHidden: showHidden, nodeLimit: nodeLimit)
+            case .symbols(let project, _, let path):
+                return try Self.symbolScene(db, project: project, path: path, showHidden: showHidden, nodeLimit: nodeLimit)
             }
         }
     }
@@ -148,18 +169,35 @@ extension GraphIndex {
         var noise = 0
     }
 
-    /// Source, target, weight, and how many of the links are suspect.
-    private typealias RawEdge = (String, String, Int, Int)
+    /// Source, target and weight.
+    private typealias RawEdge = (String, String, Int)
+
+    /// What files that sit in no folder are listed under.
+    private static let topLevel = "Top level"
 
     /// The first two folders below the project, so `work/app/src/lib/a.ts` is `src/lib`.
     static func folderArea(of path: String, project: String) -> String {
         let relative = path.hasPrefix(project + "/") ? String(path.dropFirst(project.count + 1)) : path
         let folders = relative.split(separator: "/").dropLast()
-        return folders.isEmpty ? "Top level" : folders.prefix(2).joined(separator: "/")
+        return folders.isEmpty ? topLevel : folders.prefix(2).joined(separator: "/")
+    }
+
+    /// The folder a file is really in, however deep, from its project.
+    private static func ownFolder(of path: String, project: String, scheme: ProjectScheme) -> String {
+        // A map of one repo has paths from the repo, with no project in front.
+        let prefix = scheme.singleRepoName == project ? "" : project + "/"
+        let folder = (String(path.dropFirst(prefix.count)) as NSString).deletingLastPathComponent
+        return folder.isEmpty ? topLevel : folder
+    }
+
+    /// codegraph's word for a kind of item, as it's written on screen: `enum_member` is "Enum member".
+    static func kindName(_ kind: String?) -> String {
+        let words = (kind ?? "other").replacingOccurrences(of: "_", with: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
     }
 
     /// Ranks groups by size, assigns legend positions, and applies the node limit.
-    private static func compose(_ entries: [Entry], edges: [RawEdge], nodeLimit: Int) -> GraphScene {
+    private static func compose(_ entries: [Entry], edges: [RawEdge], colouredBy: String, nodeLimit: Int) -> GraphScene {
         var totals: [String: (label: String, value: Int)] = [:]
         for entry in entries {
             totals[entry.groupKey, default: (entry.groupLabel, 0)].value += entry.value
@@ -206,65 +244,59 @@ extension GraphIndex {
             )
         }
 
-        // The stored graph is undirected, so merge each pair regardless of direction.
+        // A line on the map has no direction, so the links between two things are one line.
         var merged: [String: RawEdge] = [:]
-        for (source, target, weight, suspect) in edges where source != target && keptIDs.contains(source) && keptIDs.contains(target) {
+        for (source, target, weight) in edges where source != target && keptIDs.contains(source) && keptIDs.contains(target) {
             let key = source < target ? "\(source)\u{1F}\(target)" : "\(target)\u{1F}\(source)"
-            merged[key, default: (source, target, 0, 0)].2 += weight
-            merged[key, default: (source, target, 0, 0)].3 += suspect
+            merged[key, default: (source, target, 0)].2 += weight
         }
         return GraphScene(
             nodes: nodes,
-            edges: merged.values.map { SceneEdge(source: $0.0, target: $0.1, weight: $0.2, suspect: $0.3 > 0 ? $0.3 : nil) },
+            edges: merged.values.map { SceneEdge(source: $0.0, target: $0.1, weight: $0.2) },
             groups: groups,
-            omittedNodes: max(0, entries.count - nodes.count)
+            omittedNodes: max(0, entries.count - nodes.count),
+            colouredBy: "Coloured by \(colouredBy)"
         )
     }
 
     private static func entryRows(
         _ db: Database,
         keySQL: String,
-        whereSQL: String,
-        arguments: StatementArguments,
+        whereSQL: String = "1",
+        arguments: StatementArguments = [],
         showHidden: Bool
-    ) throws -> [(key: DatabaseValue, total: Int, visible: Int, noise: Int)] {
+    ) throws -> [(key: String, total: Int, visible: Int, noise: Int)] {
         try Row.fetchAll(db, sql: """
             SELECT \(keySQL), COUNT(*), SUM(hidden = 0), SUM(hidden = 0 AND noise_kind IS NOT NULL) FROM nodes WHERE \(whereSQL) GROUP BY 1
             """, arguments: arguments).compactMap { row in
             let visible: Int = row[2]
             guard showHidden || visible > 0 else { return nil }
-            return (row[0] as DatabaseValue, row[1] as Int, visible, row[3] as Int)
+            return (row[0] as String, row[1] as Int, visible, row[3] as Int)
         }
     }
 
+    /// Each project is indexed on its own, so there are no links between them to draw.
     private static func projectScene(_ db: Database, scheme: ProjectScheme, showHidden: Bool, nodeLimit: Int) throws -> GraphScene {
-        let rows = try entryRows(db, keySQL: "project", whereSQL: "project != ?", arguments: [SourcePath.noProject], showHidden: showHidden)
+        let rows = try entryRows(db, keySQL: "project", showHidden: showHidden)
         // Colour by area (the person's folder labels, or group folders) when there are at least
         // two. Otherwise each project is its own group.
-        let names = rows.map { String.fromDatabaseValue($0.key) ?? "" }
-        let groupsByOwner = Set(names.map { scheme.area(ofProject: $0)?.name ?? "" }).count >= 2
+        let groupsByOwner = Set(rows.map { scheme.area(ofProject: $0.key)?.name ?? "" }).count >= 2
         var purposes: [String: FolderPurpose] = [:]
         let entries = rows.map { row -> Entry in
-            let project = String.fromDatabaseValue(row.key) ?? ""
-            let area = scheme.area(ofProject: project)
+            let area = scheme.area(ofProject: row.key)
             if let area { purposes[area.name] = area.purpose }
             return Entry(
-                id: project,
-                label: project,
-                groupKey: groupsByOwner ? (area?.name ?? otherOwnerKey) : project,
-                groupLabel: groupsByOwner ? (area?.name ?? "Other") : project,
+                id: row.key,
+                label: row.key,
+                groupKey: groupsByOwner ? (area?.name ?? otherOwnerKey) : row.key,
+                groupLabel: groupsByOwner ? (area?.name ?? "Other") : row.key,
                 value: showHidden ? row.total : row.visible,
                 ghost: row.visible == 0,
-                area: area?.name ?? "Top level",
+                area: area?.name ?? topLevel,
                 noise: row.noise
             )
         }
-        let edges = try Row.fetchAll(db, sql: """
-            SELECT a.project, b.project, COUNT(*), SUM(e.suspect_cross) FROM edges e
-            JOIN nodes a ON a.id = e.source JOIN nodes b ON b.id = e.target
-            WHERE a.project != b.project AND (e.removed = 0 OR ?) GROUP BY 1, 2
-            """, arguments: [showHidden]).map { ($0[0] as String, $0[1] as String, $0[2] as Int, $0[3] as Int) }
-        var scene = compose(entries, edges: edges, nodeLimit: nodeLimit)
+        var scene = compose(entries, edges: [], colouredBy: groupsByOwner ? "area" : "project", nodeLimit: nodeLimit)
         if groupsByOwner { scene.groups = scene.groups.map { ownerColoured($0, purpose: purposes[$0.label]) } }
         return scene
     }
@@ -276,113 +308,78 @@ extension GraphIndex {
         SceneGroup(id: group.id, label: group.label, count: group.count, slot: purpose?.colorSlot ?? -1)
     }
 
-    /// A community's node id on the communities level.
-    static func communityKey(_ community: Int?) -> String {
-        community.map(String.init) ?? "none"
-    }
-
-    private static func communityScene(_ db: Database, project: String, showHidden: Bool, nodeLimit: Int) throws -> GraphScene {
-        let rows = try entryRows(db, keySQL: "community", whereSQL: "project = ?", arguments: [project], showHidden: showHidden)
-        let labels = Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT id, label FROM communities").map { ($0[0] as Int, $0[1] as String) })
-
-        // A community's area is the folder holding most of its nodes.
-        var folderWeights: [String: [String: Int]] = [:]
-        for row in try Row.fetchAll(db, sql: """
-            SELECT community, source_file, COUNT(*) FROM nodes
-            WHERE project = ? AND (hidden = 0 OR ?) GROUP BY 1, 2
-            """, arguments: [project, showHidden]) {
-            let area = folderArea(of: row[1], project: project)
-            folderWeights[communityKey(row[0]), default: [:]][area, default: 0] += row[2] as Int
-        }
-        func mainFolder(_ key: String) -> String? {
-            folderWeights[key]?.max { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }?.key
-        }
-
-        let entries = rows.map { row -> Entry in
-            let community = Int.fromDatabaseValue(row.key)
-            let label = community.flatMap { labels[$0] } ?? community.map { "Community \($0)" } ?? "No community"
-            let key = communityKey(community)
-            return Entry(
-                id: key,
-                label: label,
-                groupKey: key,
-                groupLabel: label,
+    private static func folderScene(_ db: Database, project: String, showHidden: Bool, nodeLimit: Int) throws -> GraphScene {
+        let entries = try entryRows(db, keySQL: "folder", whereSQL: "project = ?", arguments: [project], showHidden: showHidden).map { row in
+            Entry(
+                id: row.key,
+                label: row.key,
+                groupKey: row.key,
+                groupLabel: row.key,
                 value: showHidden ? row.total : row.visible,
                 ghost: row.visible == 0,
-                area: mainFolder(key),
+                area: row.key.split(separator: "/").first.map(String.init),
                 noise: row.noise
             )
         }
         let edges = try Row.fetchAll(db, sql: """
-            SELECT a.community, b.community, COUNT(*) FROM edges e
+            SELECT a.folder, b.folder, COUNT(*) FROM edges e
             JOIN nodes a ON a.id = e.source JOIN nodes b ON b.id = e.target
-            WHERE a.project = :project AND b.project = :project AND a.community IS NOT b.community
+            WHERE a.project = :project AND b.project = :project AND a.folder != b.folder
             AND (e.removed = 0 OR :all) GROUP BY 1, 2
-            """, arguments: ["project": project, "all": showHidden]).map {
-            (communityKey($0[0]), communityKey($0[1]), $0[2] as Int, 0)
-        }
-        return compose(entries, edges: edges, nodeLimit: nodeLimit)
+            """, arguments: ["project": project, "all": showHidden]).map { ($0[0] as String, $0[1] as String, $0[2] as Int) }
+        return compose(entries, edges: edges, colouredBy: "folder", nodeLimit: nodeLimit)
     }
 
-    private static func fileScene(_ db: Database, project: String, community: Int?, showHidden: Bool, nodeLimit: Int) throws -> GraphScene {
-        let rows = try entryRows(db, keySQL: "source_file", whereSQL: "project = ? AND community IS ?", arguments: [project, community], showHidden: showHidden)
+    private static func fileScene(_ db: Database, scheme: ProjectScheme, project: String, folder: String, showHidden: Bool, nodeLimit: Int) throws -> GraphScene {
+        let rows = try entryRows(db, keySQL: "source_file", whereSQL: "project = ? AND folder = ?", arguments: [project, folder], showHidden: showHidden)
         let entries = rows.map { row -> Entry in
-            let path = String.fromDatabaseValue(row.key) ?? ""
-            let folder = (path as NSString).deletingLastPathComponent
+            let own = ownFolder(of: row.key, project: project, scheme: scheme)
             return Entry(
-                id: path,
-                label: path.isEmpty ? "No source file" : (path as NSString).lastPathComponent,
-                groupKey: folder,
-                groupLabel: folder.isEmpty ? "Top level" : folder,
+                id: row.key,
+                label: (row.key as NSString).lastPathComponent,
+                groupKey: own,
+                groupLabel: own,
                 value: showHidden ? row.total : row.visible,
                 ghost: row.visible == 0,
-                area: folderArea(of: path, project: project),
+                area: own,
                 noise: row.noise
             )
         }
         let edges = try Row.fetchAll(db, sql: """
             SELECT a.source_file, b.source_file, COUNT(*) FROM edges e
             JOIN nodes a ON a.id = e.source JOIN nodes b ON b.id = e.target
-            WHERE a.project = :project AND b.project = :project AND a.community IS :community AND b.community IS :community
+            WHERE a.project = :project AND b.project = :project AND a.folder = :folder AND b.folder = :folder
             AND a.source_file != b.source_file AND (e.removed = 0 OR :all) GROUP BY 1, 2
-            """, arguments: ["project": project, "community": community, "all": showHidden]).map {
-            ($0[0] as String, $0[1] as String, $0[2] as Int, 0)
-        }
-        return compose(entries, edges: edges, nodeLimit: nodeLimit)
+            """, arguments: ["project": project, "folder": folder, "all": showHidden]).map { ($0[0] as String, $0[1] as String, $0[2] as Int) }
+        return compose(entries, edges: edges, colouredBy: "folder", nodeLimit: nodeLimit)
     }
 
-    private static func symbolScene(_ db: Database, project: String, community: Int?, path: String?, showHidden: Bool, nodeLimit: Int) throws -> GraphScene {
+    private static func symbolScene(_ db: Database, project: String, path: String, showHidden: Bool, nodeLimit: Int) throws -> GraphScene {
         let entries = try Row.fetchAll(db, sql: """
-            SELECT id, label, source_file, degree, hidden, file_type, noise_kind FROM nodes
-            WHERE project = :project AND community IS :community AND (:path IS NULL OR source_file = :path)
-            AND (hidden = 0 OR :all)
-            """, arguments: ["project": project, "community": community, "path": path, "all": showHidden]).map { row -> Entry in
-            let type: String = row[5] ?? "other"
-            let file: String = row[2]
-            let value = max(row[3] as Int, 1)
-            let noiseKind: String? = row[6]
+            SELECT id, label, degree, hidden, file_type, noise_kind FROM nodes
+            WHERE project = :project AND source_file = :path AND (hidden = 0 OR :all)
+            """, arguments: ["project": project, "path": path, "all": showHidden]).map { row -> Entry in
+            let kind = kindName(row[4])
+            let value = max(row[2] as Int, 1)
+            let noiseKind: String? = row[5]
             return Entry(
                 id: row[0],
                 label: row[1],
-                groupKey: type,
-                groupLabel: type.capitalized,
+                groupKey: kind,
+                groupLabel: kind,
                 value: value,
-                ghost: (row[4] as Int) != 0,
-                // A whole community splits by file; a single file by kind of node.
-                area: path == nil ? (file.isEmpty ? "No source file" : (file as NSString).lastPathComponent) : type.capitalized,
+                ghost: (row[3] as Int) != 0,
+                area: kind,
                 noise: noiseKind == nil ? 0 : value
             )
         }
         let edges = try Row.fetchAll(db, sql: """
             SELECT e.source, e.target, COUNT(*) FROM edges e
             JOIN nodes a ON a.id = e.source JOIN nodes b ON b.id = e.target
-            WHERE a.project = :project AND b.project = :project AND a.community IS :community AND b.community IS :community
-            AND (:path IS NULL OR (a.source_file = :path AND b.source_file = :path))
+            WHERE a.project = :project AND b.project = :project AND a.source_file = :path AND b.source_file = :path
             AND (e.removed = 0 OR :all) GROUP BY 1, 2
-            """, arguments: ["project": project, "community": community, "path": path, "all": showHidden]).map {
-            ($0[0] as String, $0[1] as String, $0[2] as Int, 0)
-        }
-        return compose(entries, edges: edges, nodeLimit: nodeLimit)
+            """, arguments: ["project": project, "path": path, "all": showHidden]).map { ($0[0] as String, $0[1] as String, $0[2] as Int) }
+        return compose(entries, edges: edges, colouredBy: "kind", nodeLimit: nodeLimit)
     }
 }
 
@@ -453,47 +450,26 @@ extension GraphIndex {
     }
 
     private static func ringChildren(_ db: Database, of level: SceneLevel, showHidden: Bool) throws -> [RingChild] {
-        func aggregate(parent: String, child: String, label: String, total: Int, visible: Int) -> RingChild? {
-            guard showHidden || visible > 0 else { return nil }
-            return RingChild(parent: parent, child: child, label: label, value: showHidden ? total : visible, ghost: visible == 0)
+        func counted(_ sql: String, _ arguments: StatementArguments, label: (String) -> String) throws -> [RingChild] {
+            try Row.fetchAll(db, sql: sql, arguments: arguments).compactMap { row in
+                let child: String = row[1], total: Int = row[2], visible: Int = row[3]
+                guard showHidden || visible > 0 else { return nil }
+                return RingChild(parent: row[0], child: child, label: label(child), value: showHidden ? total : visible, ghost: visible == 0)
+            }
         }
 
         switch level {
         case .projects:
-            return try Row.fetchAll(db, sql: """
-                SELECT n.project, n.community, COUNT(*), SUM(n.hidden = 0), c.label FROM nodes n
-                LEFT JOIN communities c ON c.id = n.community
-                WHERE n.project != ? GROUP BY n.project, n.community
-                """, arguments: [SourcePath.noProject]).compactMap { row in
-                let community: Int? = row[1]
-                let label: String? = row[4]
-                return aggregate(
-                    parent: row[0],
-                    child: communityKey(community),
-                    label: label ?? community.map { "Community \($0)" } ?? "No community",
-                    total: row[2],
-                    visible: row[3]
-                )
+            return try counted("SELECT project, folder, COUNT(*), SUM(hidden = 0) FROM nodes GROUP BY 1, 2", []) { $0 }
+        case .folders(let project):
+            return try counted("SELECT folder, source_file, COUNT(*), SUM(hidden = 0) FROM nodes WHERE project = ? GROUP BY 1, 2", [project]) {
+                ($0 as NSString).lastPathComponent
             }
-        case .communities(let project):
-            return try Row.fetchAll(db, sql: """
-                SELECT community, source_file, COUNT(*), SUM(hidden = 0) FROM nodes
-                WHERE project = ? GROUP BY community, source_file
-                """, arguments: [project]).compactMap { row in
-                let path: String = row[1]
-                return aggregate(
-                    parent: communityKey(row[0]),
-                    child: path,
-                    label: path.isEmpty ? "No source file" : (path as NSString).lastPathComponent,
-                    total: row[2],
-                    visible: row[3]
-                )
-            }
-        case .files(let project, let community):
+        case .files(let project, let folder):
             return try Row.fetchAll(db, sql: """
                 SELECT source_file, id, label, degree, hidden FROM nodes
-                WHERE project = ? AND community IS ? AND (hidden = 0 OR ?)
-                """, arguments: [project, community, showHidden]).map { row in
+                WHERE project = ? AND folder = ? AND (hidden = 0 OR ?)
+                """, arguments: [project, folder, showHidden]).map { row in
                 RingChild(parent: row[0], child: row[1], label: row[2], value: max(row[3] as Int, 1), ghost: (row[4] as Int) != 0)
             }
         case .symbols:
@@ -501,23 +477,16 @@ extension GraphIndex {
         }
     }
 
-    /// The levels from the top of the drill-down to a symbol, or nil for a node outside any project.
+    /// The levels from the top of the drill-down to a symbol, or nil for one that isn't in the index.
     func location(ofNode id: String) throws -> NodeLocation? {
         guard let row = try queue.read({ db in
-            try Row.fetchOne(db, sql: "SELECT project, community, source_file, hidden FROM nodes WHERE id = ?", arguments: [id])
+            try Row.fetchOne(db, sql: "SELECT project, folder, source_file, hidden FROM nodes WHERE id = ?", arguments: [id])
         }) else { return nil }
-        let project: String = row[0]
-        guard project != SourcePath.noProject else { return nil }
-        let community: Int? = row[1]
-        let path: String = row[2]
-        var levels: [SceneLevel] = []
-        if try rootLevel() == .projects { levels.append(.projects) }
-        levels += [
-            .communities(project: project),
-            .files(project: project, community: community),
-            .symbols(project: project, community: community, path: path),
-        ]
-        return NodeLocation(levels: levels, isHidden: (row[3] as Int) != 0)
+        let project: String = row[0], folder: String = row[1]
+        let above: [SceneLevel] = try rootLevel() == .projects ? [.projects] : []
+        return NodeLocation(
+            levels: above + [.folders(project: project), .files(project: project, folder: folder), .symbols(project: project, folder: folder, path: row[2])],
+            isHidden: (row[3] as Int) != 0
+        )
     }
 }
-

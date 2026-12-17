@@ -31,15 +31,13 @@ graphitree: your code knowledge base and playbook, for you and your AI tools.
       --dry-run                    Say what would be saved, and write nothing
       --scheduled                  Every knowledge base's due backups
   graphitree background            What Graphitree's background job runs: every due backup
-  graphitree index                 What Graphitree runs after a rebuild: brings its index of the
-                                   graph up to date, in this short-lived process
-  graphitree slices                Cuts the folder graphs and separate graphs again, as Graphitree
-                                   does after a rebuild
+  graphitree index [project]       Bring every project's index up to date, or one project's
+      --rebuild                    Make it again from nothing
   graphitree uninstall             What uninstalling Graphitree would remove and keep
       --yes                        Uninstall it, moving everything to the Trash. Quit
                                    Graphitree first
 
-  --graph <folder>                 Use this graphify-out folder, or the one inside this folder
+  --graph <folder>                 Use this Graphitree folder, or the one inside this folder
 
 """
 
@@ -51,14 +49,14 @@ var index = 0
 while index < arguments.count {
     let argument = arguments[index]
     switch argument {
-    case "--graph", "--project", "--folder", "--budget", "--update", "--in", "--cache":
+    case "--graph", "--project", "--folder", "--budget", "--update", "--in":
         guard index + 1 < arguments.count else {
             FileHandle.standardError.write(Data("\(argument) needs a value.\n".utf8))
             exit(2)
         }
         options[argument] = arguments[index + 1]
         index += 2
-    case "--all", "--json", "--if-due", "--dry-run", "--scheduled", "--yes", "--setup":
+    case "--all", "--json", "--if-due", "--dry-run", "--scheduled", "--yes", "--setup", "--rebuild":
         flags.insert(argument)
         index += 1
     case "-h", "--help", "help":
@@ -75,6 +73,8 @@ guard let command = words.first else {
     exit(2)
 }
 let text = words.dropFirst().joined(separator: " ")
+
+let noFolder = "couldn't find Graphitree's folder. Open a map in Graphitree, run this inside a folder it maps, or pass --graph <folder>."
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("graphitree: \(message)\n".utf8))
@@ -93,7 +93,7 @@ func runBackup() -> Never {
         guard !lines.isEmpty else { exit(0) }
     } else {
         guard let out = GraphLocator.outDirectory(explicit: options["--graph"]) else {
-            fail("couldn't find a graph. Run this inside a folder Graphitree maps, or pass --graph <folder>.")
+            fail(noFolder)
         }
         let jobOptions = BackupJob.Options(only: text.isEmpty ? nil : text, ifDue: flags.contains("--if-due"), dryRun: flags.contains("--dry-run"))
         do {
@@ -119,34 +119,33 @@ func runBackup() -> Never {
 /// when it's asked about.
 func runBackground() -> Never {
     let stamp = { () -> String in ISO8601DateFormatter().string(from: Date()) }
-    let lines = BackupJob.runScheduled(confirmed: BackupJob.confirmedLogins(), waitsForGraphify: false) { print("\(stamp()) \($0)") }
+    let lines = BackupJob.runScheduled(confirmed: BackupJob.confirmedLogins()) { print("\(stamp()) \($0)") }
     for line in lines { print("\(stamp()) \(line.graph): \(line.failed ? "failed. " : "")\(line.message)") }
     exit(lines.contains(where: \.failed) ? 1 : 0)
 }
 
-/// `graphitree index` and `graphitree slices`: what Graphitree runs after a rebuild. Reading the
-/// whole graph takes several times its size in memory, so it happens here, and that memory goes when
-/// this process ends instead of staying in the app. `--cache <folder>` puts the index elsewhere, for checks.
-func runAfterRebuild(_ command: String) -> Never {
-    // The folder exactly as Graphitree passes it: the index's name comes from this path.
-    let given = options["--graph"].map { URL(fileURLWithPath: $0) }
-    let exact = given.flatMap { FileManager.default.fileExists(atPath: $0.appendingPathComponent("graph.json").path) ? $0 : nil }
-    guard let out = exact ?? GraphLocator.outDirectory(explicit: options["--graph"]) else {
-        fail("couldn't find a graph. Run this inside a folder Graphitree maps, or pass --graph <folder>.")
-    }
-    if command == "slices" {
-        if let failure = GraphSlicing.writeAll(outDirectory: out) { fail(failure) }
-        print("Cut the folder graphs and separate graphs again.")
-        exit(0)
+/// `graphitree index`: refreshes every project, or the one that's named, as Graphitree does when its
+/// window opens.
+func runIndex() -> Never {
+    guard let out = GraphLocator.outDirectory(explicit: options["--graph"]) else { fail(noFolder) }
+    guard let program = CodegraphSetup.installed() else { fail("codegraph isn't installed yet. Open Graphitree to install it.") }
+    var round = RefreshRound(source: GraphSource(outDirectory: out), program: program, cacheDirectory: AppSupport.indexes, locks: AppSupport.locks)
+    var hasFailed = false
+    round.onEach = { project, result in
+        print(RefreshRound.line(project, result))
+        // Printed as it goes, also into a file or a pipe.
+        fflush(stdout)
+        switch result {
+        case .failed, .old: hasFailed = true
+        case .ready, .noCode, .stillIndexing: break
+        }
     }
     do {
-        let cache = try options["--cache"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? GraphIndex.defaultCacheDirectory()
-        let built = try GraphIndex.prepare(source: GraphSource(outDirectory: out), cacheDirectory: cache)
-        print(built ? "Built the index." : "The index was already up to date.")
+        try round.run(options["--project"] ?? (text.isEmpty ? nil : text), rebuild: flags.contains("--rebuild"))
     } catch {
         fail(error.localizedDescription)
     }
-    exit(0)
+    exit(hasFailed ? 1 : 0)
 }
 
 /// `graphitree uninstall`: the same uninstall as Graphitree › Uninstall Graphitree…, for when the
@@ -177,11 +176,11 @@ func runUninstall() -> Never {
 
 if command == "backup" { runBackup() }
 if command == "background" { runBackground() }
-if command == "index" || command == "slices" { runAfterRebuild(command) }
+if command == "index" { runIndex() }
 if command == "uninstall" { runUninstall() }
 
 guard let out = GraphLocator.outDirectory(explicit: options["--graph"]) else {
-    fail("couldn't find a graph. Open one in Graphitree, run this inside a folder Graphitree maps, or pass --graph <folder>.")
+    fail(noFolder)
 }
 let source = GraphSource(outDirectory: out)
 var tools = GraphitreeTools(source: source, cwd: FileManager.default.currentDirectoryPath)

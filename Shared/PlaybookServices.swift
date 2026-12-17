@@ -226,6 +226,8 @@ enum PlaybookBackupStore {
     private static func key(_ outDirectory: URL) -> String { "playbookBackup:" + outDirectory.standardizedFileURL.path }
     static let legacyClaimedKey = "playbookBackupLegacyClaimed"
 
+    static func isSaved(for outDirectory: URL, defaults: UserDefaults = .standard) -> Bool { defaults.data(forKey: key(outDirectory)) != nil }
+
     /// This graph's settings. Versions before per-graph settings kept one set for every graph:
     /// the first graph to ask takes it over, and the check before each push catches a wrong guess.
     static func load(for outDirectory: URL, defaults: UserDefaults = .standard) -> PlaybookBackupSettings {

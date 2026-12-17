@@ -115,7 +115,8 @@ struct ProjectIndex: Sendable {
     private func run(_ arguments: [String], by deadline: Date) throws -> [String] {
         let run: CodegraphRun
         do { run = try program.run(arguments, folder, max(0, deadline.timeIntervalSinceNow)) } catch {
-            throw Ended(refresh: old(why: Self.couldNot) ?? .failed(error.localizedDescription))
+            let why = error.localizedDescription
+            throw Ended(refresh: old(why: why.hasSuffix(".") ? String(why.dropLast()) : why) ?? .failed(why))
         }
         if run.isStillRunning {
             try? Data().write(to: file(Self.leftRunning), options: .atomic)
@@ -123,12 +124,11 @@ struct ProjectIndex: Sendable {
         }
         let found = look()
         if case .success(let files) = found, run.status == 0, !run.timedOut { return files }
-        if let old = old(why: run.timedOut ? Self.tookTooLong : Self.couldNot) { throw Ended(refresh: old) }
+        if let old = old(why: run.timedOut ? Self.tookTooLong : run.lastLine.map { "codegraph said “\($0)”" } ?? "codegraph couldn't update it") { throw Ended(refresh: old) }
         if found == .failure(.unfinished), isLeftRunning { throw Ended(refresh: .stillIndexing) }
         throw Ended(refresh: .failed(Self.reason(run, found)))
     }
 
-    private static let couldNot = "codegraph couldn't update it"
     static let tookTooLong = "it took too long"
 
     /// The last index, where it opens and is known to have worked.
@@ -139,13 +139,10 @@ struct ProjectIndex: Sendable {
 
     /// Why there's no index to read after a run: codegraph's own last line, unless it said it worked.
     private static func reason(_ run: CodegraphRun, _ found: Result<[String], ProjectDatabase.Problem>) -> String {
-        if case .failure(.otherLayout(let layout)) = found {
-            return "codegraph wrote its index in layout \(layout), which this version of Graphitree can't read."
-        }
+        if case .failure(let problem) = found, case .otherLayout = problem { return problem.localizedDescription }
         if run.timedOut { return "codegraph took too long, so it was stopped." }
         if run.status == 0 { return "codegraph finished, but the index here can't be read." }
-        let lines = (run.output + "\n" + run.errors).components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
-        return lines.last { !$0.isEmpty } ?? "codegraph stopped without saying why."
+        return run.lastLine ?? "codegraph stopped without saying why."
     }
 
     // MARK: One at a time
@@ -235,6 +232,9 @@ extension ProjectIndex {
     private static let author = "Written by Graphitree"
     private var settingsURL: URL { folder.appendingPathComponent(Self.settingsName) }
     private var settings: Settings { Self.settings(in: folder) }
+
+    /// Whether the repo has settings for codegraph that Graphitree didn't write.
+    static func hasOwnSettings(_ folder: URL) -> Bool { if case .theirs = settings(in: folder) { true } else { false } }
 
     private static func settings(in folder: URL) -> Settings {
         let url = folder.appendingPathComponent(settingsName)

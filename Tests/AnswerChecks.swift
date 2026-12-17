@@ -50,12 +50,15 @@ struct MadeUpRoot {
         try folder(path + "/.git")
     }
 
-    /// A git worktree of a repo, by the one file that says so.
+    /// A git worktree of a repo, by the two files that say so.
     @discardableResult
     func worktree(_ path: String, of repo: String) throws -> URL {
         let url = try folder(path)
         try folder(path + "/src")
-        try "gitdir: \(at(repo))/.git/worktrees/\(url.lastPathComponent)\n".write(to: url.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        let own = "\(at(repo))/.git/worktrees/\(url.lastPathComponent)"
+        try "gitdir: \(own)\n".write(to: url.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        // Its repo can be one that's gone.
+        if FileManager.default.fileExists(atPath: at(repo)) { try "../..\n".write(to: folder(own).appendingPathComponent("commondir"), atomically: true, encoding: .utf8) }
         return url
     }
 }
@@ -215,7 +218,7 @@ struct AnswerBench {
         Answers(source: made.source, cwd: made.at(cwd), program: isInstalled ? standIn.program : nil, cacheDirectory: cache, locks: locks)
     }
     func index(_ project: String) -> ProjectIndex { ProjectIndex(folder: URL(fileURLWithPath: made.at(project), isDirectory: true), program: standIn.program, locks: locks) }
-    func combined() throws -> GraphIndex { try GraphIndex.openCombined(source: made.source, cacheDirectory: cache) }
+    func combined(in other: URL? = nil) throws -> GraphIndex { try GraphIndex.openCombined(source: made.source, cacheDirectory: other ?? cache) }
 
     /// Says a project's last refresh was then.
     func date(_ project: String, _ date: Date) throws {
@@ -277,7 +280,7 @@ func askChecks() throws {
 
     standIn.fails[bench.made.at("work/shop")] = "disk is full"
     try bench.date("work/shop", anOldDate)
-    expectEqual(text("cart"), "This is from the index of 14 Dec 2026, 09:20. It couldn't be brought up to date: codegraph couldn't update it.\n\nmade-up answer", "an old index says how old it is")
+    expectEqual(text("cart"), "This is from the index of 14 Dec 2026, 09:20. It couldn't be brought up to date: codegraph said “Failed to sync: disk is full”.\n\nmade-up answer", "an old index says how old it is")
     standIn.answer = { _ in String(repeating: "x", count: 100) }
     check(text("cart", .init(budget: 1)).hasPrefix("This is from the index of 14 Dec 2026"), "and a budget doesn't cut that off")
     standIn.answer = { _ in "made-up answer" }
@@ -475,7 +478,7 @@ func affectedChecks() throws {
 
     try bench.date("work/shop", anOldDate)
     standIn.fails[shop] = "disk is full"
-    check(affected("add").hasPrefix("This is from the index of 14 Dec 2026, 09:20. It couldn't be brought up to date: codegraph couldn't update it.\n\nwork/shop: method Cart::add"), "an old index says how old it is here too")
+    check(affected("add").hasPrefix("This is from the index of 14 Dec 2026, 09:20. It couldn't be brought up to date: codegraph said “Failed to sync: disk is full”.\n\nwork/shop: method Cart::add"), "an old index says how old it is here too")
     check(affected("add", in: "work").hasSuffix("\n\nCouldn't be refreshed, so these may be behind: work/shop."), "also across projects")
     check(affected("nope", in: "work").hasSuffix("2 projects.\n\nCouldn't be refreshed, so these may be behind: work/shop."), "above all when nothing was found")
     expectEqual(affected("add", in: "home/notes"), "refused: home/notes has no code codegraph can read.", "what can't be asked says why")

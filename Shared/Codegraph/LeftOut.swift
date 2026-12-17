@@ -52,6 +52,62 @@ struct LeftOut: Codable, Equatable, Sendable {
     func isLeftOut(_ project: String) -> Bool {
         lines.contains { $0.pattern.isEmpty && ([project, Self.everyProject].contains($0.project) || project.hasPrefix($0.project + "/")) }
     }
+
+    /// Whether a line names exactly this project or folder of projects.
+    func names(_ project: String) -> Bool { lines.contains(Self.whole(project)) }
+
+    /// The line that leaves out all of a project, or of a folder of projects.
+    static func whole(_ project: String) -> Line { Line(project: project, pattern: "") }
+}
+
+// MARK: - Changing it
+
+extension LeftOut {
+    /// Something on the map as a line of the list: a project, or a folder or file inside one. The
+    /// path is from the graph's root, and a folder's ends in a slash.
+    static func line(for path: String, in source: GraphSource) -> Line {
+        let project = source.scheme.project(of: path)
+        let inside = source.scheme.singleRepoName == nil ? String(path.dropFirst(project.count + 1)) : path
+        return Line(project: project, pattern: inside.isEmpty ? "" : "/" + inside)
+    }
+
+    /// Adds lines and takes lines away. Gives the projects that have to be read again for it.
+    static func change(in source: GraphSource, adding: [Line] = [], removing: [Line] = []) throws -> [String] {
+        let before = try now(for: source)
+        var after = LeftOut(lines: before.lines.filter { !removing.contains($0) })
+        after.lines += unique(adding).filter { !after.lines.contains($0) }
+        guard after != before else { return [] }
+        try after.save(to: source.outDirectory)
+        try include(removing.filter(\.pattern.isEmpty).map(\.project), in: source.outDirectory)
+        return ProjectPlaces(source: source, leftOut: after).projects().filter { after.patterns(for: $0) != before.patterns(for: $0) || before.isLeftOut($0) }
+    }
+
+    /// Arrange keeps what it leaves out with the labels too, where it would go on being left out.
+    private static func include(_ projects: [String], in folder: URL) throws {
+        guard let saved = FolderFile.load(from: folder) else { return }
+        var map = saved
+        for index in map.folders.indices where projects.contains(map.folders[index].path) { map.folders[index].isIncluded = true }
+        map.placement = map.placement.filter { !$0.value.isLeftOut || !projects.contains($0.key) }
+        if map != saved { try FolderFile.save(map, to: folder) }
+    }
+
+    /// The list once a folder has moved: lines about it, or about what's in it, go with it.
+    func moving(_ old: String, to new: String) -> (list: LeftOut, count: Int) {
+        var moved = self, count = 0
+        for index in lines.indices {
+            guard let name = FolderMoves.renamed(lines[index].project, from: old, to: new) else { continue }
+            moved.lines[index].project = name
+            count += 1
+        }
+        return (moved, count)
+    }
+
+    /// The projects where what's left out is only hidden, on the map and in searches, because the
+    /// repo has codegraph settings of its own and Graphitree doesn't change those.
+    static func hiddenOnly(_ projects: [String], in source: GraphSource) -> [String] {
+        let places = ProjectPlaces(source: source, leftOut: LeftOut(lines: []))
+        return projects.filter { ProjectIndex.hasOwnSettings(places.folder(of: $0)) }
+    }
 }
 
 // MARK: - graphify's list

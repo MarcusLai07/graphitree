@@ -7,12 +7,21 @@ import GRDB
 /// worktree that's the main checkout, so its exit code says nothing about this folder. This only
 /// ever opens the folder it's given.
 final class ProjectDatabase {
-    enum Problem: Error, Equatable {
+    enum Problem: LocalizedError, Equatable {
         case missing
         case damaged
         /// Indexing was stopped halfway, is still going, or has the file locked.
         case unfinished
         case otherLayout(Int)
+
+        var errorDescription: String? {
+            switch self {
+            case .missing: "It has no index."
+            case .damaged: "Its index can't be read."
+            case .unfinished: "Its index isn't finished."
+            case .otherLayout(let layout): "codegraph wrote its index in layout \(layout), which this version of Graphitree can't read."
+            }
+        }
     }
 
     /// In place of codegraph's own `.codegraph`.

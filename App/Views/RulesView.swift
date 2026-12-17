@@ -20,12 +20,13 @@ struct CleanupRulesList: View {
             if !orphaned.isEmpty {
                 HStack {
                     Label(
-                        "\(orphaned.count) \(orphaned.count == 1 ? "rule matches" : "rules match") nothing in this graph, usually because files moved.",
+                        "\(orphaned.count) \(orphaned.count == 1 ? "rule matches" : "rules match") nothing in the index, usually because what it was about was renamed, removed or left out.",
                         systemImage: "exclamationmark.triangle"
                     )
                     .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Remove Those Rules") { model.undo(ruleIDs: orphaned.map(\.id)) }
+                    Button(orphaned.count == 1 ? "Remove That Rule" : "Remove Those Rules") { model.undo(ruleIDs: orphaned.map(\.id)) }
                         .buttonStyle(SoftButtonStyle())
                 }
             }

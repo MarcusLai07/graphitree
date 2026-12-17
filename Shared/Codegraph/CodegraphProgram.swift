@@ -9,6 +9,12 @@ struct CodegraphRun: Sendable {
     var timedOut: Bool
     /// It's a first index that went past its limit, and it carries on by itself.
     var isStillRunning: Bool
+
+    /// The last thing it said, without the cross codegraph puts before what went wrong.
+    var lastLine: String? {
+        let lines = (output + "\n" + errors).components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        return lines.last { !$0.isEmpty }.map { $0.hasPrefix("✗ ") ? String($0.dropFirst(2)) : $0 }
+    }
 }
 
 /// How Graphitree runs codegraph. The checks swap in a stand-in.
