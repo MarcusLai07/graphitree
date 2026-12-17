@@ -185,7 +185,7 @@ enum Seeds {
         var survey = Survey()
         guard let map else { return survey }
         let projectAreas = map.areasByProject
-        for project in MemoryCopy.projects(root: root, map: map) {
+        for project in ProjectPlaces.projects(root: root, map: map) {
             let full = (root as NSString).appendingPathComponent(project)
             guard FolderScan.isRepo(full) else { continue }
             let folder = String(project.split(separator: "/").first ?? "")
@@ -653,7 +653,7 @@ extension Seeds {
         guard let map else { return [] }
         let areas = map.areasByProject
         var found: [FoundSkill] = []
-        for project in MemoryCopy.projects(root: root, map: map) {
+        for project in ProjectPlaces.projects(root: root, map: map) {
             let folder = String(project.split(separator: "/").first ?? "")
             guard let purpose = areas[project]?.purpose ?? map.label(folder)?.purpose,
                   !purpose.isDocs, purpose.id != FolderPurpose.reference.id, purpose.id != FolderPurpose.archive.id else { continue }

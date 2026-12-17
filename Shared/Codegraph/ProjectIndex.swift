@@ -245,8 +245,7 @@ extension ProjectIndex {
     }
 
     private static func isAny(_ files: [String], in patterns: [String]) -> Bool {
-        let globs = patterns.map(PathGlob.init)
-        return files.contains { file in globs.contains { $0.matches(file) } }
+        files.contains(where: LeftOut.matcher(patterns))
     }
 
     /// A `PathGlob` with a slash in it starts at the project's folder. git would take `gen/` for that

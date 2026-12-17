@@ -215,18 +215,24 @@ extension GraphIndex {
             try Row.fetchAll(db, sql: """
                 WITH words AS (SELECT value AS word FROM json_each(:words)),
                 found AS (
-                    SELECT id, label, source_file, source_location, project, noise_kind IS NOT NULL AS is_noise, degree,
+                    SELECT id, label, file_type, source_file, source_location, project, noise_kind IS NOT NULL AS is_noise, degree,
                         (SELECT COUNT(*) FROM words WHERE instr(label_key, word) > 0) AS in_label,
                         (SELECT COUNT(*) FROM words WHERE instr(label_key, word) = 0 AND instr(lower(source_file), word) > 0) AS in_path
                     FROM nodes WHERE hidden = 0 AND project IN (SELECT value FROM json_each(:projects))
                 )
-                SELECT id, label, source_file, source_location, project, is_noise FROM found WHERE in_label + in_path > 0
+                SELECT id, label, file_type, source_file, source_location, project, is_noise FROM found WHERE in_label + in_path > 0
                 ORDER BY in_label DESC, in_path DESC, is_noise, length(label), degree DESC, id LIMIT :limit
                 """, arguments: ["words": try list(words), "projects": try list(projects), "limit": limit]).map { row in
-                AnswerItem(id: row[0], nodeID: row[0], label: row[1], path: row[2], location: row[3] ?? "", project: row[4],
-                           isGenerated: row[5], isMissingFile: false, isHidden: false)
+                AnswerItem(id: row[0], nodeID: row[0], label: row[1], kind: row[2], path: row[3], location: row[4] ?? "", project: row[5],
+                           isGenerated: row[6], isMissingFile: false, isHidden: false)
             }
         }
+    }
+
+    /// Which of these items your cleanup hides.
+    func hiddenItems(among ids: Set<String>) throws -> Set<String> {
+        let list = String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
+        return try queue.read { try String.fetchSet($0, sql: "SELECT id FROM nodes WHERE hidden = 1 AND id IN (SELECT value FROM json_each(?))", arguments: [list]) }
     }
 
     /// The words worth looking for: three letters or more, each once, without the ones any question has.

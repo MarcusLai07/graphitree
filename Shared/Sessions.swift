@@ -124,12 +124,13 @@ enum SessionReader {
         return (content as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
     }
 
-    /// Nodes found by `graphify query`, or picks returned by `graphitree pick`.
+    /// What an answer says it found: `graphify query` in older sessions, or the `graphitree` command.
     static func foundCount(in output: String) -> Int {
         if let range = output.range(of: #"(\d+) nodes? found"#, options: .regularExpression) {
             return Int(output[range].split(separator: " ").first ?? "") ?? 0
         }
-        if output.contains("no pick for") || output.contains("Nothing matched") || output.contains("No matching") { return 0 }
+        let empty = ["no pick for", "Nothing matched", "No matching", "No relevant code found", "Nothing called ", "has a name or a path like that"]
+        if empty.contains(where: output.contains) { return 0 }
         return output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 1
     }
 

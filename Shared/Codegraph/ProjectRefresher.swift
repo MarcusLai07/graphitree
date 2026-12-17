@@ -72,11 +72,11 @@ struct ProjectRefresher {
             let database = try ProjectDatabase(folder: own.folder)
             guard try !database.files().isEmpty else { return try index.mark(project, .noCode, at: date) }
             // Before the items: see `stamp`.
-            let stamp = try database.stamp()
+            let stamp = try stamp(of: database, project)
             if try status(of: project)?.stamp == stamp {
                 try index.mark(project, .ready, at: date)
             } else {
-                try index.store(database.items(project: project), stamp: stamp, at: date, rules: rules, codegraphVersion: database.codegraphVersion())
+                try index.store(database.items(project: project).leavingOut(leftOut.patterns(for: project)), stamp: stamp, at: date, rules: rules, codegraphVersion: database.codegraphVersion())
             }
         } catch { markFailed(project) }
     }
@@ -88,8 +88,13 @@ struct ProjectRefresher {
         do {
             guard let status = try status(of: project) else { return false }
             let database = try ProjectDatabase(folder: own.folder)
-            return try status.state == .noCode ? database.files().isEmpty : status.stamp == database.stamp()
+            return try status.state == .noCode ? database.files().isEmpty : status.stamp == stamp(of: database, project)
         } catch { return false }
+    }
+
+    /// What's left out counts too: it can change without any file changing.
+    private func stamp(of database: ProjectDatabase, _ project: String) throws -> String {
+        try ([database.stamp()] + leftOut.patterns(for: project)).joined(separator: ", less ")
     }
 
     private func status(of project: String) throws -> ProjectStatus? {

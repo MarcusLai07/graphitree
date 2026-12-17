@@ -54,7 +54,7 @@ enum RepoPointer {
         }
         if hasCommand {
             lines.append("")
-            lines.append("On the owner's Mac, `graphitree pick <job>` finds the pick for a job and `graphitree ask \"<task>\"` searches the code knowledge graph\(graph == nil ? "" : " (this repo's graph only)").")
+            lines.append("On the owner's Mac, `graphitree pick <job>` finds the pick for a job and `graphitree ask \"<task>\"` finds the code involved in a task.")
         }
         lines.append(endMarker)
         return lines.joined(separator: "\n")

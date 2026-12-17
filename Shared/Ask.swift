@@ -72,6 +72,8 @@ struct AnswerItem: Identifiable, Equatable, Sendable {
     /// Nil when the node couldn't be matched to the index.
     let nodeID: String?
     let label: String
+    /// Such as `method`, or empty when the node couldn't be matched.
+    let kind: String
     let path: String
     let location: String
     let project: String
@@ -144,7 +146,7 @@ extension GraphIndex {
             var matched = Set<String>()
             for (index, node) in answer.nodes.enumerated() {
                 let row = try Row.fetchOne(db, sql: """
-                    SELECT n.id, n.project, n.noise_kind, n.hidden, COALESCE(f.is_missing, 0) FROM nodes n
+                    SELECT n.id, n.project, n.noise_kind, n.hidden, COALESCE(f.is_missing, 0), n.file_type FROM nodes n
                     LEFT JOIN files f ON f.path = n.source_file
                     WHERE n.label = ? AND n.source_file = ?
                     ORDER BY COALESCE(n.source_location, '') = ? DESC LIMIT 1
@@ -156,6 +158,7 @@ extension GraphIndex {
                     id: nodeID ?? "unmatched:\(index)",
                     nodeID: nodeID,
                     label: node.label,
+                    kind: row?[5] ?? "",
                     path: node.path,
                     location: node.location,
                     project: row?[1] ?? (node.path.isEmpty ? SourcePath.noProject : source.scheme.project(of: node.path)),

@@ -134,15 +134,10 @@ func memoryChecks() throws {
     try folder(".git")
     check(!MemoryCopy.canCopy(root: root), "memory: not offered for a root that's a git repo")
 
-    // The folder's label, the move warning and the guide.
+    // The folder's label.
     let suggested = FolderScan.suggestedLabel(for: FolderInfo(path: MemoryCopy.graphFolder, repo: nil, children: [], lastActive: nil))
     expectEqual(suggested.purpose, .notes, "memory: its folder is labelled as notes")
     expectEqual(suggested.name, "AI memory", "memory: its folder's name")
-    var inputs = AgentGuide.Inputs(root: "/r", graphPath: "/r/graphify-out/graph.json", isCleanGraph: false, builtAt: .now, visibleNodes: 1, projects: [], otherProjects: 0, traps: [], generatedAt: .now)
-    check(!AgentGuide.text(inputs).contains("Before you research a problem"), "guide: no memory section while it isn't in the graph")
-    inputs.memoryProject = MemoryCopy.graphFolder
-    let guide = AgentGuide.text(inputs)
-    check(guide.contains("## Before you research a problem") && guide.contains("as the `ai-memory` project"), "guide: tells AI tools to ask the graph before researching")
 }
 
 // Notes from a place that matches nothing now: a project moved by hand, one Graphitree moved, and
@@ -178,7 +173,7 @@ func memoryMoveChecks() throws {
         FolderLabel(path: "personal", purpose: .personal, holdsProjects: true),
         FolderLabel(path: "work", purpose: .work, holdsProjects: true),
     ]
-    expectEqual(MemoryCopy.projects(root: root, map: map),
+    expectEqual(ProjectPlaces.projects(root: root, map: map),
                 ["docs-site", "personal/ledger", "personal/shared", "work/kiln", "work/orders", "work/orders-app", "work/shared"],
                 "memory places: projects to pick from leave out Graphitree's folders, graphify's and left-out ones")
 

@@ -12,25 +12,25 @@ graphitree: your code knowledge base and playbook, for you and your AI tools.
   graphitree playbook              The whole playbook
   graphitree workflow              The owner's workflow: stations, gates and the skills to use
       --setup                      How to set up the repo you're in for it, with the owner
-  graphitree ask "<question>"      The code involved in a task. Inside a labelled folder, asks
-                                   that folder's graph
-      --all                        Ask the whole graph
-      --in <graph>                 Ask one of your separate graphs, such as --in Work. Inside a
-                                   project, its own graph is used anyway
-      --folder <name>              Ask one folder's graph
-      --budget <tokens>            How much to return
-  graphitree affected "<name>"     What depends on a function, class or file
+  graphitree ask "<question>"      The code involved in a task, from the project or git worktree
+                                   you're in. Elsewhere, names and places across projects
+      --project <name>             Ask one project, such as --project shop
+      --folder <name>              Look across one main folder
+      --in <graph>                 Look across one of your separate graphs, such as --in Work
+      --all                        Look across every project
+      --budget <tokens>            About how much to return
+  graphitree affected "<name>"     Where a function, class or file is used, such as Cart.add. Takes
+                                   the same options
   graphitree folders               What each main folder is for
   graphitree guide                 The agent guide
-  graphitree where                 Which graph and folder graph would be used from here
+  graphitree where                 What a question asked here would be about
   graphitree mcp                   Graphitree's MCP server, on stdin and stdout
   graphitree backup [graph]        Back up this knowledge base's graphs as set in Graphitree's
                                    Back Up, or one graph by name
       --if-due                     Only backups whose schedule says they're due
       --dry-run                    Say what would be saved, and write nothing
       --scheduled                  Every knowledge base's due backups
-  graphitree background            What Graphitree's background job runs: `graphify update`
-                                   with --update <root>, then every due backup
+  graphitree background            What Graphitree's background job runs: every due backup
   graphitree index                 What Graphitree runs after a rebuild: brings its index of the
                                    graph up to date, in this short-lived process
   graphitree slices                Cuts the folder graphs and separate graphs again, as Graphitree
@@ -51,7 +51,7 @@ var index = 0
 while index < arguments.count {
     let argument = arguments[index]
     switch argument {
-    case "--graph", "--folder", "--budget", "--update", "--in", "--cache":
+    case "--graph", "--project", "--folder", "--budget", "--update", "--in", "--cache":
         guard index + 1 < arguments.count else {
             FileHandle.standardError.write(Data("\(argument) needs a value.\n".utf8))
             exit(2)
@@ -113,47 +113,12 @@ func runBackup() -> Never {
     exit(lines.contains(where: \.failed) ? 1 : 0)
 }
 
-/// `graphitree background`: the background job. Skips the run while graphify is busy, updates the
-/// graph when asked, then runs every due backup. Running here rather than in a shell means macOS
-/// asks for Documents access for Graphitree's command.
+/// `graphitree background`: the background job, which runs every due backup. Running here rather than
+/// in a shell means macOS asks for Documents access for Graphitree's command. Jobs set up by earlier
+/// versions pass `--update <root>`, which no longer does anything: a project is brought up to date
+/// when it's asked about.
 func runBackground() -> Never {
     let stamp = { () -> String in ISO8601DateFormatter().string(from: Date()) }
-    guard !BackupJob.graphifyIsBusy() else {
-        print("\(stamp()) graphify is already building, so this run is skipped.")
-        exit(0)
-    }
-    if let root = options["--update"] {
-        if let graphify = GraphRebuilder.locateGraphify() {
-            print("\(stamp()) graphify update \(root)")
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: graphify)
-            process.arguments = ["update", root]
-            process.currentDirectoryURL = URL(fileURLWithPath: root)
-            // Nobody waits on the background job: the efficiency cores and throttled disk will do.
-            process.qualityOfService = .background
-            process.standardOutput = FileHandle.standardOutput
-            process.standardError = FileHandle.standardError
-            do {
-                try process.run()
-                process.waitUntilExit()
-                print("\(stamp()) graphify finished with exit \(process.terminationStatus)")
-                // AI tools ask the folder slices and separate graphs, so they follow the new graph.
-                let out = URL(fileURLWithPath: root).appendingPathComponent("graphify-out")
-                if process.terminationStatus == 0, FileManager.default.fileExists(atPath: out.appendingPathComponent(FolderFile.fileName).path) {
-                    if let failure = GraphSlicing.writeAll(outDirectory: out) {
-                        print("\(stamp()) Cutting the graph: \(failure)")
-                    } else {
-                        print("\(stamp()) Cut the folder graphs and separate graphs again.")
-                    }
-                }
-            } catch {
-                print("\(stamp()) graphify couldn't start: \(error.localizedDescription)")
-            }
-        } else {
-            print("\(stamp()) graphify isn't installed, so the graph wasn't updated.")
-        }
-    }
-    // A failed update still lets backups run: one set to "daily" doesn't need a new graph.
     let lines = BackupJob.runScheduled(confirmed: BackupJob.confirmedLogins(), waitsForGraphify: false) { print("\(stamp()) \($0)") }
     for line in lines { print("\(stamp()) \(line.graph): \(line.failed ? "failed. " : "")\(line.message)") }
     exit(lines.contains(where: \.failed) ? 1 : 0)
@@ -222,6 +187,8 @@ let source = GraphSource(outDirectory: out)
 var tools = GraphitreeTools(source: source, cwd: FileManager.default.currentDirectoryPath)
 tools.usageLog = UsageLog.isEnabled ? UsageLog.url : nil
 if command == "mcp" { tools.via = "mcp" }
+if let budget = options["--budget"], Int(budget) == nil { fail("--budget needs a number, such as 2000") }
+let asked = AskOptions(project: options["--project"], folder: options["--folder"], graph: options["--in"], all: flags.contains("--all"), budget: options["--budget"].flatMap(Int.init))
 
 do {
     switch command {
@@ -238,10 +205,10 @@ do {
         print(flags.contains("--setup") ? tools.workflowSetup() : tools.workflow(), terminator: "")
     case "ask":
         guard !text.isEmpty else { fail("ask a question, such as: graphitree ask \"where are payments handled\"") }
-        print(try tools.ask(text, folder: options["--folder"], graph: options["--in"], wholeGraph: flags.contains("--all"), ignoresCuts: flags.contains("--all"), budget: options["--budget"].flatMap(Int.init)))
+        print(try tools.ask(text, asked))
     case "affected":
         guard !text.isEmpty else { fail("name a function, class or file") }
-        print(try tools.affected(text, folder: options["--folder"], graph: options["--in"], ignoresCuts: flags.contains("--all")))
+        print(try tools.affected(text, asked))
     case "folders":
         print(tools.folders())
     case "guide":
@@ -249,15 +216,9 @@ do {
         guard let content = try? String(contentsOf: guide, encoding: .utf8) else { fail("there's no guide yet. Write it from Graphitree's AI Models panel.") }
         print(content, terminator: "")
     case "where":
-        print("Graph: \(AgentGuide.abbreviate(source.graphURL.path))")
-        print("Root: \(AgentGuide.abbreviate(source.rootPath))")
-        if let cut = GraphCuts.entry(for: FileManager.default.currentDirectoryPath, source: source) {
-            print("Here: the \(cut.name) graph, kept apart from your others, so questions go to \(AgentGuide.abbreviate(GraphCuts.url(of: cut, outDirectory: out).path))")
-        } else if let slice = GraphLocator.slice(for: FileManager.default.currentDirectoryPath, source: source) {
-            print("Here: the \(slice.folder)/ folder, so questions go to \(AgentGuide.abbreviate(slice.path))")
-        } else {
-            print("Here: questions go to the whole graph")
-        }
+        print("Graphitree's folder: \(AgentGuide.abbreviate(out.path))")
+        print("Projects under: \(AgentGuide.abbreviate(source.rootPath))")
+        print(try tools.about(asked))
     case "mcp":
         MCPServer(tools: tools).run()
     default:

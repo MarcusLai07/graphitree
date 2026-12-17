@@ -644,6 +644,11 @@ enum CommandLineTool {
 
     static func isInstalled(home: String) -> Bool { FileManager.default.isExecutableFile(atPath: linkPath(home: home)) }
 
+    /// How to run it from a shell: by name once it's linked, else the app's own copy by its path.
+    static func shellCommand(home: String, bundled: String? = bundledPath) -> String? {
+        isInstalled(home: home) ? commandName : bundled.map { "\"\($0)\"" }
+    }
+
     /// Links the command. Never replaces a real file someone else put there.
     static func link(to target: String, home: String) throws {
         let fileManager = FileManager.default

@@ -247,7 +247,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--guide" {
     defer { try? FileManager.default.removeItem(at: cache) }
     let workspace = try openRealWorkspace(CommandLine.arguments[2], cache: cache)
     let snapshot = try workspace.snapshot()
-    print(try workspace.agentGuideText(findings: snapshot.findings, overview: snapshot.overview, clean: snapshot.clean))
+    print(try workspace.agentGuideText(findings: snapshot.findings, overview: snapshot.overview))
     exit(0)
 }
 
@@ -266,7 +266,7 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--apply-playbo
     defer { try? FileManager.default.removeItem(at: cache) }
     let workspace = try openRealWorkspace(CommandLine.arguments[3], cache: cache)
     let snapshot = try workspace.snapshot()
-    try workspace.writeAgentGuide(try workspace.agentGuideText(findings: snapshot.findings, overview: snapshot.overview, clean: snapshot.clean))
+    try workspace.writeAgentGuide(try workspace.agentGuideText(findings: snapshot.findings, overview: snapshot.overview))
     print("saved \(playbook.libraries.count) libraries and rewrote \(AgentGuide.fileName)")
     exit(0)
 }
@@ -524,9 +524,9 @@ func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ name: String) {
 /// ~/Library/Preferences.
 var checkSuites: [String] = []
 
-// `--codegraph <program>` tries the real codegraph on made-up repos: see Tests/RealCodegraph.swift.
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--codegraph" {
-    try realCodegraphChecks(CommandLine.arguments[2])
+// `--codegraph <program> [samples.md]` tries the real codegraph on made-up repos: see Tests/RealCodegraph.swift.
+if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--codegraph" {
+    try realCodegraphChecks(CommandLine.arguments[2], samples: CommandLine.arguments.dropFirst(3).first)
     print(failures == 0 ? "\nAll checks passed." : "\n\(failures) check(s) failed.")
     exit(failures == 0 ? 0 : 1)
 }
@@ -1083,22 +1083,13 @@ expectEqual(Set(repeatedScene.nodes.map(\.id)).count, repeatedScene.nodes.count,
 
 // The agent guide, and the pointers that lead each tool to it.
 let guideSnapshot = try sceneWorkspace.snapshot()
-let guide = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview, clean: .notWritten)
+let guide = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview)
 check(guide.contains("## Before you read or change code"), "the guide starts with the steps")
-check(guide.contains("graphify query \"<the task>\" --graph"), "the guide shows the query command")
-check(guide.contains("graph.json"), "without a clean graph, the guide queries graph.json")
+check(guide.contains("ask \"<the task>\"`") || guide.contains("Use Graphitree's MCP tools"), "the guide shows how to ask")
 check(guide.contains("**work/one**"), "the guide lists projects")
 check(guide.contains("`src/a.ts`") || guide.contains("`src/b.ts`"), "the guide names entry files inside the project")
 check(!guide.contains("`src/generated/User.ts`"), "generated files are never entry points")
-check(guide.contains("`json` in personal/two: 3 links from 1 other project"), "suspect hubs are listed as traps")
-let cleanGuide = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview, clean: .upToDate(.now))
-check(cleanGuide.contains("graph.clean.json"), "with an up-to-date clean graph, the guide queries it")
-check(guide.contains("--budget 1500`"), "without .graphifyrc, the guide asks for 1,500 tokens")
-let sceneRC = (sceneWorkspace.source.rootPath as NSString).appendingPathComponent(".graphifyrc")
-try "query_budget=1000\n".write(toFile: sceneRC, atomically: true, encoding: .utf8)
-let rcGuide = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview, clean: .notWritten)
-check(rcGuide.contains("--budget 1000`"), "the guide asks for the answer size saved in .graphifyrc")
-try? FileManager.default.removeItem(atPath: sceneRC)
+check(!guide.contains("`json` in personal/two"), "links between projects aren't a trap any more, because answers have none")
 
 expectEqual(AgentGuide.purpose(fromReadme: "# Title\n\n[![badge](x)](y)\n\nA **fast** tool for [planning](https://x) your week ahead.\n"), "A fast tool for planning your week ahead.", "README purpose skips headings and badges")
 expectEqual(AgentGuide.purpose(fromReadme: "# Only a title\n"), nil, "a README without a sentence has no purpose")
@@ -1430,7 +1421,7 @@ try? FileManager.default.removeItem(at: looseFolder)
 let playbookInGraph = (sceneWorkspace.source.outDirectory.path as NSString).appendingPathComponent(PlaybookFile.markdownName)
 check(!guide.contains("Before you build something new"), "without a playbook, the guide doesn't mention one")
 try "x".write(toFile: playbookInGraph, atomically: true, encoding: .utf8)
-let guideWithPlaybook = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview, clean: .notWritten)
+let guideWithPlaybook = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview)
 check(guideWithPlaybook.contains("## Before you build something new") && guideWithPlaybook.contains(PlaybookFile.markdownName), "with a playbook, the guide sends tools to it")
 try? FileManager.default.removeItem(atPath: playbookInGraph)
 
@@ -1617,9 +1608,8 @@ expectEqual(PlaybookFile.guideSummary(Playbook()), [], "an empty playbook adds n
 
 let sceneOut = sceneWorkspace.source.outDirectory
 try PlaybookFile.save(book, to: sceneOut)
-let guideWithPicks = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview, clean: .notWritten)
+let guideWithPicks = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview)
 check(guideWithPicks.contains("Use the owner's picks") && guideWithPicks.contains("- Toasts: Sonner"), "the guide carries the playbook's picks")
-check(!guideWithPicks.contains("The playbook is also in the graph"), "the guide doesn't claim the playbook is in a graph that lacks it")
 for name in [PlaybookFile.markdownName, PlaybookFile.jsonName] { try? FileManager.default.removeItem(at: sceneOut.appendingPathComponent(name)) }
 
 let copyRoot = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-copy-\(UUID().uuidString)").path
@@ -1908,12 +1898,11 @@ try FolderFile.save(FolderMap(folders: [
     FolderLabel(path: "personal", purpose: .personal, holdsProjects: true),
     FolderLabel(path: "demo", purpose: .reference, isIncluded: false),
 ]), to: guideOut)
-try FolderSlices.write(graph: sceneWorkspace.source.graphURL, outDirectory: guideOut, folders: ["work", "personal"])
-let guideWithFolders = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview, clean: .notWritten)
+let guideWithFolders = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview)
 check(guideWithFolders.contains("## Folders"), "labelled folders get a section in the guide")
-check(guideWithFolders.contains("- `work/` (Work): Client work for a shop. Each subfolder is a project. Graph: `"), "a folder's note, groups and slice are in the guide")
-check(guideWithFolders.contains("- `demo/` (Reference): Someone else's code. Read it for reference only") && guideWithFolders.contains("Left out of the graph."), "reference folders are explained and marked left out")
-for name in [FolderFile.fileName, FolderSlices.folderName] { try? FileManager.default.removeItem(at: guideOut.appendingPathComponent(name)) }
+check(guideWithFolders.contains("- `work/` (Work): Client work for a shop. Each subfolder is a project."), "a folder's note and what's in it are in the guide")
+check(guideWithFolders.contains("- `demo/` (Reference): Someone else's code. Read it for reference only") && guideWithFolders.contains("Left out of the index."), "reference folders are explained and marked left out")
+for name in [FolderFile.fileName] { try? FileManager.default.removeItem(at: guideOut.appendingPathComponent(name)) }
 // MARK: - Keeping fresh
 
 let pendingDocs = DocsEstimate(files: [
@@ -2112,9 +2101,6 @@ let missingArgument = server.handle(["jsonrpc": "2.0", "id": 4, "method": "tools
 expectEqual((missingArgument?["result"] as? [String: Any])?["isError"] as? Bool, true, "a missing argument is a tool error, not a crash")
 expectEqual((server.handle(["jsonrpc": "2.0", "id": 5, "method": "nope"])?["error"] as? [String: Any])?["code"] as? Int, -32601, "unknown methods are refused")
 check(server.handle(line: "not json")?.contains("-32700") == true, "bad JSON gets a parse error")
-check((try? graphitreeTools.graphPath(folder: "nowhere", wholeGraph: false)) == nil, "asking a folder with no graph explains itself")
-let wholeGraph = try graphitreeTools.graphPath(folder: nil, wholeGraph: true)
-check(wholeGraph == sceneWorkspace.source.graphURL.path || wholeGraph == sceneWorkspace.cleanURL.path, "without a folder, questions go to the whole graph, clean when it's current")
 for name in [PlaybookFile.markdownName, PlaybookFile.jsonName] { try? FileManager.default.removeItem(at: toolsOut.appendingPathComponent(name)) }
 
 let locatorRoot = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-locate-\(UUID().uuidString)")
@@ -2123,12 +2109,6 @@ try FileManager.default.createDirectory(at: locatorRoot.appendingPathComponent("
 try "{}".write(to: locatorRoot.appendingPathComponent("graphify-out/graph.json"), atomically: true, encoding: .utf8)
 expectEqual(GraphLocator.outDirectory(cwd: locatorRoot.appendingPathComponent("work/app/src").path)?.standardizedFileURL, locatorRoot.appendingPathComponent("graphify-out").standardizedFileURL, "the nearest graph above the working folder is used")
 expectEqual(GraphLocator.outDirectory(explicit: locatorRoot.path)?.standardizedFileURL, locatorRoot.appendingPathComponent("graphify-out").standardizedFileURL, "--graph accepts the folder that holds graphify-out")
-try FolderFile.save(FolderMap(folders: [FolderLabel(path: "work", purpose: .work, holdsProjects: true)]), to: locatorRoot.appendingPathComponent("graphify-out"))
-try FileManager.default.createDirectory(at: locatorRoot.appendingPathComponent("graphify-out/folders"), withIntermediateDirectories: true)
-try "{}".write(to: locatorRoot.appendingPathComponent("graphify-out/folders/work.json"), atomically: true, encoding: .utf8)
-let locatedSource = GraphSource(outDirectory: locatorRoot.appendingPathComponent("graphify-out"))
-expectEqual(GraphLocator.slice(for: locatorRoot.appendingPathComponent("work/app").path, source: locatedSource)?.folder, "work", "inside a labelled folder, its slice is used")
-check(GraphLocator.slice(for: locatorRoot.path, source: locatedSource) == nil, "at the root, the whole graph is used")
 try? FileManager.default.removeItem(at: locatorRoot)
 
 let commandHome = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-cmd-\(UUID().uuidString)").path
@@ -2142,12 +2122,12 @@ try "#!/bin/sh\n".write(toFile: CommandLineTool.linkPath(home: commandHome), ato
 check((try? CommandLineTool.link(to: "/x/graphitree-cli", home: commandHome)) == nil, "someone else's graphitree command is never replaced")
 try? FileManager.default.removeItem(atPath: commandHome)
 
-var commandGuide = AgentGuide.Inputs(root: "/r", graphPath: "/r/graphify-out/graph.json", isCleanGraph: false, builtAt: .now, visibleNodes: 1, projects: [], otherProjects: 0, traps: [], generatedAt: .now)
+var commandGuide = AgentGuide.Inputs(root: "/r", projects: [], otherProjects: 0, visibleItems: 1, traps: [], generatedAt: .now)
 commandGuide.playbookPath = "/r/graphify-out/PLAYBOOK.md"
 commandGuide.playbookSummary = ["- Toasts: Sonner"]
 check(!AgentGuide.text(commandGuide).contains("graphitree pick"), "without the command, the guide doesn't mention it")
-commandGuide.hasCommand = true
-check(AgentGuide.text(commandGuide).contains("`graphitree pick <job>`") && AgentGuide.text(commandGuide).contains("`graphitree ask \"<the task>\"`"), "with the command, the guide offers it")
+commandGuide.command = "graphitree"
+check(AgentGuide.text(commandGuide).contains("`graphitree pick <job>`"), "with the command, the guide offers it")
 check(AgentGuide.text(commandGuide).contains("Graphitree's MCP tools"), "the guide names Graphitree's MCP tools")
 
 // MARK: - Pointers in repos
@@ -2460,6 +2440,11 @@ try setupChecks()
 try databaseChecks()
 try projectIndexChecks()
 try projectRefresherChecks()
+try projectPlacesChecks()
+try leftOutNowChecks()
+try askChecks()
+try affectedChecks()
+try answerToolChecks()
 
 // MARK: - Uninstall
 

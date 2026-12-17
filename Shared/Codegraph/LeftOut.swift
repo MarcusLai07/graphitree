@@ -42,6 +42,12 @@ struct LeftOut: Codable, Equatable, Sendable {
         return lines.filter { [project, Self.everyProject].contains($0.project) && !$0.pattern.isEmpty && seen.insert($0.pattern).inserted }.map(\.pattern)
     }
 
+    /// Tells whether a file, from its project's folder, is in what patterns leave out.
+    static func matcher(_ patterns: [String]) -> (String) -> Bool {
+        let globs = patterns.map(PathGlob.init)
+        return { file in globs.contains { $0.matches(file) } }
+    }
+
     /// Whether the whole project is left out, by itself or with the folder it's in.
     func isLeftOut(_ project: String) -> Bool {
         lines.contains { $0.pattern.isEmpty && ([project, Self.everyProject].contains($0.project) || project.hasPrefix($0.project + "/")) }
@@ -51,6 +57,22 @@ struct LeftOut: Codable, Equatable, Sendable {
 // MARK: - graphify's list
 
 extension LeftOut {
+    /// What's left out now: Graphitree's own list, or graphify's until there is one, so that what
+    /// was left out before is never indexed.
+    static func now(for source: GraphSource) throws -> LeftOut {
+        let own = source.outDirectory.appendingPathComponent(fileName)
+        if FileManager.default.fileExists(atPath: own.path) {
+            guard let list = try? read(own) else { throw PlaybookError(message: "\(fileName) can't be read, so nothing is indexed until it's put right.") }
+            return list
+        }
+        let ignored = URL(fileURLWithPath: source.rootPath).appendingPathComponent(".graphifyignore")
+        guard FileManager.default.fileExists(atPath: ignored.path) else { return LeftOut(lines: []) }
+        let text = try String(contentsOf: ignored, encoding: .utf8)
+        guard let repo = source.scheme.singleRepoName else { return reading(graphifyIgnore: text, projects: ProjectPlaces.list(in: source)) }
+        // There the paths are from the repo, with no project in front.
+        return LeftOut(lines: reading(graphifyIgnore: text, projects: [""]).lines.map { Line(project: $0.project.isEmpty ? repo : $0.project, pattern: $0.pattern) })
+    }
+
     /// The lines of a `.graphifyignore`, which are from the graph's root, as ones about a project.
     /// A line that starts with `!` takes back an earlier one that says the same. Any other `!` line
     /// is dropped, because a `PathGlob` can't say it, so a little more is left out than before.

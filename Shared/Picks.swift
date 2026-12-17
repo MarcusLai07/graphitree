@@ -164,7 +164,7 @@ enum PlaybookPicks {
 
 // MARK: - Which graph
 
-/// Finds the graph a command or the MCP server should use, and the folder slice for where it runs.
+/// Finds the graph a command or the MCP server should use.
 enum GraphLocator {
     static let graphitreeDefaults = "com.marcuslai.Graphitree"
 
@@ -194,16 +194,5 @@ enum GraphLocator {
         }
         let fallback = home + "/Documents/GitHub/graphify-out"
         return hasGraph(fallback) ? URL(fileURLWithPath: fallback) : nil
-    }
-
-    /// The labelled main folder `cwd` sits in, when it has its own slice of the graph.
-    static func slice(for cwd: String, source: GraphSource) -> (folder: String, path: String)? {
-        let root = URL(fileURLWithPath: source.rootPath).standardizedFileURL.path + "/"
-        let here = URL(fileURLWithPath: cwd).standardizedFileURL.path + "/"
-        guard here.hasPrefix(root), let map = FolderFile.load(from: source.outDirectory) else { return nil }
-        let top = here.dropFirst(root.count).split(separator: "/").first.map(String.init) ?? ""
-        guard let label = map.label(top), label.isIncluded else { return nil }
-        let slice = FolderSlices.url(for: top, outDirectory: source.outDirectory).path
-        return FileManager.default.fileExists(atPath: slice) ? (top, slice) : nil
     }
 }

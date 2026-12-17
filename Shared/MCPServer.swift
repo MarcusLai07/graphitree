@@ -1,12 +1,16 @@
 import Foundation
 
 // What Graphitree answers for AI tools, through the `graphitree` command line or its MCP server: the
-// owner's picks by job, the stack, how they work, and questions to the graph or one folder's slice.
+// owner's picks by job, the stack, how they work, and questions about their code.
 
 struct GraphitreeTools {
     let source: GraphSource
-    /// Where the tool was started. Inside a labelled folder, questions go to that folder's slice.
+    /// Where the tool was started. Inside a project, questions are about that project.
     let cwd: String
+    /// Looked up for each question, because an MCP server can be running while it's installed.
+    var program: () -> CodegraphProgram? = { CodegraphSetup.installed() }
+    var cacheDirectory = AppSupport.indexes
+    var locks = AppSupport.locks
     /// `cli` or `mcp`, for the usage log.
     var via = "cli"
     /// Where questions are logged, or nil to log nothing. Insights read it.
@@ -80,90 +84,52 @@ struct GraphitreeTools {
     }
 
     func folders() -> String {
+        let places = ProjectPlaces(source: source, leftOut: (try? LeftOut.now(for: source)) ?? LeftOut(lines: []))
+        var unlabelled = places.projects()
         guard let map = FolderFile.load(from: source.outDirectory), !map.folders.isEmpty else {
-            return "The folders under \(AgentGuide.abbreviate(source.rootPath)) aren't labelled yet."
+            return "The folders under \(AgentGuide.abbreviate(source.rootPath)) aren't labelled yet. Projects: \(unlabelled.joined(separator: ", "))."
         }
         var text = map.folders.map { label in
+            let inside = unlabelled.filter { $0.hasPrefix(label.path + "/") }
+            unlabelled.removeAll { $0 == label.path || inside.contains($0) }
             var line = "- \(label.path)/ (\(label.purpose.title))"
             if !label.note.isEmpty { line += ": \(label.note)" }
-            if !label.isIncluded { line += " Left out of the graph." }
+            if !line.hasSuffix(".") { line += "." }
+            if !label.isIncluded { line += " Left out of the index." }
+            if !inside.isEmpty { line += " Projects: \(inside.map { $0.dropFirst(label.path.count + 1) }.joined(separator: ", "))." }
             return line
         }.joined(separator: "\n")
-        let cuts = GraphCuts.load(from: source.outDirectory)
-        if !cuts.isEmpty {
-            text += "\n\nThe owner keeps \(cuts.count) separate graphs. Questions asked inside a project go to its graph only:"
-            for cut in cuts {
-                let shown = cut.projects.prefix(6).joined(separator: ", ")
-                text += "\n- \(cut.name): \(cut.projects.count) project\(cut.projects.count == 1 ? "" : "s") (\(shown)\(cut.projects.count > 6 ? ", …" : ""))"
-            }
+        for project in unlabelled { text += "\n- \(project)/: not labelled yet." }
+        let graphs = places.graphs
+        if !graphs.isEmpty {
+            text += "\n\nThe owner keeps \(graphs.count) separate graphs. A question asked inside a project is about that project, and \"everywhere\" stays in its graph:"
+            for graph in graphs { text += "\n- \(graph.name): \(graph.projects.joined(separator: ", "))" }
         }
         return text
     }
 
-    /// The separate graph a question goes to: the one named, or the one this runs inside.
-    func cut(named name: String?, ignoresCuts: Bool) throws -> GraphCuts.Entry? {
-        if let name, !name.isEmpty {
-            guard let entry = GraphCuts.entry(named: name, outDirectory: source.outDirectory) else {
-                let names = GraphCuts.load(from: source.outDirectory).map(\.name)
-                throw PlaybookError(message: names.isEmpty ? "There's only one graph here." : "There's no graph called \(name). The graphs are \(names.joined(separator: ", ")).")
-            }
-            return entry
-        }
-        return ignoresCuts ? nil : GraphCuts.entry(for: cwd, source: source)
+    private var answers: Answers { Answers(source: source, cwd: cwd, program: program(), cacheDirectory: cacheDirectory, locks: locks) }
+
+    func ask(_ question: String, _ options: AskOptions) throws -> String {
+        let answer = try answers.ask(question, options)
+        log("ask", question, found: answer.found)
+        return answer.text
     }
 
-    /// The graph a question goes to: a named graph or folder slice, the separate graph this runs
-    /// inside, the folder slice for where this runs, the clean graph when it's current, or the raw graph.
-    func graphPath(folder: String?, wholeGraph: Bool, graph name: String? = nil, ignoresCuts: Bool = false) throws -> String {
-        if let entry = try cut(named: name, ignoresCuts: ignoresCuts || (folder?.isEmpty == false)) {
-            return GraphCuts.url(of: entry, outDirectory: source.outDirectory).path
-        }
-        if let folder, !folder.isEmpty {
-            let slice = FolderSlices.url(for: folder, outDirectory: source.outDirectory).path
-            guard FileManager.default.fileExists(atPath: slice) else {
-                throw PlaybookError(message: "There's no graph for the folder \(folder). Labelled folders get one when Graphitree saves labels or rebuilds.")
-            }
-            return slice
-        }
-        if !wholeGraph, let here = GraphLocator.slice(for: cwd, source: source) { return here.path }
-        let clean = source.outDirectory.appendingPathComponent("graph.clean.json").path
-        let fileManager = FileManager.default
-        if let cleanDate = (try? fileManager.attributesOfItem(atPath: clean))?[.modificationDate] as? Date,
-           let rawDate = (try? fileManager.attributesOfItem(atPath: source.graphURL.path))?[.modificationDate] as? Date,
-           cleanDate >= rawDate {
-            return clean
-        }
-        return source.graphURL.path
+    func affected(_ name: String, _ options: AskOptions) throws -> String {
+        let answer = try answers.affected(name, options)
+        log("affected", name, found: answer.found)
+        return answer.text
     }
 
-    var budget: Int {
-        let rc = (try? String(contentsOfFile: (source.rootPath as NSString).appendingPathComponent(".graphifyrc"), encoding: .utf8)) ?? ""
-        return RCFile.value(RCFile.budgetKey, in: rc).flatMap(Int.init) ?? AgentGuide.defaultBudget
-    }
-
-    func ask(_ question: String, folder: String? = nil, graph name: String? = nil, wholeGraph: Bool = false, ignoresCuts: Bool = false, budget: Int? = nil) throws -> String {
-        let graph = try graphPath(folder: folder, wholeGraph: wholeGraph, graph: name, ignoresCuts: ignoresCuts)
-        let output = try graphify(["query", question, "--graph", graph, "--budget", String(budget ?? self.budget)])
-        log("ask", question, found: SessionReader.foundCount(in: output))
-        return output
-    }
-
-    func affected(_ name: String, folder: String? = nil, graph graphName: String? = nil, ignoresCuts: Bool = false) throws -> String {
-        let graph = try graphPath(folder: folder, wholeGraph: folder == nil, graph: graphName, ignoresCuts: ignoresCuts)
-        let output = try graphify(["affected", name, "--graph", graph])
-        log("affected", name, found: output == "Nothing matched." ? 0 : 1)
-        return output
-    }
-
-    private func graphify(_ arguments: [String]) throws -> String {
-        guard let graphify = GraphRebuilder.locateGraphify() else { throw RebuildError.graphifyNotFound }
-        let result = try ProcessRunner.run(graphify, arguments, in: URL(fileURLWithPath: source.rootPath), timeout: 90)
-        let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard result.status == 0 else {
-            let errors = result.errors.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw PlaybookError(message: errors.isEmpty ? "graphify stopped with exit \(result.status)." : errors)
+    /// What a question asked here would be about.
+    func about(_ options: AskOptions) throws -> String {
+        switch try ProjectPlaces(source: source, leftOut: LeftOut.now(for: source)).scope(from: cwd, options) {
+        case .one(let project, _, let isWorktree):
+            return "A question here is about \(isWorktree ? "this worktree of " : "")\(project), and the answer comes with its code."
+        case .many(let projects):
+            return "A question here looks across \(projects.count) project\(projects.count == 1 ? "" : "s"), for names and places: \(projects.joined(separator: ", "))."
         }
-        return output.isEmpty ? "Nothing matched." : output
     }
 }
 
@@ -173,7 +139,7 @@ struct GraphitreeTools {
 final class MCPServer {
     static let supportedVersions = ["2025-06-18", "2025-03-26", "2024-11-05"]
     static let version = "0.1.0"
-    static let instructions = "Graphitree knows the owner's code knowledge base and playbook. Before adding a dependency or writing a component, call find_pick with the job, such as toasts, forms or a date picker, and use what it returns. Before reading code, call ask_graph to find the files that matter."
+    static let instructions = "Graphitree knows the owner's code knowledge base and playbook. Before adding a dependency or writing a component, call find_pick with the job, such as toasts, forms or a date picker, and use what it returns. Before reading code, call ask_graph: inside a project it answers with the code involved, and \"everywhere\" looks across projects. Before changing something, call what_depends_on."
 
     let tools: GraphitreeTools
 
@@ -188,14 +154,19 @@ final class MCPServer {
         tool("get_workflow", "The owner's workflow: the stations work moves through from an idea to production, what each is for, when work may leave it, its steps, and the skill to use there, plus whether work runs as one session or as a team, ways work gets on, paths back and which stations a task of each size goes through. Call it before starting a task in a repo that follows it.",
              ["setup": ("boolean", "Optional: true for how to set this repo up for the workflow together with the owner, once they've said yes to that.")], required: []),
         tool("read_playbook", "The owner's whole playbook as markdown: rules for AI tools, every library with when to use it, the stack and working notes.", [:], required: []),
-        tool("ask_graph", "Search the owner's code knowledge graph for the functions, classes and files involved in a question, each with its file and line. Read only what it names.",
+        tool("ask_graph", "Find the code involved in a question. Inside one project the answer comes with the source, file and line, as it is on disk now. Across projects it lists names and places.",
              ["question": ("string", "The task or question in your own words."),
-              "folder": ("string", "Optional: a labelled main folder, such as \"work\", to search only its slice of the graph."),
-              "graph": ("string", "Optional: one of the owner's separate graphs by name (list_folders names them). Inside a project, its own graph is used anyway.")], required: ["question"]),
-        tool("what_depends_on", "What depends on a function, class or file, before you change it.",
-             ["name": ("string", "The function, class or file name."),
+              "project": ("string", "Optional: a project by name, such as \"shop\", when you aren't working inside it. list_folders names them."),
+              "everywhere": ("boolean", "Optional: true to look across projects, in the same separate graph as the one you're in."),
+              "folder": ("string", "Optional: a main folder, such as \"work\", to look across the projects in it."),
+              "graph": ("string", "Optional: one of the owner's separate graphs by name, to look across its projects. list_folders names them."),
+              "budget": ("integer", "Optional: about how many tokens to answer in.")], required: ["question"]),
+        tool("what_depends_on", "Where a function, class or file is used, with file and line. Call it before you change one.",
+             ["name": ("string", "The function, class or file. A method can be written with its class, such as \"Cart.add\"."),
+              "project": ("string", "Optional: a project by name, when you aren't working inside it."),
+              "everywhere": ("boolean", "Optional: true to look in every project in the same separate graph. Each is its own answer: nothing is followed from one to another."),
               "graph": ("string", "Optional: one of the owner's separate graphs by name.")], required: ["name"]),
-        tool("list_folders", "What each main folder in the knowledge base is for, in the owner's words, and which are left out.", [:], required: []),
+        tool("list_folders", "What each main folder is for, in the owner's words, the projects in it, and what's left out.", [:], required: []),
     ]
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: (String, String)], required: [String]) -> [String: Any] {
@@ -211,7 +182,14 @@ final class MCPServer {
     }
 
     /// Answers one line. Notifications get no answer.
+    ///
+    /// Each has a pool of its own. Every program that's run leaves its pipes open until the pool is
+    /// emptied, and a server's own never is.
     func handle(line: String) -> String? {
+        autoreleasepool { answer(line) }
+    }
+
+    private func answer(_ line: String) -> String? {
         guard let data = line.data(using: .utf8), let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return Self.encode(["jsonrpc": "2.0", "id": NSNull(), "error": ["code": -32700, "message": "Parse error"]])
         }
@@ -253,6 +231,11 @@ final class MCPServer {
             let value = (arguments[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             return value?.isEmpty == false ? value : nil
         }
+        /// What a question is about. Any number will do as a budget, so it's kept to one that counts.
+        func options() -> AskOptions {
+            let budget = (arguments["budget"] as? NSNumber).map { Int(min(max($0.doubleValue, 0), 1_000_000)) }
+            return AskOptions(project: text("project"), folder: text("folder"), graph: text("graph"), everywhere: arguments["everywhere"] as? Bool == true, budget: budget)
+        }
         do {
             switch name {
             case "find_pick":
@@ -265,10 +248,10 @@ final class MCPServer {
             case "list_folders": return (tools.folders(), false)
             case "ask_graph":
                 guard let question = text("question") else { return ("Ask a question.", true) }
-                return (try tools.ask(question, folder: text("folder"), graph: text("graph"), wholeGraph: true), false)
+                return (try tools.ask(question, options()), false)
             case "what_depends_on":
                 guard let target = text("name") else { return ("Name a function, class or file.", true) }
-                return (try tools.affected(target, graph: text("graph")), false)
+                return (try tools.affected(target, options()), false)
             default:
                 return ("Graphitree has no tool called \(name).", true)
             }

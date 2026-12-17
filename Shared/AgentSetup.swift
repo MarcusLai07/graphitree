@@ -47,7 +47,7 @@ enum AgentSetup {
         """
         \(startMarker)
         ## Code knowledge base
-        A knowledge graph of the code under `\(AgentGuide.abbreviate(root))` is kept by Graphitree. Before exploring or changing code there, read `\(AgentGuide.abbreviate(guidePath))` and follow its steps: ask the graph first, then read only the files it names. It saves most of the tokens otherwise spent exploring.
+        Graphitree keeps an index of the code under `\(AgentGuide.abbreviate(root))`. Before exploring or changing code there, read `\(AgentGuide.abbreviate(guidePath))` and follow its steps: ask first, then read only what the answer doesn't show.
         \(endMarker)
         """
     }

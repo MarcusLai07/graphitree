@@ -122,7 +122,7 @@ enum MemoryCopy {
                 found = newPlace(of: rest, root: root, places: places, moves: moves)
             }
             guard let found else {
-                if candidates == nil { candidates = projects(root: root, map: map) }
+                if candidates == nil { candidates = ProjectPlaces.projects(root: root, map: map) }
                 let suggestion = suggestion(for: rest, among: candidates ?? [])
                 plan.unmatched.append(Notes(folderName: name, project: "", files: files, oldPlace: rest, suggestion: suggestion))
                 continue
@@ -142,7 +142,7 @@ enum MemoryCopy {
     /// Tries exact names first, then longer names, so `weather-widget` wins over `weather` + `widget`.
     static func resolve(_ rest: String, under base: String, depth: Int = 0) -> String? {
         guard depth < 8, !rest.isEmpty else { return nil }
-        let named = subfolders(of: base, hidden: true).map { (child: $0, name: folderName(for: $0)) }
+        let named = subfolders(of: base).map { (child: $0, name: folderName(for: $0)) }
         if let exact = named.first(where: { $0.name == rest }) { return exact.child }
         for candidate in named.filter({ rest.hasPrefix($0.name + "-") }).sorted(by: { $0.name.count > $1.name.count }) {
             let deeper = String(rest.dropFirst(candidate.name.count + 1))
@@ -177,23 +177,6 @@ enum MemoryCopy {
     }
 
     // MARK: Places that moved
-
-    /// The projects under the root that are in the graph, counted the way the graph counts them:
-    /// each folder inside one that holds projects, and each other main folder. Graphitree's own
-    /// folders, graphify's output and left-out folders aren't listed.
-    static func projects(root: String, map: FolderMap?) -> [String] {
-        let groups = groups(in: map)
-        let leftOut = leftOutFolders(root: root, map: map)
-        var found: [String] = []
-        for top in subfolders(of: root, hidden: false) where top != graphFolder && top != PlaybookFile.graphFolder && !top.hasPrefix("graphify-out") {
-            if groups.contains(top) {
-                found += subfolders(of: (root as NSString).appendingPathComponent(top), hidden: false).map { top + "/" + $0 }
-            } else {
-                found.append(top)
-            }
-        }
-        return found.filter { project in !leftOut.contains { ("/" + project + "/").hasPrefix($0) } }.sorted()
-    }
 
     /// A project whose folder name appears whole in the old place, so `work/shop-oms` for
     /// `shop-oms`, or for `old-shop-oms-docs`. The longest name wins. When two projects share it,
@@ -362,16 +345,15 @@ enum MemoryCopy {
 
     // MARK: Helpers
 
-    private static func groups(in map: FolderMap?) -> Set<String> {
+    static func groups(in map: FolderMap?) -> Set<String> {
         map.map { $0.groups.isEmpty ? SourcePath.defaultGroups : $0.groups } ?? SourcePath.defaultGroups
     }
 
-    /// Folder names directly inside `base`, sorted. Hidden ones only when asked, since sessions
-    /// can run in `.claude/worktrees/`.
-    private static func subfolders(of base: String, hidden: Bool) -> [String] {
+    /// Folder names directly inside `base`, sorted. Hidden ones too, since sessions can run in
+    /// `.claude/worktrees/`.
+    private static func subfolders(of base: String) -> [String] {
         let fileManager = FileManager.default
         return ((try? fileManager.contentsOfDirectory(atPath: base)) ?? []).filter { child in
-            guard hidden || !child.hasPrefix(".") else { return false }
             var isFolder: ObjCBool = false
             return fileManager.fileExists(atPath: (base as NSString).appendingPathComponent(child), isDirectory: &isFolder) && isFolder.boolValue
         }

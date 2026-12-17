@@ -156,69 +156,37 @@ final class Workspace: @unchecked Sendable {
     var guideURL: URL { source.outDirectory.appendingPathComponent(AgentGuide.fileName) }
     var playbookMarkdownPath: String { source.outDirectory.appendingPathComponent(PlaybookFile.markdownName).path }
 
-    /// The agent guide for this graph. It points agents at the clean graph once that's up to date.
-    func agentGuideText(findings: [Detector: [Finding]], overview: OverviewData, clean: CleanStatus, now: Date = .now) throws -> String {
-        let hubs = Set((findings[.crossProject] ?? []).map(\.anchor))
-        var (projects, others) = try index.guideProjects(excluding: hubs)
+    /// The agent guide: how to ask, then what's here.
+    func agentGuideText(findings: [Detector: [Finding]], overview: OverviewData, now: Date = .now) throws -> String {
+        var (projects, others) = try index.guideProjects(excluding: Set((findings[.crossProject] ?? []).map(\.anchor)))
         for index in projects.indices {
             projects[index].purpose = readmePurpose(of: projects[index].name)
         }
-        var isClean = false
-        if case .upToDate = clean { isClean = true }
-
-        var traps: [String] = []
-        for finding in ReviewQueue.ordered(findings[.crossProject] ?? []).prefix(6) {
-            traps.append("`\(finding.title)` in \(finding.project): \(finding.affects) \(finding.note.lowercased()), only because a name matches. Don't follow them across projects.")
-        }
-        for finding in ReviewQueue.ordered(findings[.generated] ?? []).prefix(4) where finding.count >= 100 {
-            traps.append("`\(finding.location)` is generated code (\(finding.affects)). Read what it's generated from instead.")
-        }
-        let rc = (try? String(contentsOfFile: (source.rootPath as NSString).appendingPathComponent(".graphifyrc"), encoding: .utf8)) ?? ""
-        let budget = RCFile.value(RCFile.budgetKey, in: rc).flatMap(Int.init) ?? AgentGuide.defaultBudget
-        if overview.nodesWithoutSource > 0 {
-            traps.append("Nodes with no source file, such as `ref_react`, stand for libraries. They join unrelated projects, so don't follow them from one project to another.")
+        let traps = ReviewQueue.ordered(findings[.generated] ?? []).prefix(4).filter { $0.count >= 100 }.map {
+            "`\($0.location)` is generated code (\($0.affects)). Read what it's generated from instead."
         }
         let hasPlaybook = FileManager.default.fileExists(atPath: playbookMarkdownPath)
-        let playbookNodes = hasPlaybook ? ((try? index.nodeCount(inProject: PlaybookFile.graphFolder)) ?? 0) : 0
-        let memoryNodes = (try? index.nodeCount(inProject: MemoryCopy.graphFolder)) ?? 0
+        let places = ProjectPlaces(source: source, leftOut: (try? LeftOut.now(for: source)) ?? LeftOut(lines: []))
         return AgentGuide.text(AgentGuide.Inputs(
             root: source.rootPath,
-            graphPath: isClean ? cleanURL.path : source.graphURL.path,
-            isCleanGraph: isClean,
-            builtAt: overview.builtAt,
-            visibleNodes: overview.visibleNodes,
             projects: projects,
             otherProjects: others,
-            traps: traps,
+            visibleItems: overview.visibleNodes,
+            traps: Array(traps),
             generatedAt: now,
-            queryBudget: budget,
             playbookPath: hasPlaybook ? playbookMarkdownPath : nil,
             playbookSummary: hasPlaybook ? PlaybookFile.guideSummary(PlaybookFile.load(from: source.outDirectory)) : [],
-            playbookProject: playbookNodes > 0 ? PlaybookFile.graphFolder : nil,
-            memoryProject: memoryNodes > 0 ? MemoryCopy.graphFolder : nil,
             folders: guideFolders(),
-            graphs: GraphCuts.load(from: source.outDirectory).compactMap { cut in
-                let url = GraphCuts.url(of: cut, outDirectory: source.outDirectory)
-                guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-                return GuideGraph(name: cut.name, path: url.path, projects: cut.projects, nodes: cut.nodes)
-            },
-            hasCommand: CommandLineTool.isInstalled(home: NSHomeDirectory())
+            graphs: places.graphs.map { GuideGraph(name: $0.name, projects: $0.projects) },
+            command: CommandLineTool.shellCommand(home: NSHomeDirectory())
         ))
     }
 
-    /// The person's folder labels, with each folder's slice when it exists.
+    /// The person's folder labels.
     private func guideFolders() -> [GuideFolder] {
         guard source.scheme.singleRepoName == nil, let map = FolderFile.load(from: source.outDirectory) else { return [] }
         return map.folders.map { label in
-            let slice = FolderSlices.url(for: label.path, outDirectory: source.outDirectory)
-            return GuideFolder(
-                path: label.path,
-                purpose: label.purpose,
-                note: label.note,
-                holdsProjects: label.holdsProjects,
-                isIncluded: label.isIncluded,
-                slicePath: FileManager.default.fileExists(atPath: slice.path) ? slice.path : nil
-            )
+            GuideFolder(path: label.path, purpose: label.purpose, note: label.note, holdsProjects: label.holdsProjects, isIncluded: label.isIncluded)
         }
     }
 

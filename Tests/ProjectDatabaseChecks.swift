@@ -92,6 +92,8 @@ func databaseChecks() throws {
     let usersOfAdd = ["method add at 12: checkout.ts imports at src/pay/checkout.ts:3, submitOrder calls at src/pay/checkout.ts:40, submitOrder calls at src/pay/checkout.ts:44"]
     expectEqual(try users("add"), usersOfAdd, "what uses a thing comes with file and line, in order")
     expectEqual(try users("Cart::add"), usersOfAdd, "its full name finds it too")
+    expectEqual(try users("Cart.add"), usersOfAdd, "with a dot as well, the way most languages write it")
+    expectEqual(try users("Cart.ad"), [], "but not a part of it")
     expectEqual(try ProjectDatabase(folder: shop).usersOf("formatPrice", project: "work/shop").first?.users.first?.id, "work/shop|src/pay/checkout.ts|function|submitOrder",
                 "a user has the id cleanup rules know it by")
     let usersOfCart = ["file cart.ts at 1: main.ts imports at main.ts:1, checkout.ts imports at src/pay/checkout.ts:3"]
@@ -295,7 +297,7 @@ func databaseChecks() throws {
     try index.apply(noRules)
     let both = ["home/notes", "work/shop"]
     let found = try index.searchItems("where do we add to the cart", in: ["work/shop"])
-    expectEqual(found.first, AnswerItem(id: add, nodeID: add, label: "add", path: "work/shop/src/cart/cart.ts", location: "L12", project: "work/shop", isGenerated: false, isMissingFile: false, isHidden: false),
+    expectEqual(found.first, AnswerItem(id: add, nodeID: add, label: "add", kind: "method", path: "work/shop/src/cart/cart.ts", location: "L12", project: "work/shop", isGenerated: false, isMissingFile: false, isHidden: false),
                 "a question finds items by its words")
     expectEqual(try index.searchItems("CART", in: both).map(\.label), ["Cart", "cart.ts", "getCart", "add", "total", "total", "vat.ts", "vatFor"],
                 "a word in the name counts for more than one in the path, and generated code comes after your own")

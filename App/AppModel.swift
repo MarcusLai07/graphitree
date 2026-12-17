@@ -358,14 +358,14 @@ final class AppModel {
 
     func agentGuideText() async -> String? {
         guard let snapshot else { return nil }
-        return await ask(nil) { try $0.agentGuideText(findings: snapshot.findings, overview: snapshot.overview, clean: snapshot.clean) }
+        return await ask(nil) { try $0.agentGuideText(findings: snapshot.findings, overview: snapshot.overview) }
     }
 
     /// Writes the guide. Returns an error message, or nil when it worked.
     func writeAgentGuide() async -> String? {
         guard let snapshot else { return "No graph is open." }
         return await ask("The guide couldn't be written.") { workspace -> String? in
-            let text = try workspace.agentGuideText(findings: snapshot.findings, overview: snapshot.overview, clean: snapshot.clean)
+            let text = try workspace.agentGuideText(findings: snapshot.findings, overview: snapshot.overview)
             try workspace.writeAgentGuide(text)
             return nil
         }
@@ -778,7 +778,7 @@ final class AppModel {
 
     /// The projects such notes can go to.
     func memoryProjects() -> [String] {
-        MemoryCopy.projects(root: graphRoot, map: folderMap())
+        ProjectPlaces.projects(root: graphRoot, map: folderMap())
     }
 
     /// Sends notes from `oldPlace` into `project`, or stops copying them when it's nil, then brings

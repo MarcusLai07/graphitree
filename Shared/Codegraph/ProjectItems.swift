@@ -35,4 +35,17 @@ struct ProjectItems: Equatable, Sendable {
         let id = [project, file, kind, name].joined(separator: "|")
         return copy > 1 ? "\(id)|\(copy)" : id
     }
+
+    /// Less what's in files these left-out patterns match. codegraph leaves them out by itself,
+    /// except where it can't be told: in a repo with settings of its own, or one that can't be written.
+    func leavingOut(_ patterns: [String]) -> ProjectItems {
+        guard !patterns.isEmpty else { return self }
+        let isOut = LeftOut.matcher(patterns)
+        var kept = self
+        kept.files.removeAll(where: isOut)
+        kept.items.removeAll { isOut($0.file) }
+        let ids = Set(kept.items.map(\.id))
+        kept.links.removeAll { !ids.contains($0.source) || !ids.contains($0.target) }
+        return kept
+    }
 }

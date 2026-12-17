@@ -6,7 +6,7 @@ import GRDB
 // stand-in can't notice a new one behaving differently. The program runs as the app runs it, with
 // tracking and update checks off.
 
-func realCodegraphChecks(_ path: String) throws {
+func realCodegraphChecks(_ path: String, samples: String? = nil) throws {
     let manager = FileManager.default
     let base = try checkFolder("real-codegraph")
     defer { try? manager.removeItem(at: base) }
@@ -262,6 +262,62 @@ func realCodegraphChecks(_ path: String) throws {
                 ["home/kite ready 1.6.7", "home/notes no code -", "work/shop ready 1.6.7", "work/till ready 1.6.7"], "which knows how each went")
     expectEqual(try combined.searchItems("where do we submit an order", in: ["work/shop", "home/kite"]).first?.label, "submitOrder", "a question across projects finds the right thing")
     expectEqual(try combined.queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM edges e JOIN nodes a ON a.id = e.source JOIN nodes b ON b.id = e.target WHERE a.project != b.project") }, 0, "and no link crosses projects")
+
+    // MARK: What people and AI tools get
+
+    try FolderFile.save(FolderMap(folders: [
+        FolderLabel(path: "work", purpose: .work, note: "Client work", holdsProjects: true),
+        FolderLabel(path: "home", purpose: .personal, holdsProjects: true),
+    ]), to: source.outDirectory)
+    var written = "# Sample answers\n\nFrom codegraph \(CodegraphSetup.version) and made-up repos: `work/shop` (TypeScript), `home/kite` (Swift), `home/notes` (Markdown only) and `work/till` (1,500 small files).\n"
+    /// What `graphitree <words>` prints in a folder, kept as a sample.
+    func graphitree(_ words: String, in folder: URL, _ work: (GraphitreeTools) throws -> String) -> String {
+        let tools = GraphitreeTools(source: source, cwd: folder.path, program: { program }, cacheDirectory: base.appendingPathComponent("cache", isDirectory: true), locks: locks)
+        let started = Date.now
+        let text: String
+        do { text = try work(tools) } catch { text = "graphitree: " + error.localizedDescription }
+        let time = String(format: "%.1f s", Date.now.timeIntervalSince(started))
+        let place = folder == root ? "the top folder" : "`" + folder.path.dropFirst(root.path.count + 1) + "`"
+        written += "\n## `graphitree \(words)`\n\nIn \(place), \(time), \(text.count.formatted()) characters.\n\n~~~~text\n\(text)\n~~~~\n"
+        return text
+    }
+    func ask(_ question: String, in folder: URL, _ flags: String = "", _ options: AskOptions = .init()) -> String {
+        graphitree("ask \"\(question)\"\(flags)", in: folder) { try $0.ask(question, options) }
+    }
+    func affected(_ name: String, in folder: URL, _ flags: String = "", _ options: AskOptions = .init()) -> String {
+        graphitree("affected \(name)\(flags)", in: folder) { try $0.affected(name, options) }
+    }
+
+    print("")
+    let priced = ask("how is the price of an order worked out", in: shop)
+    check(priced.contains("src/cart/cart.ts") && priced.contains("return formatPrice(price);"), "a question inside a project comes back with its code")
+    let saving = ask("what happens when the kite lands", in: kite)
+    check(saving.contains("store.save(\"landed\")"), "in Swift as well")
+    expectEqual(ask("where are my ideas", in: notes), "graphitree: home/notes has no code codegraph can read.", "a project with only Markdown says so")
+    check(ask("onlyInWorktree", in: worktree.appendingPathComponent("src")).contains("return 8;"), "a worktree answers from its own code")
+    expectEqual(ask("zebra quasar", in: shop).hasPrefix("No relevant code found"), true, "a question nothing matches says so")
+    let across = ask("where do we submit an order", in: root)
+    check(across.contains("work/shop\n  src/pay/checkout.ts:3  function  submitOrder\n"), "across projects it gives names and places")
+    check(ask("where do we submit an order", in: kite, " --project shop", .init(project: "shop")).contains("export function submitOrder"), "and a named project gives its code")
+
+    // Among files this alike, plain words can land on the wrong one. The name itself doesn't.
+    let inBig = ask("how does step 700 call the step before it", in: big)
+    check(inBig.count < 40_000, "a big project's answer keeps to a size of its own: \(inBig.count) characters")
+    check(ask("step700_2", in: big).contains("src/part700.ts"), "and a name finds its file among 1,500")
+
+    expectEqual(affected("Cart.add", in: shop), """
+        work/shop: method Cart::add, src/cart/cart.ts:6
+          src/pay/checkout.ts:4  submitOrder  calls
+        1 place.
+        """, "what uses a method")
+    check(affected("src/cart/cart.ts", in: shop).contains("  src/server.ts:2  server.ts  imports\n"), "or a file")
+    check(affected("Store", in: kite).contains("  Sources/Store.swift:5  FileStore  implements\n"), "or a protocol")
+    expectEqual(affected("FileStore.save", in: kite).hasSuffix("In Swift, some calls can be missed. Search for the name before you change it."), true, "with what Swift misses said")
+    expectEqual(affected("Basket", in: shop), "Nothing called Basket in work/shop.", "or nothing, when there's no such thing")
+    check(affected("step7_1", in: root, " --project till", .init(project: "till")).contains("step7_1  calls") , "in a big project as well")
+    _ = graphitree("where", in: shop) { try $0.about(.init()) }
+    _ = graphitree("folders", in: root) { $0.folders() }
+    if let samples { try written.write(toFile: samples, atomically: true, encoding: .utf8) }
 
     // MARK: How big, and how long
 

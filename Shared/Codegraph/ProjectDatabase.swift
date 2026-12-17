@@ -97,6 +97,8 @@ struct Use: Equatable, Sendable {
     }
 
     var item: ProjectItems.Item
+    /// `Cart::add`, or a file's path.
+    var fullName: String
     var users: [User]
 }
 
@@ -133,14 +135,19 @@ extension ProjectDatabase {
         }
     }
 
-    /// Each thing with that label, full name, path or file name, and what uses it. One that nothing
-    /// uses is listed too, so it isn't taken for a name that doesn't exist.
+    /// Each thing with that label, full name, path or file name, and what uses it. `Cart.add` is
+    /// read as codegraph's own `Cart::add`. One that nothing uses is listed too, so it isn't taken
+    /// for a name that doesn't exist.
     func usersOf(_ name: String, project: String) throws -> [Use] {
         try read { db in
             let contents = try Contents(db, project: project)
             // The map and searches show paths from the graph's root.
             let fullName = name.hasPrefix(project + "/") ? String(name.dropFirst(project.count + 1)) : name
-            let found = contents.items.indices.filter { contents.items[$0].label == name || contents.fullNames[$0] == fullName }
+            var found = contents.items.indices.filter { contents.items[$0].label == name || contents.fullNames[$0] == fullName }
+            if found.isEmpty {
+                let ownName = fullName.replacingOccurrences(of: ".", with: "::")
+                found = contents.items.indices.filter { contents.fullNames[$0] == ownName }
+            }
             guard !found.isEmpty else { return [] }
 
             var users = Dictionary(uniqueKeysWithValues: found.map { ($0, [Use.User]()) })
@@ -158,7 +165,7 @@ extension ProjectDatabase {
                 let sorted = (users[index] ?? []).sorted { ($0.file, $0.line, $0.label, $0.relation, $0.id) < ($1.file, $1.line, $1.label, $1.relation, $1.id) }
                 // Two calls on one line are one place to look, and so is importing two things.
                 let places = sorted.enumerated().filter { $0.offset == 0 || sorted[$0.offset - 1] != $0.element }.map(\.element)
-                return Use(item: contents.items[index], users: places)
+                return Use(item: contents.items[index], fullName: contents.fullNames[index], users: places)
             }
         }
     }
