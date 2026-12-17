@@ -8,15 +8,13 @@ struct GraphEntry: Identifiable, Hashable, Sendable {
     var id: String { outDirectory.path }
 }
 
-/// Finds every graphify output folder under a root, machine-wide graph first.
+/// Finds every folder Graphitree maps under a root, the machine-wide one first.
 enum GraphCatalog {
-    /// Graphs for folders the person mapped elsewhere, named after the folder.
+    /// Folders the person mapped elsewhere, named after the folder.
     static func mapped(_ roots: [String], excluding known: Set<String>) -> [GraphEntry] {
         roots.compactMap { root in
-            let out = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("graphify-out", isDirectory: true)
-            guard !known.contains(out.standardizedFileURL.path),
-                  let attributes = try? FileManager.default.attributesOfItem(atPath: out.appendingPathComponent("graph.json").path) else { return nil }
-            return GraphEntry(name: (root as NSString).lastPathComponent, outDirectory: out, modifiedAt: attributes[.modificationDate] as? Date ?? .distantPast)
+            guard let out = DataFolder.inside(URL(fileURLWithPath: root, isDirectory: true)), !known.contains(out.standardizedFileURL.path) else { return nil }
+            return entry((root as NSString).lastPathComponent, out)
         }
     }
 
@@ -26,28 +24,17 @@ enum GraphCatalog {
         let rootPath = root.standardizedFileURL.path
 
         func visit(_ directory: URL, depth: Int) {
-            guard depth <= maxDepth,
-                  let children = try? fileManager.contentsOfDirectory(
-                      at: directory,
-                      includingPropertiesForKeys: [.isDirectoryKey],
-                      options: [.skipsHiddenFiles]
-                  ) else { return }
+            guard depth <= maxDepth else { return }
+            if let out = DataFolder.inside(directory) {
+                let path = directory.standardizedFileURL.path
+                found.append(entry(path == rootPath ? "Machine-wide" : String(path.dropFirst(rootPath.count + 1)), out))
+            }
+            let children = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
             for child in children {
+                let name = child.lastPathComponent
                 guard (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true,
-                      child.lastPathComponent != "node_modules" else { continue }
-                if child.lastPathComponent == "graphify-out" {
-                    let graph = child.appendingPathComponent("graph.json")
-                    guard let attributes = try? fileManager.attributesOfItem(atPath: graph.path) else { continue }
-                    let parent = child.deletingLastPathComponent().standardizedFileURL.path
-                    let relative = parent == rootPath ? "" : String(parent.dropFirst(rootPath.count + 1))
-                    found.append(GraphEntry(
-                        name: relative.isEmpty ? "Machine-wide" : relative,
-                        outDirectory: child,
-                        modifiedAt: attributes[.modificationDate] as? Date ?? .distantPast
-                    ))
-                } else {
-                    visit(child, depth: depth + 1)
-                }
+                      name != "node_modules", !DataFolder.isOwnName(name) else { continue }
+                visit(child, depth: depth + 1)
             }
         }
 
@@ -56,5 +43,13 @@ enum GraphCatalog {
             if ($0.name == "Machine-wide") != ($1.name == "Machine-wide") { return $0.name == "Machine-wide" }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+    }
+
+    private static func entry(_ name: String, _ out: URL) -> GraphEntry {
+        // The graph's own date while there is one.
+        let dates = ["graph.json", ""].lazy.compactMap { file in
+            (try? FileManager.default.attributesOfItem(atPath: out.appendingPathComponent(file).path))?[.modificationDate] as? Date
+        }
+        return GraphEntry(name: name, outDirectory: out, modifiedAt: dates.first ?? .distantPast)
     }
 }

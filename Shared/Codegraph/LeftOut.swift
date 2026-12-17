@@ -68,27 +68,44 @@ extension LeftOut {
         let ignored = URL(fileURLWithPath: source.rootPath).appendingPathComponent(".graphifyignore")
         guard FileManager.default.fileExists(atPath: ignored.path) else { return LeftOut(lines: []) }
         let text = try String(contentsOf: ignored, encoding: .utf8)
-        guard let repo = source.scheme.singleRepoName else { return reading(graphifyIgnore: text, projects: ProjectPlaces.list(in: source)) }
+        return reading(graphifyIgnore: text, in: source).list
+    }
+
+    /// The lines of graphify's list that bring something back and have no match here.
+    static func notCarried(for source: GraphSource) -> [String] {
+        let ignored = URL(fileURLWithPath: source.rootPath).appendingPathComponent(".graphifyignore")
+        return (try? String(contentsOf: ignored, encoding: .utf8)).map { reading(graphifyIgnore: $0, in: source).dropped } ?? []
+    }
+
+    private static func reading(graphifyIgnore text: String, in source: GraphSource) -> (list: LeftOut, dropped: [String]) {
+        guard let repo = source.scheme.singleRepoName else { return sorting(graphifyIgnore: text, projects: ProjectPlaces.list(in: source)) }
         // There the paths are from the repo, with no project in front.
-        return LeftOut(lines: reading(graphifyIgnore: text, projects: [""]).lines.map { Line(project: $0.project.isEmpty ? repo : $0.project, pattern: $0.pattern) })
+        let found = sorting(graphifyIgnore: text, projects: [""])
+        return (LeftOut(lines: found.list.lines.map { Line(project: $0.project.isEmpty ? repo : $0.project, pattern: $0.pattern) }), found.dropped)
     }
 
     /// The lines of a `.graphifyignore`, which are from the graph's root, as ones about a project.
     /// A line that starts with `!` takes back an earlier one that says the same. Any other `!` line
     /// is dropped, because a `PathGlob` can't say it, so a little more is left out than before.
     static func reading(graphifyIgnore text: String, projects: [String]) -> LeftOut {
+        sorting(graphifyIgnore: text, projects: projects).list
+    }
+
+    private static func sorting(graphifyIgnore text: String, projects: [String]) -> (list: LeftOut, dropped: [String]) {
         var lines: [Line] = []
+        var dropped: [String] = []
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty, !line.hasPrefix("#") else { continue }
             if line.hasPrefix("!") {
                 let back = Self.lines(for: String(line.dropFirst()), projects: projects)
+                if !lines.contains(where: back.contains) { dropped.append(line) }
                 lines.removeAll { back.contains($0) }
             } else {
                 for new in Self.lines(for: line, projects: projects) where !lines.contains(new) { lines.append(new) }
             }
         }
-        return LeftOut(lines: lines)
+        return (LeftOut(lines: lines), dropped)
     }
 
     private static func lines(for ignored: String, projects: [String]) -> [Line] {

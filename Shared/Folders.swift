@@ -295,8 +295,8 @@ struct FolderScanResult: Equatable, Sendable {
 }
 
 enum FolderScan {
-    /// Never main folders: graphify's own output and installed packages.
-    static let skipped: Set<String> = ["graphify-out", "node_modules"]
+    /// Never main folders: Graphitree's own, graphify's and installed packages.
+    static let skipped: Set<String> = [DataFolder.name, DataFolder.partialName, DataFolder.oldName, "node_modules"]
 
     static func scan(root: String, identity: [String] = gitIdentity()) -> FolderScanResult {
         let fileManager = FileManager.default

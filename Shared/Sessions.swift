@@ -275,7 +275,7 @@ struct UsageInsights: Equatable, Sendable {
             guard cwd.hasPrefix(prefix) else { return nil }
             let name = scheme.project(of: String(cwd.dropFirst(prefix.count)) + "/x")
             // The graph's own folder and a group folder itself aren't projects.
-            return name == "graphify-out" || scheme.groups.contains(name) ? nil : name
+            return DataFolder.isOwnName(name) || scheme.groups.contains(name) ? nil : name
         }
         func counted(_ names: [String], limit: Int) -> [Count] {
             Dictionary(grouping: names, by: { $0 }).map { Count(name: $0.key, count: $0.value.count) }

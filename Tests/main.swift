@@ -2107,6 +2107,7 @@ let locatorRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
 try FileManager.default.createDirectory(at: locatorRoot.appendingPathComponent("graphify-out"), withIntermediateDirectories: true)
 try FileManager.default.createDirectory(at: locatorRoot.appendingPathComponent("work/app/src"), withIntermediateDirectories: true)
 try "{}".write(to: locatorRoot.appendingPathComponent("graphify-out/graph.json"), atomically: true, encoding: .utf8)
+try "{}".write(to: locatorRoot.appendingPathComponent("graphify-out/playbook.json"), atomically: true, encoding: .utf8)
 expectEqual(GraphLocator.outDirectory(cwd: locatorRoot.appendingPathComponent("work/app/src").path)?.standardizedFileURL, locatorRoot.appendingPathComponent("graphify-out").standardizedFileURL, "the nearest graph above the working folder is used")
 expectEqual(GraphLocator.outDirectory(explicit: locatorRoot.path)?.standardizedFileURL, locatorRoot.appendingPathComponent("graphify-out").standardizedFileURL, "--graph accepts the folder that holds graphify-out")
 try? FileManager.default.removeItem(at: locatorRoot)
@@ -2445,6 +2446,10 @@ try leftOutNowChecks()
 try askChecks()
 try affectedChecks()
 try answerToolChecks()
+try dataFolderChecks()
+try carriedDecisionChecks()
+try dataMoveChecks()
+try toolChangeChecks()
 
 // MARK: - Uninstall
 

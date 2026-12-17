@@ -190,6 +190,21 @@ struct CurationLog {
         }
     }
 
+    /// Takes decisions back and makes each again as it should now be. A new one keeps the old one's
+    /// date, and its batch, so undoing still takes back what was decided together.
+    func replacements(_ changed: [(old: CurationEntry, new: CurationEntry)], at date: Date) -> [CurationEntry] {
+        let timestamp = ISO8601DateFormatter().string(from: date)
+        var number = nextNumber
+        return changed.flatMap { old, new -> [CurationEntry] in
+            defer { number += 2 }
+            var back = CurationEntry(id: "r\(number)", at: timestamp, op: CurationEntry.Op.revoke)
+            back.rule = old.id
+            var again = new
+            again.id = "r\(number + 1)"
+            return [back, again]
+        }
+    }
+
     func revocations(of ruleIDs: [String], at date: Date = Date()) -> [CurationEntry] {
         let timestamp = ISO8601DateFormatter().string(from: date)
         var number = nextNumber

@@ -281,20 +281,18 @@ extension ProjectIndex {
     /// `.git/info/exclude`. Every worktree of a repo shares that file, so the line stays while any
     /// of them still has settings Graphitree wrote.
     private func setHidden(_ isHidden: Bool) throws {
-        guard isInGit else { return }
+        guard GitExclude.isInGit(folder) else { return }
         let url = try WorkflowServing.excludeURL(repo: folder.path)
-        // An exclude file that's there and can't be read isn't taken for an empty one.
-        let text = FileManager.default.fileExists(atPath: url.path) ? try String(contentsOf: url, encoding: .utf8) : ""
-        // The project can be a folder inside the repo. git gives its path with a slash after it.
-        let inside = try git("rev-parse", "--show-prefix").trimmingCharacters(in: .newlines)
-        let line = "/" + String(inside.flatMap { "\\*?[".contains($0) ? ["\\", $0] : [$0] }) + Self.settingsName
+        let text = try GitExclude.text(url)
+        let line = try GitExclude.line(for: Self.settingsName, in: folder)
 
         var lines = text.components(separatedBy: "\n")
         let header = lines.firstIndex(of: Self.excludeHeader)
         var ours = header.map { Array(lines[($0 + 1)...].prefix { $0.hasPrefix("/") && $0.hasSuffix(Self.settingsName) }) } ?? []
         guard ours.contains(line) != isHidden else { return }
         if !isHidden {
-            let checkouts = try git("worktree", "list", "--porcelain").components(separatedBy: "\n").filter { $0.hasPrefix("worktree ") }.map { $0.dropFirst("worktree ".count) }
+            let inside = try GitExclude.git(["rev-parse", "--show-prefix"], in: folder).trimmingCharacters(in: .newlines)
+            let checkouts = try GitExclude.git(["worktree", "list", "--porcelain"], in: folder).components(separatedBy: "\n").filter { $0.hasPrefix("worktree ") }.map { $0.dropFirst("worktree ".count) }
             let isStillUsed = checkouts.contains { Self.settings(in: URL(fileURLWithPath: "\($0)/\(inside)")).isOurs }
             guard !isStillUsed else { return }
         }
@@ -308,21 +306,5 @@ extension ProjectIndex {
         if !ours.isEmpty { lines += (lines.isEmpty ? [] : [""]) + [Self.excludeHeader] + ours }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try (lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")).write(to: url, atomically: true, encoding: .utf8)
-    }
-
-    /// Whether the folder is in a git repo or a worktree, even one git can't read.
-    private var isInGit: Bool {
-        var parent = folder.standardizedFileURL
-        while true {
-            if FileManager.default.fileExists(atPath: parent.appendingPathComponent(".git").path) { return true }
-            if parent.path == "/" { return false }
-            parent = parent.deletingLastPathComponent()
-        }
-    }
-
-    private func git(_ arguments: String...) throws -> String {
-        let result = try ProcessRunner.run("/usr/bin/git", ["-C", folder.path] + arguments, timeout: 20)
-        guard result.status == 0 else { throw PlaybookError(message: result.errors.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        return result.output
     }
 }

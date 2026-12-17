@@ -318,6 +318,7 @@ func realCodegraphChecks(_ path: String, samples: String? = nil) throws {
     _ = graphitree("where", in: shop) { try $0.about(.init()) }
     _ = graphitree("folders", in: root) { $0.folders() }
     if let samples { try written.write(toFile: samples, atomically: true, encoding: .utf8) }
+    try realMoveChecks(program, base: base.appendingPathComponent("move", isDirectory: true), locks: locks, sample: samples.map { ($0 as NSString).deletingPathExtension + "-move.md" })
 
     // MARK: How big, and how long
 
@@ -347,4 +348,100 @@ func realCodegraphChecks(_ path: String, samples: String? = nil) throws {
     print("")
     check(eventually { others().isEmpty }, "no codegraph is left running: \(others())")
     check(!manager.fileExists(atPath: shop.appendingPathComponent(".codegraph").path), "and it kept to Graphitree's folder throughout")
+}
+
+/// Moves a made-up old folder whose projects the real codegraph has indexed, and writes down what
+/// the person would be shown.
+private func realMoveChecks(_ program: CodegraphProgram, base: URL, locks: URL, sample: String?) throws {
+    let manager = FileManager.default
+    let made = try OldFolder(base)
+    let home = base.appendingPathComponent("home", isDirectory: true)
+    try made.fill(home: home)
+    for (file, text) in [
+        "work/shop/src/cart/cart.ts": """
+        export function legacyTotal(): number {
+          return 0;
+        }
+
+        export class Cart {
+          add(price: number): number {
+            return price;
+          }
+          total(): number {
+            return 1;
+          }
+        }
+
+        export class Basket {
+          total(): number {
+            return 2;
+          }
+        }
+
+        """,
+        "work/shop/src/pay/checkout.ts": "import { Cart } from \"../cart/cart\";\n\nexport function submitOrder(cart: Cart): number {\n  return cart.add(250);\n}\n",
+        "work/shop/vendor/lib.ts": "export function vendored(): number {\n  return 3;\n}\n",
+        "work/till/src/drawer.ts": "export function openDrawer(): number {\n  return 4;\n}\n",
+        "home/notes/src/json.ts": "export class Json {}\n",
+    ] {
+        let url = made.root.appendingPathComponent(file)
+        try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+    var log = try CurationLog(url: made.old.appendingPathComponent("curation.jsonl"))
+    try log.append(log.entries(for: [
+        .hideNode(id: "shop_cart_total", label: ".total()"), .hideNode(id: "till_drawer_opendrawer", label: "openDrawer()"),
+        .rejectLink(source: "shop_checkout_submitorder", target: "shop_cart_add", relation: "calls", note: "submitOrder() to .add()"),
+        .rejectCrossLinks(node: "notes_json", label: "Json"), .keep(findingID: "duplicate:work/shop", note: "work/shop"), .keep(findingID: "label:scripts", note: "scripts"),
+    ], at: anOldDate))
+    let guide = made.old.path + "/" + AgentGuide.fileName
+    for (file, text) in [
+        ".claude/CLAUDE.md": "# How I work\nSmall commits.\n\n\(AgentSetup.startMarker)\n## Code knowledge base\nA knowledge graph of the code under `\(made.root.path)` is kept by Graphitree. Before exploring or changing code there, read `\(guide)` and follow its steps.\n\(AgentSetup.endMarker)\n\n# graphify\n- **graphify** (`~/.claude/skills/graphify/SKILL.md`)\n",
+        ".claude/skills/graphify/SKILL.md": "---\nname: graphify\ndescription: A graph of anything.\n---\n",
+        "Library/Application Support/Claude/claude_desktop_config.json": "{\"mcpServers\": {\"graphitree\": {\"command\": \"graphitree-cli\", \"args\": [\"mcp\", \"--graph\", \"\(made.old.path)\"]}}}\n",
+    ] {
+        let url = home.appendingPathComponent(file)
+        try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    // As the app will: what was left out stays left out, then every project is indexed, then the move.
+    let source = GraphSource(outDirectory: made.old)
+    let index = try GraphIndex.openCombined(source: source, cacheDirectory: made.cache)
+    let leftOut = try LeftOut.now(for: source)
+    let refresher = ProjectRefresher(index: index, program: program, locks: locks, rules: RuleSet(entries: []), leftOut: leftOut)
+    let projects = ["work/shop", "work/till", "home/notes"]
+    expectEqual(refresher.refresh(projects.map { (project: $0, folder: made.root.appendingPathComponent($0)) }, within: nil, fresherThan: nil) { _, _ in }, [], "the old folder's projects are indexed by codegraph")
+    func contents(_ folder: URL) -> String { ((try? manager.contentsOfDirectory(atPath: folder.path)) ?? []).sorted().joined(separator: "\n") }
+    let oldContents = contents(made.old), oldBefore = everything(in: made.old)
+    let (folder, report) = try DataMove.run(from: made.old, root: made.root, index: index, now: anOldDate.addingTimeInterval(3 * 86_400))
+    check(everything(in: made.old) == oldBefore, "the move leaves the old folder as it was")
+    // Two items, a folder, a link and a keep.
+    expectEqual(report.carried, 5, "decisions are matched to the items the real codegraph gives")
+    expectEqual(report.lost, ["Hide \"oldThing\" in work/shop/src/gone.ts: that item isn't in the new index", "Hide \"total\" in work/shop/src/cart/cart.ts: 2 items there have that name"], "and what can't be is named")
+    let after = try CurationLog(url: folder.appendingPathComponent("curation.jsonl"))
+    let ids = RuleSet(entries: after.entries).active.compactMap(\.node).filter { $0.contains("|") }
+    let found = try index.queue.read { db in try ids.filter { try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM nodes WHERE id = ?)", arguments: [$0]) == true } }
+    expectEqual(found.count, 2, "with ids the index has: \(ids)")
+
+    guard let sample else { return }
+    func short(_ text: String) -> String {
+        // macOS writes a temporary folder with `/private` in front or without it.
+        [(made.root, "~/repos"), (home, "~")].reduce(text) { text, place in
+            [place.0.path, WorkflowServing.standard(place.0.path)].reduce(text) { $0.replacingOccurrences(of: $1, with: place.1) }
+        }
+    }
+    func block(_ text: String) -> String { "~~~~text\n\(short(text))\n~~~~\n" }
+    var written = "# A sample move\n\nA made-up old folder, whose three projects codegraph \(CodegraphSetup.version) had just indexed.\n\n## What you'd be shown\n\n" + block(report.text)
+    written += "\n## Your AI tools' settings\n\nEach is shown first, and changed only where you tick it.\n"
+    for change in ToolChange.pending(home: home.path, folder: folder, root: made.root.path) {
+        written += "\n### \(change.tool): `\(short(change.file))`\n\n"
+        switch change.kind {
+        case .graphifySkill: written += "graphify's skill. It moves to the Trash.\n"
+        case .yours: written += "Yours to change. Graphitree leaves it alone.\n\n" + block(change.before ?? "")
+        case .pointer, .chatApp: written += "Now:\n\n" + block(change.before ?? "") + "\nAfter:\n\n" + block(change.after ?? "")
+        }
+    }
+    written += "\n## The folders\n\n`graphify-out/`, before and after the move. Nothing in it changed.\n\n" + block(oldContents) + "\n`graphitree-data/`\n\n" + block(contents(folder))
+    try written.write(toFile: sample, atomically: true, encoding: .utf8)
 }

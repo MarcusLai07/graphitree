@@ -135,7 +135,7 @@ enum FolderMoves {
         if trimmed != name { return "Names can't start or end with a space." }
         if name.contains("/") || name.contains(":") { return "Names can't contain / or :." }
         if name.hasPrefix(".") { return "A name starting with a dot hides the folder." }
-        if FolderScan.skipped.contains(name) { return "\(name) is a name graphify keeps for itself." }
+        if FolderScan.skipped.contains(name) { return "Graphitree never lists a folder called \(name), so pick another name." }
         return nil
     }
 

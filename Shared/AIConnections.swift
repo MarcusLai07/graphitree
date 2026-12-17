@@ -711,6 +711,39 @@ extension AgentSetup {
         return servers[serverName] != nil
     }
 
+    /// The settings with Graphitree's server told to use another folder, or nil when it isn't using
+    /// `old`. Nothing else changes, not even the order.
+    static func mcpPointing(_ data: Data, format: ChatApp.Format, from old: String, to new: String) -> Data? {
+        guard var root = try? parseObject(data), var servers = root[serversKey(format)] as? [String: Any],
+              var entry = servers[serverName] as? [String: Any], var args = entry["args"] as? [String],
+              let place = args.firstIndex(of: "--graph").map({ $0 + 1 }), args.indices.contains(place),
+              WorkflowServing.standard(args[place]) == WorkflowServing.standard(old) else { return nil }
+        let given = args[place]
+        args[place] = new
+        entry["args"] = args
+        servers[serverName] = entry
+        root[serversKey(format)] = servers
+        // Writing the whole file again would put it in another order, so only the folder's text is
+        // replaced, as long as that gives the same settings.
+        func written(_ text: String) -> String { (try? JSONEncoder().encode(text)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
+        let text = String(decoding: data, as: UTF8.self)
+        for form in [written(given), written(given).replacingOccurrences(of: "\\/", with: "/")] {
+            let updated = Data(text.replacingOccurrences(of: form, with: written(new).replacingOccurrences(of: "\\/", with: "/")).utf8)
+            if let read = try? parseObject(updated), (read as NSDictionary).isEqual(to: root) { return updated }
+        }
+        return try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+
+    /// The servers that aren't Graphitree's, each as its name and how it's started, or nil when the
+    /// settings can't be read.
+    static func mcpOtherServers(_ data: Data, format: ChatApp.Format) -> [String]? {
+        guard let root = try? parseObject(data) else { return nil }
+        return (root[serversKey(format)] as? [String: Any] ?? [:]).filter { $0.key != serverName }.sorted { $0.key < $1.key }.map { name, entry in
+            let entry = entry as? [String: Any] ?? [:]
+            return "\(name): " + ([entry["command"] as? String ?? ""] + (entry["args"] as? [String] ?? [])).joined(separator: " ")
+        }
+    }
+
     /// The entry as it would appear in the file, for the preview.
     static func mcpPreview(_ format: ChatApp.Format, launch: MCPLaunch) -> String {
         let entry = [serverName: mcpEntry(format, launch: launch)]

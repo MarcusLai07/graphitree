@@ -94,7 +94,7 @@ struct ProjectPlaces: Sendable {
             }
         }
         return folders(in: root).filter { top in
-            !["graphitree-data", MemoryCopy.graphFolder, PlaybookFile.graphFolder].contains(top) && !top.hasPrefix("graphify-out")
+            !DataFolder.isOwnName(top) && ![MemoryCopy.graphFolder, PlaybookFile.graphFolder].contains(top)
         }.flatMap { top in
             groups.contains(top) ? folders(in: (root as NSString).appendingPathComponent(top)).map { top + "/" + $0 } : [top]
         }.sorted()

@@ -631,6 +631,45 @@ enum WorkflowServing {
         return FileManager.default.fileExists(atPath: repo, isDirectory: &isFolder) && isFolder.boolValue
     }
 
+    /// Points the links Graphitree made at the new folder's skills, after they've moved there from the
+    /// old one. Each link is replaced in one step, and a second run finds nothing to do, so this can
+    /// run at every launch: a repo on a disk that wasn't there is put right later.
+    static func repoint(from old: URL, to new: URL) -> (done: [String], problems: [String]) {
+        let manager = FileManager.default
+        let store = storeURL(new).path
+        let oldStore = storeURL(old).path
+        /// What follows the old folder in a link's target, such as `/plan`. The same folder can be
+        /// written in two ways, when something on the way to it is a link.
+        func inOldStore(_ target: String) -> Substring? {
+            [(target, oldStore), (realPath(target), realPath(oldStore))].lazy.compactMap { $0.hasPrefix($1 + "/") ? $0.dropFirst($1.count) : nil }.first
+        }
+        var done: [String] = [], problems: [String] = []
+        for (repo, record) in load(from: new).repos.sorted(by: { $0.key < $1.key }) {
+            let name = record.project ?? AgentGuide.abbreviate(repo)
+            guard isThere(repo) else {
+                problems.append("\(name) isn't at \(AgentGuide.abbreviate(repo)) any more, so its links to the workflow's skills weren't changed.")
+                continue
+            }
+            var isChanged = false
+            for path in record.links {
+                let full = (repo as NSString).appendingPathComponent(path)
+                guard let inside = (try? manager.destinationOfSymbolicLink(atPath: full)).flatMap(inOldStore) else { continue }
+                let beside = (full as NSString).deletingLastPathComponent + "/.graphitree-" + (full as NSString).lastPathComponent
+                do {
+                    if exists(beside) { try manager.removeItem(atPath: beside) }
+                    try manager.createSymbolicLink(atPath: beside, withDestinationPath: store + inside)
+                    guard rename(beside, full) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                    isChanged = true
+                } catch {
+                    try? manager.removeItem(atPath: beside)
+                    problems.append("\(path) in \(name) still points at the old folder: \(error.localizedDescription)")
+                }
+            }
+            if isChanged { done.append(name) }
+        }
+        return (done, problems)
+    }
+
     static func goneMessage(_ repo: String) -> String {
         "\(AgentGuide.abbreviate(repo)) isn't there any more, so nothing was written. If it moved outside Graphitree, forget it in Workflow and serve it where it is now."
     }

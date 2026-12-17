@@ -56,6 +56,11 @@ enum AgentSetup {
         !marked.ranges(in: text).isEmpty
     }
 
+    /// Graphitree's marked lines, as they are.
+    static func blocks(in text: String) -> [String] {
+        marked.ranges(in: text).map { String(text[$0]) }
+    }
+
     /// Replaces Graphitree's block if it's there, otherwise adds it at the end. Everything else stays.
     static func applying(_ block: String, to text: String) -> String {
         marked.applying(block, to: text)
@@ -76,6 +81,9 @@ enum AgentSetup {
 
     // MARK: - Files
 
+    // A settings file can be a link into a folder of dotfiles. Then the file it leads to is what's
+    // copied and written, so the link stays and the copy isn't just another link to the new text.
+
     /// Copies the file aside before Graphitree changes it, once per day so repeated edits don't pile up.
     static func backUp(_ path: String, now: Date = .now) throws {
         let manager = FileManager.default
@@ -83,7 +91,7 @@ enum AgentSetup {
         let stamp = ISO8601DateFormatter.string(from: now, timeZone: .current, formatOptions: [.withFullDate])
         let backup = path + ".graphitree-backup-" + stamp
         if !manager.fileExists(atPath: backup) {
-            try manager.copyItem(atPath: path, toPath: backup)
+            try manager.copyItem(at: URL(fileURLWithPath: path).resolvingSymlinksInPath(), to: URL(fileURLWithPath: backup))
         }
     }
 
@@ -93,7 +101,7 @@ enum AgentSetup {
     }
 
     static func write(_ data: Data, to path: String) throws {
-        let url = URL(fileURLWithPath: path)
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
     }
