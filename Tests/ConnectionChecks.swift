@@ -90,7 +90,6 @@ func connectionChecks() throws {
     let openAICheck = ConnectionCheck.request(for: provider("openai"), values: ["OPENAI_API_KEY": "sk-o"])
     expectEqual(openAICheck?.value(forHTTPHeaderField: "Authorization"), "Bearer sk-o", "OpenAI's key goes as a bearer token")
     check(ConnectionCheck.request(for: provider("openai"), values: [:]) == nil, "no key, no check")
-    check(ConnectionCheck.request(for: provider("bedrock"), values: ["AWS_PROFILE": "default"]) == nil, "Bedrock is checked on disk, not over the network")
     expectEqual(ConnectionCheck.request(for: provider("azure"), values: ["AZURE_OPENAI_API_KEY": "k", "AZURE_OPENAI_ENDPOINT": "https://me.openai.azure.com/"])?.url?.absoluteString, "https://me.openai.azure.com/openai/models?api-version=2024-10-21", "Azure is asked at its own endpoint")
     expectEqual(ConnectionCheck.request(for: provider("ollama"), values: [:])?.url?.absoluteString, "http://localhost:11434/v1/models", "Ollama is asked at its usual address")
     check((ConnectionCheck.request(for: provider("ollama"), values: [:])?.timeoutInterval ?? 99) <= 5, "a server on this Mac gets a short wait")
@@ -120,7 +119,7 @@ func connectionChecks() throws {
 
     // A model with nothing saved for it is shown by its default, which has to be the one a chat then uses.
     let filledIn = ["AZURE_OPENAI_ENDPOINT": "https://example.openai.azure.com", "OPENAI_BASE_URL": "http://localhost:1234/v1"]
-    for offered in AICatalog.providers where offered.answersChats {
+    for offered in AICatalog.providers {
         var values = Dictionary(uniqueKeysWithValues: offered.settings.map { ($0.variable, filledIn[$0.variable] ?? "made-up") })
         values["OLLAMA_BASE_URL"] = nil
         if offered.needsModel { values[AIProviderStore.modelVariable] = offered.defaultModel }
@@ -135,55 +134,21 @@ func connectionChecks() throws {
         expectEqual(used, offered.defaultModel, "\(offered.name) chats with the model AI Models shows")
         hostStore.remove(offered)
     }
-    expectEqual(AICatalog.providers.filter { !$0.answersChats }.map(\.id), ["bedrock"], "Bedrock is the one the chats can't talk to, so it isn't offered")
-
-    // MARK: AWS
-
-    let awsConfig = """
-    [default]
-    region = us-east-1
-
-    [profile work]
-    sso_session = acme
-    sso_account_id = 123
-
-    [profile old]
-    sso_start_url = https://old.awsapps.com/start
-
-    [sso-session acme]
-    sso_start_url = https://acme.awsapps.com/start
-    """
-    let profiles = AWSFiles.profiles(config: awsConfig, credentials: "[keys]\naws_access_key_id = A\n")
-    expectEqual(Set(profiles.keys), ["default", "work", "old", "keys"], "profiles come from config and credentials")
-    expectEqual(profiles["work"]?.ssoStartURL, "https://acme.awsapps.com/start", "a profile's sso-session gives its start URL")
-    expectEqual(profiles["old"]?.ssoStartURL, "https://old.awsapps.com/start", "an older SSO profile has its own start URL")
-    expectEqual(profiles["default"]?.ssoStartURL, nil, "a profile with keys isn't SSO")
-    func token(_ start: String, expires: String, refresh: Bool = false) -> Data {
-        Data(#"{"startUrl": "\#(start)", "expiresAt": "\#(expires)"\#(refresh ? #", "refreshToken": "r""# : "")}"#.utf8)
-    }
-    let acme = "https://acme.awsapps.com/start"
-    expectEqual(AWSFiles.ssoSignedIn(startURL: acme, tokens: [token(acme, expires: "2026-11-17T18:00:00Z")], now: now), true, "an SSO token that hasn't ended is signed in")
-    expectEqual(AWSFiles.ssoSignedIn(startURL: acme, tokens: [token(acme, expires: "2026-11-17T08:00:00Z")], now: now), false, "an ended SSO token is signed out")
-    expectEqual(AWSFiles.ssoSignedIn(startURL: acme, tokens: [token(acme, expires: "2026-11-17T08:00:00Z", refresh: true)], now: now), true, "a token that can refresh itself counts")
-    expectEqual(AWSFiles.ssoSignedIn(startURL: acme, tokens: [token("https://other", expires: "2026-11-18T08:00:00Z")], now: now), nil, "another start URL's token doesn't count")
-    expectEqual(ConnectionCheck.bedrock(profile: "missing", profiles: profiles, ssoSignedIn: nil).status, "Profile missing", "a missing profile is broken")
-    expectEqual(ConnectionCheck.bedrock(profile: "default", profiles: profiles, ssoSignedIn: nil).level, .ok, "a profile with keys is fine")
-    expectEqual(ConnectionCheck.bedrock(profile: "work", profiles: profiles, ssoSignedIn: false).fix, .signInToAWS(profile: "work"), "a signed-out SSO profile offers aws sso login")
 
     // MARK: Which model answers the chats
 
     let fine = ConnectionHealth(level: .ok, status: "Signed in", detail: "")
     let soon = ConnectionHealth(level: .warning, status: "Sign-in ends in 2 days", detail: "", fix: .signIn)
     let gone = ConnectionHealth(level: .broken, status: "Key rejected", detail: "", fix: .replaceKey)
-    expectEqual(ChatBadge.current(stored: BuildChoice.automatic, options: [], health: [:]), .connect, "with nothing connected, the rail asks to connect")
-    expectEqual(ChatBadge.current(stored: BuildChoice.automatic, options: ["claude-code", "openai"], health: ["claude-code": fine]), .model(id: "claude-code", level: .ok), "until you pick one, the chats use the first model")
+    expectEqual(ChatBadge.current(stored: ChatChoice.automatic, options: [], health: [:]), .connect, "with nothing connected, the rail asks to connect")
+    expectEqual(ChatBadge.current(stored: ChatChoice.automatic, options: ["claude-code", "openai"], health: ["claude-code": fine]), .model(id: "claude-code", level: .ok), "until you pick one, the chats use the first model")
     expectEqual(ChatBadge.current(stored: "openai", options: ["claude-code", "openai"], health: ["openai": gone]), .model(id: "openai", level: .broken), "a chosen model is current, with its health")
     expectEqual(ChatBadge.current(stored: "openai", options: ["claude-code", "openai"], health: [:]), .model(id: "openai", level: nil), "a model not checked yet has no level")
-    expectEqual(ChatBadge.current(stored: BuildChoice.codeOnly, options: ["claude-code"], health: [:]), .model(id: "claude-code", level: nil), "someone who built from code only in 0.11 still chats with the first model")
+    expectEqual(ChatBadge.current(stored: ChatChoice.codeOnly, options: ["claude-code"], health: [:]), .model(id: "claude-code", level: nil), "someone who built from code only in 0.11 still chats with the first model")
     expectEqual(ChatBadge.current(stored: "deepseek", options: ["claude-code"], health: [:]), .model(id: "claude-code", level: nil), "and so does someone whose model was removed")
-    check(BuildChoice.isChosen("claude-code") && !BuildChoice.isChosen(BuildChoice.automatic) && !BuildChoice.isChosen(BuildChoice.codeOnly) && !BuildChoice.isChosen(nil), "only a named model counts as chosen")
-    expectEqual(BuildChoice.name(of: "claude-code"), "Claude Code", "ids have names")
-    expectEqual(BuildChoice.name(of: "gemini"), "Google Gemini", "the Gemini API, which can chat, wins over Gemini CLI's matching id")
+    check(ChatChoice.isChosen("claude-code") && !ChatChoice.isChosen(ChatChoice.automatic) && !ChatChoice.isChosen(ChatChoice.codeOnly) && !ChatChoice.isChosen(nil), "only a named model counts as chosen")
+    expectEqual(ChatChoice.name(of: "claude-code"), "Claude Code", "ids have names")
+    expectEqual(ChatChoice.name(of: "gemini"), "Google Gemini", "the Gemini API, which can chat, wins over Gemini CLI's matching id")
 
     // MARK: Which problem the window raises
 

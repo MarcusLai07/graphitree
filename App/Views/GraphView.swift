@@ -11,13 +11,15 @@ struct GraphView: View {
 
     @AppStorage("graphLayout") private var layout: GraphLayout = .links
     @AppStorage("graphShowsNames") private var showsNames = true
-    @AppStorage(BuildChoice.defaultsKey) private var chatChoice = BuildChoice.automatic
+    @AppStorage(ChatChoice.defaultsKey) private var chatChoice = ChatChoice.automatic
 
     @State private var path: [SceneLevel] = []
     @State private var titles: [String] = []
     @State private var scene: GraphScene?
     /// Identifies the scene actually loaded, which lags `sceneID` while a level is fetched.
     @State private var loadedSceneID = ""
+    /// The place `scene` is a picture of, whichever version of the index it was drawn from.
+    @State private var loadedPlace = ""
     @State private var showHidden = false
     @State private var isolatedGroup: Int?
     @State private var selectedID: String?
@@ -45,8 +47,11 @@ struct GraphView: View {
 
     private var level: SceneLevel? { path.last }
 
+    /// Which picture this is: it changes with the place, and when what's in it may have changed.
+    private var sceneID: String { "\(place)|\(model.revision)" }
+
     /// Switching between the flat views reuses the drawn scene. Only Rings needs different data.
-    private var sceneID: String {
+    private var place: String {
         if let askSession {
             let state: String
             switch askSession.answer {
@@ -57,9 +62,9 @@ struct GraphView: View {
             return "ask|\(askSession.id)|\(state)"
         }
         if let review {
-            return "review|\(review.detector.rawValue)|\(currentFinding?.id ?? "done")|\(model.revision)"
+            return "review|\(review.detector.rawValue)|\(currentFinding?.id ?? "done")"
         }
-        return "\(String(describing: level))|\(showHidden)|\(layout.needsRingScene)|\(model.revision)"
+        return "\(String(describing: level))|\(showHidden)|\(layout.needsRingScene)"
     }
 
     /// Review and answers each show one constellation that clicks can't wander away from.
@@ -83,6 +88,8 @@ struct GraphView: View {
         let ids = scene.nodes.map(\.id).filter { projects.contains($0) }
         return ids.isEmpty ? nil : ids.sorted()
     }
+
+    private var hasNothingToShow: Bool { (showHidden ? snapshot.overview.nodes : snapshot.overview.visibleNodes) == 0 }
 
     private var selectedNode: SceneNode? {
         guard let selectedID else { return nil }
@@ -138,7 +145,7 @@ struct GraphView: View {
         ZStack {
             canvas.ignoresSafeArea()
             windowDragStrip
-            if panel == nil, review == nil, askSession == nil, snapshot.overview.nodes == 0 { MapStatusView() }
+            if panel == nil, review == nil, askSession == nil, hasNothingToShow { MapStatusView() }
             if let panel { panelLayer(panel) }
             chrome.ignoresSafeArea()
             if isPaletteOpen {
@@ -203,7 +210,7 @@ struct GraphView: View {
             return "No AI model is connected, so the Playbook and Workflow chats can't answer. Click to connect one."
         case .model(let id, _):
             let problem = model.connectionHealth[id].flatMap { $0.isProblem ? " · \($0.status)" : nil } ?? ""
-            return "\(BuildChoice.name(of: id)) answers in the Playbook and Workflow chats\(problem)"
+            return "\(ChatChoice.name(of: id)) answers in the Playbook and Workflow chats\(problem)"
         }
     }
 
@@ -214,6 +221,7 @@ struct GraphView: View {
             GraphCanvas(
                 scene: scene,
                 sceneID: loadedSceneID,
+                place: loadedPlace,
                 layout: isLocked ? .rings : layout,
                 showsLabels: showsNames,
                 isolatedGroup: isolatedGroup,
@@ -719,7 +727,7 @@ struct GraphView: View {
     private func jump(toNode id: String) {
         Task {
             guard let location = await model.location(ofNode: id) else {
-                notice = "That isn't in the index any more. Its code has changed, or its project was left out."
+                notice = BuildWords.itemGone
                 return
             }
             var newTitles: [String] = []
@@ -741,7 +749,8 @@ struct GraphView: View {
     // MARK: - Loading
 
     private func loadScene() async {
-        isLoading = true
+        // A refresh that changes the same place swaps the picture without a spinner over it.
+        isLoading = loadedPlace != place
         if askSession != nil {
             loadAnswerScene()
             return
@@ -750,41 +759,49 @@ struct GraphView: View {
             await loadReviewScene()
             return
         }
-        if path.isEmpty {
-            guard let root = await model.rootLevel() else { return }
-            titles = [await model.title(of: root)]
-            path = [root]
-            return // Setting the path changes the task id, which loads the scene.
+        // At the top, the root can change too: a single repo opens on its folders once it's indexed.
+        if path.count <= 1 {
+            guard let root = await model.rootLevel(), !Task.isCancelled else { return }
+            if path != [root] {
+                let title = await model.title(of: root)
+                guard !Task.isCancelled else { return }
+                titles = [title]
+                path = [root]
+                return // Setting the path changes the task id, which loads the scene.
+            }
         }
         guard let level else { return }
-        let requestedID = sceneID
+        let requestedID = sceneID, requestedPlace = place
         let loaded = layout.needsRingScene
             ? await model.ringScene(at: level, showHidden: showHidden)
             : await model.scene(at: level, showHidden: showHidden)
         guard !Task.isCancelled else { return }
-        scene = loaded
-        loadedSceneID = requestedID
-        isLoading = false
+        show(loaded, as: requestedID, at: requestedPlace)
         if let focus, loaded?.nodes.contains(where: { $0.id == focus.id }) == false {
             notice = "That isn't drawn here. It's hidden, or one of the smaller ones left out."
             self.focus = nil
         }
     }
 
+    private func show(_ loaded: GraphScene?, as id: String, at place: String) {
+        if loadedPlace == place { isolatedGroup = loaded?.group(isolatedGroup, from: scene) }
+        scene = loaded
+        loadedSceneID = id
+        loadedPlace = place
+        isLoading = false
+    }
+
     private func loadReviewScene() async {
-        let requestedID = sceneID
+        let requestedID = sceneID, requestedPlace = place
         guard let finding = currentFinding else {
-            scene = GraphScene(nodes: [], edges: [], groups: [], omittedNodes: 0)
-            loadedSceneID = requestedID
-            isLoading = false
+            show(GraphScene(nodes: [], edges: [], groups: [], omittedNodes: 0), as: requestedID, at: requestedPlace)
             return
         }
         let loaded = await model.reviewScene(for: finding)
         guard !Task.isCancelled else { return }
-        scene = loaded
-        loadedSceneID = requestedID
-        isLoading = false
-        focus = GraphFocus(id: GraphScene.ringCenterID, movesCamera: false)
+        let isNew = loadedPlace != requestedPlace
+        show(loaded, as: requestedID, at: requestedPlace)
+        if isNew { focus = GraphFocus(id: GraphScene.ringCenterID, movesCamera: false) }
     }
 
     // MARK: - Ask
@@ -807,7 +824,6 @@ struct GraphView: View {
     }
 
     private func loadAnswerScene() {
-        let requestedID = sceneID
         guard let askSession else { return }
         switch askSession.answer {
         case .running:
@@ -815,10 +831,9 @@ struct GraphView: View {
         case .failed:
             isLoading = false
         case .ready(let outcome):
-            scene = GraphScene.answer(question: askSession.question, items: outcome.items, scheme: GraphSource(outDirectory: model.outDirectory).scheme)
-            loadedSceneID = requestedID
-            isLoading = false
-            focus = GraphFocus(id: GraphScene.ringCenterID, movesCamera: false)
+            let isNew = loadedPlace != place
+            show(GraphScene.answer(question: askSession.question, items: outcome.items, scheme: GraphSource(outDirectory: model.outDirectory).scheme), as: sceneID, at: place)
+            if isNew { focus = GraphFocus(id: GraphScene.ringCenterID, movesCamera: false) }
         }
     }
 

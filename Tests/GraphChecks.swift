@@ -1,145 +1,10 @@
 import Foundation
 import GRDB
 
-// Checks for the graph: reading it in, cleanup decisions, search and outline, scenes, and the
+// Checks for the graph: cleanup decisions, search and outline, scenes, and the
 // graphs of single repos. Called from main.swift.
 
 let fileManager = FileManager.default
-
-func graphImportChecks() throws {
-    // MARK: Fixture import
-
-    let sandbox = fileManager.temporaryDirectory.appendingPathComponent("gstudio-\(UUID().uuidString)")
-    let root = sandbox.appendingPathComponent("repos")
-    let out = root.appendingPathComponent("graphify-out")
-    let cache = sandbox.appendingPathComponent("cache")
-    try fileManager.createDirectory(at: out, withIntermediateDirectories: true)
-    defer { try? fileManager.removeItem(at: sandbox) }
-
-    func writeSource(_ relative: String) throws {
-        let url = root.appendingPathComponent(relative)
-        try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data().write(to: url)
-    }
-
-    for path in ["work/one/src/a.ts", "personal/two/src/b.ts", "work/one/src/generated/prisma/User.ts", "personal/two/static/lib/lib.min.js"] {
-        try writeSource(path)
-    }
-
-    func node(_ id: String, _ key: String, _ path: String, community: Int) -> String {
-        #"{"id":"\#(id)","label":"\#(id)","norm_label":"\#(key)","file_type":"code","source_file":"\#(path)","source_location":null,"community":\#(community),"metadata":{"x":1}}"#
-    }
-
-    let nodes = [
-        node("a", "a", "work/one/src/a.ts", community: 0),
-        node("b", "json", "personal/two/src/b.ts", community: 1),
-        node("c", "user", "work/one/src/generated/prisma/User.ts", community: 0),
-        node("d", "lib", "personal/two/static/lib/lib.min.js", community: 1),
-        node("e", "json", "Legacy/gone.ts", community: 2),
-        node("f", "f", "", community: 3),
-    ].joined(separator: ",")
-
-    let links = """
-    {"source":"a","target":"b","relation":"references","confidence":"EXTRACTED","weight":1.0},
-    {"source":"a","target":"c","relation":"imports","confidence":"EXTRACTED","weight":1.0},
-    {"source":"b","target":"d","relation":"calls","confidence":"INFERRED","weight":0.5}
-    """
-
-    let graphURL = out.appendingPathComponent("graph.json")
-    try #"{"directed":false,"nodes":[\#(nodes)],"links":[\#(links)]}"#.write(to: graphURL, atomically: true, encoding: .utf8)
-    let source = GraphSource(outDirectory: out)
-
-    let first = try onBackgroundQueue { try GraphIndex.open(source: source, cacheDirectory: cache) }
-    let overview = try first.overview()
-    check(first.didImport, "first open imports")
-    expectEqual(overview.nodes, 6, "nodes")
-    expectEqual(overview.edges, 3, "edges")
-    expectEqual(overview.communities, 4, "communities")
-    expectEqual(overview.sourceFiles, 5, "source files")
-    expectEqual(overview.generatedOrVendoredNodes, 2, "generated or vendored")
-    expectEqual(overview.crossProjectEdges, 1, "cross-project edges")
-    expectEqual(overview.missingFiles, 1, "missing files")
-    expectEqual(overview.staleNodes, 1, "stale nodes")
-    expectEqual(overview.noiseNodes, 3, "noise counts each node once")
-    expectEqual(overview.repeatedLabels, 1, "repeated labels")
-    expectEqual(overview.isolatedNodes, 2, "isolated nodes")
-    expectEqual(overview.nodesWithoutSource, 1, "nodes without source")
-
-    // MARK: Cache behaviour
-
-    let second = try onBackgroundQueue { try GraphIndex.open(source: source, cacheDirectory: cache) }
-    check(!second.didImport, "unchanged graph reuses the index")
-
-    try fileManager.removeItem(at: root.appendingPathComponent("work/one/src/a.ts"))
-    let afterDelete = try onBackgroundQueue { try GraphIndex.open(source: source, cacheDirectory: cache) }
-    check(!afterDelete.didImport, "deleting a source file does not reimport")
-    expectEqual(try afterDelete.overview().missingFiles, 2, "deleted source file is noticed")
-
-    try #"{"nodes":[\#(node("z", "z", "work/one/z.ts", community: 0))],"edges":[]}"#.write(to: graphURL, atomically: true, encoding: .utf8)
-    let changed = try onBackgroundQueue { try GraphIndex.open(source: source, cacheDirectory: cache) }
-    check(changed.didImport, "changed graph reimports")
-    expectEqual(try changed.overview().nodes, 1, "reimport replaces old data")
-
-    // The app has `graphitree index` build the index in its own process, then opens it reading no JSON.
-    check(GraphIndex.isCurrent(source: source, cacheDirectory: cache), "the index matches the graph it was built from")
-    let preparedCurrent = try onBackgroundQueue { try GraphIndex.prepare(source: source, cacheDirectory: cache) }
-    check(!preparedCurrent, "preparing a current index builds nothing")
-    let stampBeforeEdit = try GraphStamp(source)
-    expectEqual(try GraphStamp(source), stampBeforeEdit, "an untouched graph keeps its stamp, so a rebuild that changed nothing reopens nothing")
-    try #"{"nodes":[\#(node("y", "y", "work/one/y.ts", community: 0)),\#(node("z", "z", "work/one/z.ts", community: 0))],"edges":[]}"#.write(to: graphURL, atomically: true, encoding: .utf8)
-    let stampAfterEdit = try GraphStamp(source)
-    check(stampAfterEdit != stampBeforeEdit, "a rewritten graph gets a new stamp")
-    check(!GraphIndex.isCurrent(source: source, cacheDirectory: cache), "a rewritten graph makes the index out of date")
-    let preparedStale = try onBackgroundQueue { try GraphIndex.prepare(source: source, cacheDirectory: cache) }
-    check(preparedStale, "preparing an out-of-date index builds it")
-    let prepared = try onBackgroundQueue { try GraphIndex.open(source: source, cacheDirectory: cache) }
-    check(!prepared.didImport, "opening a prepared index reads no JSON")
-    expectEqual(try prepared.overview().nodes, 2, "the prepared index holds the new graph")
-    expectEqual(IndexHelper.run(.index, outDirectory: out, qualityOfService: .utility, cli: nil), .unavailable,
-                "without the command line the app builds the index itself")
-
-    // MARK: Community names
-
-    let namesOut = sandbox.appendingPathComponent("names/graphify-out")
-    try fileManager.createDirectory(at: namesOut, withIntermediateDirectories: true)
-    func namedNode(_ id: String, community: Int, name: String) -> String {
-        #"{"id":"\#(id)","label":"\#(id)","file_type":"code","source_file":"work/one/\#(id).ts","community":\#(community),"community_name":"\#(name)"}"#
-    }
-    let namedNodes = [
-        namedNode("store", community: 0, name: "CartStore"),
-        namedNode("chosen", community: 1, name: "chosen"),
-        namedNode("bare", community: 2, name: "Community 2"),
-    ].joined(separator: ",")
-    try #"{"nodes":[\#(namedNodes)],"links":[]}"#.write(to: namesOut.appendingPathComponent("graph.json"), atomically: true, encoding: .utf8)
-    try #"{"1":"Checkout Flow","2":"Community 2"}"#.write(to: namesOut.appendingPathComponent(".graphify_labels.json"), atomically: true, encoding: .utf8)
-    let namesIndex = try onBackgroundQueue { try GraphIndex.open(source: GraphSource(outDirectory: namesOut), cacheDirectory: cache) }
-    let communityNames = try namesIndex.queue.read { db in
-        Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT id, label FROM communities").map { ($0[0] as Int, $0[1] as String) })
-    }
-    expectEqual(communityNames[0], "CartStore", "a community with no chosen name takes graphify's stand-in")
-    expectEqual(communityNames[1], "Checkout Flow", "a chosen name wins over graphify's stand-in")
-    expectEqual(communityNames[2], nil, "\"Community 2\" isn't kept as a name")
-
-    // MARK: Failure handling
-
-    try "{ not json".write(to: graphURL, atomically: true, encoding: .utf8)
-    do {
-        _ = try onBackgroundQueue { try GraphIndex.open(source: source, cacheDirectory: cache) }
-        check(false, "corrupt graph throws")
-    } catch {
-        check(true, "corrupt graph throws")
-    }
-    let leftovers = try fileManager.contentsOfDirectory(atPath: cache.path).filter { $0.hasSuffix(".tmp") }
-    expectEqual(leftovers.count, 0, "failed import leaves no temp file")
-
-    try fileManager.removeItem(at: graphURL)
-    do {
-        _ = try onBackgroundQueue { try GraphIndex.open(source: source, cacheDirectory: cache) }
-        check(false, "missing graph throws")
-    } catch let error as GraphIndexError {
-        expectEqual(error, .graphNotFound(out.path), "missing graph has a clear error")
-    }
-}
 
 // MARK: - Two made-up projects in the combined index
 
@@ -152,7 +17,7 @@ enum MadeUpMap {
     static let cache = curationSandbox.appendingPathComponent("combined")
 
     static func id(_ project: String, _ file: String, _ kind: String, _ name: String) -> String {
-        ProjectItems.id(project: project, file: file, kind: kind, name: name, copy: 1)
+        ProjectItems.id(project: project, file: file, kind: kind, name: name)
     }
     static let a = id("work/one", "src/a.ts", "function", "a")
     static let loner = id("work/one", "src/b.ts", "function", "loner")
@@ -204,7 +69,7 @@ func curationChecks() throws {
     let folder = snapshot.findings[.generated]!.first { $0.location.hasSuffix("/") }!
     snapshot = try workspace.perform([folder.removal])
     expectEqual(snapshot.overview.hiddenNodes, 1, "what's in it is hidden")
-    expectEqual(snapshot.overview.generatedOrVendoredNodes, 1, "hidden noise stops counting")
+    expectEqual(snapshot.overview.noiseNodes, 1, "hidden noise stops counting")
     expectEqual(snapshot.overview.removedEdges, 1, "with the links to it")
     expectEqual(snapshot.count(.generated), 1, "and it leaves the queue")
     expectEqual(snapshot.rules.first?.affects, "1 item", "rule reports its effect")
@@ -214,7 +79,7 @@ func curationChecks() throws {
     let kept = snapshot.findings[.generated]![0]
     snapshot = try workspace.perform([.keep(findingID: kept.id, note: kept.title)])
     expectEqual(snapshot.count(.generated), 0, "kept finding leaves the queue")
-    expectEqual(snapshot.overview.generatedOrVendoredNodes, 1, "keeping doesn't hide the node")
+    expectEqual([snapshot.overview.hiddenNodes, snapshot.overview.noiseNodes], [1, 1], "keeping doesn't hide it, so it still counts")
 
     let reopened = try openCuration()
     var reopenedSnapshot = try reopened.snapshot()
@@ -287,10 +152,11 @@ func curationChecks() throws {
 
     // MARK: Asking in the app
 
-    let asked = try browseWorkspace.ask("where is json read")
+    let asking = try GraphIndex.openCombined(source: browseWorkspace.source, cacheDirectory: MadeUpMap.cache)
+    let asked = try asking.searchItems("where is json read", in: ["personal/two", "work/one"])
     expectEqual(asked.map(\.label), ["Json"], "a question finds what has its words in its name")
     expectEqual(GraphScene.answer(question: "where is json read", items: asked).nodes.filter { $0.ring == 1 }.map(\.label), ["personal/two"], "and is drawn by project")
-    expectEqual(try browseWorkspace.ask("how is it").count, 0, "a question with no words of its own finds nothing")
+    expectEqual(try asking.searchItems("how is it", in: ["personal/two", "work/one"]).count, 0, "a question with no words of its own finds nothing")
 }
 
 func graphSceneChecks() throws {
@@ -306,6 +172,16 @@ func graphSceneChecks() throws {
     expectEqual(projectScene.colouredBy, "Coloured by area", "and the legend says projects are coloured by area")
     expectEqual(projectScene.nodes.first { $0.id == "work/one" }?.noise, 2, "projects report their generated nodes")
     expectEqual(projectScene.nodes.first { $0.id == "personal/two" }?.noise, nil, "projects without generated nodes report none")
+
+    let shopMap = try MadeUpShop.open()
+    let shopLevels: [SceneLevel] = [.folders(project: "work/shop"), .files(project: "work/shop", folder: "src/cart"), .symbols(project: "work/shop", folder: "src/cart", path: MadeUpShop.cart)]
+    let shopLines = try shopLevels.flatMap { level in [try shopMap.scene(at: level, showHidden: false), try shopMap.ringScene(at: level, showHidden: false)] }.map { $0.edges.filter { $0.tree != true }.map { [$0.source, $0.target] } }
+    func ends(_ line: [String]) -> String { line.sorted().joined(separator: " ") }
+    check(shopLines.contains { $0.count > 2 } && shopLines.allSatisfy { $0.map(ends) == $0.map(ends).sorted() }, "a scene's lines are always in the same order, so a refresh that changed nothing there leaves the picture alone")
+
+    let smaller = GraphScene(nodes: [], edges: [], groups: [SceneGroup(id: 0, label: "Classes", count: 9, slot: 0), SceneGroup(id: 1, label: "Functions", count: 4, slot: 1)], omittedNodes: 0)
+    let grown = GraphScene(nodes: [], edges: [], groups: [SceneGroup(id: 0, label: "Functions", count: 12, slot: 0), SceneGroup(id: 1, label: "Classes", count: 9, slot: 1)], omittedNodes: 0)
+    expectEqual([grown.group(0, from: smaller), grown.group(nil, from: smaller), GraphScene(nodes: [], edges: [], groups: [], omittedNodes: 0).group(0, from: smaller)], [1, nil, nil], "a group you picked stays picked when a refresh makes another one bigger")
 
     // Review mode: one finding at a time, drawn as a constellation.
     let reviewFindings = try sceneWorkspace.snapshot().findings
@@ -598,10 +474,22 @@ func singleRepoGraphChecks() throws {
                 [.folders(project: "repo"), .files(project: "repo", folder: "src"), .symbols(project: "repo", folder: "src", path: "src/a.ts")], "and going to an item starts from them")
     expectEqual(snapshot.findings[.generated]?.map(\.location), ["generated/"], "folder at the top of a repo counts as generated")
     expectEqual(try workspace.nodeDetail(id: MadeUpMap.id("repo", "src/a.ts", "function", "a"))?.absolutePath, repo.appendingPathComponent("src/a.ts").path, "its files open from the repo")
+    try fileManager.createDirectory(at: sandbox.appendingPathComponent("app"), withIntermediateDirectories: true)
+    try Data().write(to: sandbox.appendingPathComponent("app/b.ts"))
+    expectEqual(try workspace.nodeDetail(id: MadeUpMap.id("repo", "app/b.ts", "function", "b"))?.absolutePath, nil, "and a file that's gone doesn't open another one, from a folder above")
+    try index.store(MadeUpMap.items("site.io", [("function", "page", "src/page.ts")], links: []), stamp: "first", at: anOldDate, rules: RuleSet(entries: []))
+    expectEqual(try index.guideProjects().projects.map(\.name), ["repo", "site.io"], "the guide lists a project with a dot in its name")
+    try index.keepOnly(["repo"])
     _ = try workspace.perform([.hideNode(id: MadeUpMap.id("repo", "app/b.ts", "function", "b"), label: "b")])
     check(fileManager.fileExists(atPath: source.outDirectory.appendingPathComponent("curation.jsonl").path), "each graph has its own rules")
     let machineRules = try CurationLog(url: MadeUpMap.out.appendingPathComponent("curation.jsonl"))
     check(!machineRules.entries.contains { $0.note == "b" && $0.op == "hide_node" }, "rules don't leak between graphs")
+    try index.store(MadeUpMap.items("repo", [("function", "e", "bundle.ts"), ("function", "f", "src/bundle.ts")], links: [], generated: ["bundle.ts"]), stamp: "second", at: anOldDate, rules: RuleSet(entries: []))
+    if let bundle = try workspace.snapshot().findings[.generated]?.first(where: { $0.path == "bundle.ts" }) {
+        expectEqual(try workspace.perform([bundle.removal]).overview.hiddenNodes, 1, "hiding a generated file at the top of a repo doesn't hide others with its name")
+    } else {
+        check(false, "a generated file at the top of a repo is found")
+    }
     expectEqual(GraphCatalog.discover(under: sandbox).map(\.name), ["personal/repo"], "catalog finds per-repo graphs")
     expectEqual(GraphCatalog.discover(under: MadeUpMap.root).first?.name, "Machine-wide", "graph at the root is the machine-wide one")
 }

@@ -26,7 +26,8 @@ struct ProjectIndex: Sendable {
     /// Where the app, the command and AI tools keep out of each other's way.
     let locks: URL
 
-    /// When this last worked. The date of a file in the index's folder is the only record of it.
+    /// When the last refresh that worked began. The date of a file in the index's folder is the only
+    /// record of it.
     var refreshedAt: Date? { date(of: "refreshed") }
 
     /// Updates the index, or makes it, within `wait` seconds, or `firstWait` for one that isn't
@@ -67,9 +68,10 @@ struct ProjectIndex: Sendable {
         let refresh: Refresh
     }
 
-    /// The files in the index, when another process brought it up to date while this one waited,
-    /// and by the same list of what's left out. A date still to come is from before the Mac's clock
-    /// was put right, and says nothing.
+    /// The files in the index, when another process began and ended a refresh while this one waited,
+    /// and by the same list of what's left out. One that began earlier may have read past an edit
+    /// made before this was asked. A date still to come is from before the Mac's clock was put
+    /// right, and says nothing.
     private func upToDate(since asked: Date, _ patterns: [String], rebuild: Bool) -> [String]? {
         guard !rebuild, let date = refreshedAt, date > asked, date <= .now, let files = try? look().get() else { return nil }
         switch settings {
@@ -80,9 +82,15 @@ struct ProjectIndex: Sendable {
     }
 
     private func bringUpToDate(_ patterns: [String], rebuild: Bool, by deadline: Date, firstBy firstDeadline: Date) throws -> [String] {
+        let began = Date.now
         // Where the list changed, codegraph has to know before it reads the project. Not being able
         // to say so doesn't stop the refresh, here or below: the map and searches hide those paths.
-        if case .ours(let written) = settings, written != Self.asGitReads(patterns) { try? patterns.isEmpty ? removeSettings() : writeSettings(patterns) }
+        switch settings {
+        case .ours(let written) where written != Self.asGitReads(patterns): try? patterns.isEmpty ? removeSettings() : writeSettings(patterns)
+        // It can have been Graphitree's until someone changed it. Then it's theirs to commit.
+        case .theirs: try? setHidden(false)
+        case .ours, .none: break
+        }
 
         let update = ["sync", "."], firstIndex = ["init", "--local-only", "--yes", "."]
         var files: [String]
@@ -107,7 +115,9 @@ struct ProjectIndex: Sendable {
             files = try run(update, by: limit)
         }
         try? FileManager.default.removeItem(at: file(Self.leftRunning))
-        try? Data().write(to: file("refreshed"), options: .atomic)
+        let refreshed = file("refreshed")
+        try? Data().write(to: refreshed, options: .atomic)
+        try? FileManager.default.setAttributes([.modificationDate: began], ofItemAtPath: refreshed.path)
         return files
     }
 
@@ -148,22 +158,8 @@ struct ProjectIndex: Sendable {
     // MARK: One at a time
 
     /// Does the work while no other process refreshes the same folder, or gives nil when one still
-    /// is at the deadline. Where a lock can't be made, as for a tool that may only read, the work
-    /// goes on without one.
-    private func locked<T>(until deadline: Date, _ work: () throws -> T) rethrows -> T? {
-        try? FileManager.default.createDirectory(at: locks, withIntermediateDirectories: true)
-        let descriptor = open(lock.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
-        guard descriptor >= 0 else { return try work() }
-        // Closing it lets the lock go.
-        defer { close(descriptor) }
-        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
-            let problem = errno
-            guard problem == EWOULDBLOCK || problem == EINTR else { break }
-            guard Date.now < deadline else { return nil }
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        return try work()
-    }
+    /// is at the deadline.
+    private func locked<T>(until deadline: Date, _ work: () throws -> T) rethrows -> T? { try FileLock.with(lock, until: deadline, work) }
 
     /// Named after the folder's true path, so it's the same one however the path is written.
     private var lock: URL {
@@ -220,7 +216,7 @@ extension ProjectIndex {
     /// The project's `codegraph.json`, which is how codegraph is told what to leave out.
     private enum Settings {
         case none
-        /// Written by Graphitree, with these patterns, `asGitReads`.
+        /// Written by Graphitree, with these patterns, `asGitReads`, and nothing added since.
         case ours([String])
         /// The repo's own, or one that can't be read. It's never changed.
         case theirs
@@ -229,9 +225,14 @@ extension ProjectIndex {
     }
 
     private static let settingsName = "codegraph.json"
-    private static let author = "Written by Graphitree"
+    static let author = "Written by Graphitree, which writes it again when you change what's left out. Take this line out to keep your own."
     private var settingsURL: URL { folder.appendingPathComponent(Self.settingsName) }
     private var settings: Settings { Self.settings(in: folder) }
+
+    /// Whether a folder has anything `remove` takes away.
+    static func isIn(_ folder: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(folderName).path)) != nil || settings(in: folder).isOurs
+    }
 
     /// Whether the repo has settings for codegraph that Graphitree didn't write.
     static func hasOwnSettings(_ folder: URL) -> Bool { if case .theirs = settings(in: folder) { true } else { false } }
@@ -240,7 +241,7 @@ extension ProjectIndex {
         let url = folder.appendingPathComponent(settingsName)
         guard (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil else { return .none }
         guard let data = try? Data(contentsOf: url), let found = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              found["_graphitree"] as? String == author else { return .theirs }
+              found["_graphitree"] as? String == author, Set(found.keys).isSubset(of: ["_graphitree", "exclude"]) else { return .theirs }
         return .ours(found["exclude"] as? [String] ?? [])
     }
 
@@ -306,5 +307,26 @@ extension ProjectIndex {
         if !ours.isEmpty { lines += (lines.isEmpty ? [] : [""]) + [Self.excludeHeader] + ours }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try (lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")).write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
+/// A lock between processes: the app, its command and AI tools' servers.
+enum FileLock {
+    /// Does the work while nobody else has the file, or gives nil when someone still does at the
+    /// deadline. Where a lock can't be made, as for a tool that may only read, the work goes on
+    /// without one.
+    static func with<T>(_ file: URL, until deadline: Date, _ work: () throws -> T) rethrows -> T? {
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let descriptor = open(file.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else { return try work() }
+        // Closing it lets the lock go.
+        defer { close(descriptor) }
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            let problem = errno
+            guard problem == EWOULDBLOCK || problem == EINTR else { break }
+            guard Date.now < deadline else { return nil }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return try work()
     }
 }

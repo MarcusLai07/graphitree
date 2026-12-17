@@ -33,9 +33,11 @@ extension GraphIndex {
     /// Opens the combined index, empty the first time. It reads no project: `store` copies those in.
     static func openCombined(source: GraphSource, cacheDirectory: URL) throws -> GraphIndex {
         try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-        // Named after the root, which stays the same when Graphitree's own folder moves.
+        // Named after the root, which stays the same when Graphitree's own folder moves, and after
+        // the schema. An AI tool keeps its server from before an update running for days, and that
+        // one must find its own index, not empty the new one.
         let root = URL(fileURLWithPath: source.rootPath).resolvingSymlinksInPath().path
-        let url = cacheDirectory.appendingPathComponent("combined-\(shortHash(root)).sqlite")
+        let url = cacheDirectory.appendingPathComponent("combined-\(shortHash(root))-\(schemaVersion).sqlite")
         let queue: DatabaseQueue
         do {
             queue = try openOrCreate(url)
@@ -45,10 +47,10 @@ extension GraphIndex {
             queue = try openOrCreate(url)
         } catch let error as DatabaseError where [.SQLITE_CANTOPEN, .SQLITE_READONLY].contains(error.resultCode) {
             // An AI tool in a sandbox can't write here. It can still read the last copy.
-            guard let reading = try? ProjectDatabase.open(url), try reading.read(isCurrent) else { throw error }
+            guard let reading = try? ProjectDatabase.open(url), try reading.read(isMade) else { throw error }
             queue = reading
         }
-        return GraphIndex(source: source, graphModifiedAt: .distantPast, didImport: false, queue: queue)
+        return GraphIndex(source: source, queue: queue)
     }
 
     private static func openOrCreate(_ url: URL) throws -> DatabaseQueue {
@@ -56,18 +58,13 @@ extension GraphIndex {
         // The app, the command and AI tools all copy projects in. Each waits for the one before it.
         configuration.busyMode = .timeout(5)
         let queue = try DatabaseQueue(path: url.path, configuration: configuration)
-        guard try !queue.read(isCurrent) else { return queue }
+        guard try !queue.read(isMade) else { return queue }
         try turnOnWAL(queue)
         try queue.write { db in
             // Another process may have made it since.
-            guard try !isCurrent(db) else { return }
-            // The search table first: it takes tables of its own with it.
-            for table in try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC") {
-                try db.execute(sql: "DROP TABLE IF EXISTS \(table.quotedDatabaseIdentifier)")
-            }
+            guard try !isMade(db) else { return }
             try createTables(db)
             try createIndexes(db)
-            try db.execute(sql: "INSERT INTO meta(key, value) VALUES ('schema', ?)", arguments: [String(schemaVersion)])
         }
         return queue
     }
@@ -86,9 +83,9 @@ extension GraphIndex {
         }
     }
 
-    private static func isCurrent(_ db: Database) throws -> Bool {
-        guard try Bool.fetchOne(db, sql: "SELECT COUNT(*) FROM sqlite_master WHERE name = 'meta'") == true else { return false }
-        return try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'schema'") == String(schemaVersion)
+    /// The tables are all made at once, so one of them stands for the rest.
+    private static func isMade(_ db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT COUNT(*) FROM sqlite_master WHERE name = 'meta'") == true
     }
 
     /// Copies a project in, in place of what was there, with the cleanup rules applied. Other
@@ -102,14 +99,14 @@ extension GraphIndex {
             try Self.removeItems(of: items.project, db)
             let insertNode = try db.makeStatement(sql: """
                 INSERT OR REPLACE INTO nodes(
-                    id, label, label_key, file_type, source_file, source_location,
-                    project, folder, noise_kind, noise_group, config_key, degree
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, label, label_key, kind, source_file, source_location,
+                    project, folder, noise_kind, noise_group, degree
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """)
             for node in rows.nodes { try insertNode.execute(arguments: node) }
             let insertFile = try db.makeStatement(sql: "INSERT OR REPLACE INTO files(path, project, node_count) VALUES (?, ?, ?)")
             for file in rows.files { try insertFile.execute(arguments: file) }
-            let insertEdge = try db.makeStatement(sql: "INSERT INTO edges(source, target, relation, cross_project, suspect_cross) VALUES (?, ?, ?, 0, 0)")
+            let insertEdge = try db.makeStatement(sql: "INSERT INTO edges(source, target, relation) VALUES (?, ?, ?)")
             for edge in rows.edges { try insertEdge.execute(arguments: edge) }
             try db.execute(sql: "INSERT INTO nodes_fts(id, label, path) SELECT id, label, source_file FROM nodes WHERE project = ?", arguments: [items.project])
             try db.execute(
@@ -154,11 +151,10 @@ extension GraphIndex {
                 var file = file(item.file, isGenerated: item.isGenerated)
                 file.count += 1
                 byPath[item.file] = file
-                let labelKey = item.label.lowercased()
                 nodes.append([
-                    item.id, item.label, labelKey, item.kind, file.path, "L\(item.line)",
+                    item.id, item.label, item.label.lowercased(), item.kind, file.path, "L\(item.line)",
                     items.project, file.folder, file.noiseKind, file.noiseGroup,
-                    SourcePath.isConfigKey(labelKey: labelKey, path: file.path), degree[item.id] ?? 0,
+                    degree[item.id] ?? 0,
                 ])
             }
             for name in items.files where byPath[name] == nil { byPath[name] = file(name, isGenerated: false) }
@@ -247,16 +243,16 @@ extension GraphIndex {
             try Row.fetchAll(db, sql: """
                 WITH words AS (SELECT value AS word FROM json_each(:words)),
                 found AS (
-                    SELECT id, label, file_type, source_file, source_location, project, noise_kind IS NOT NULL AS is_noise, degree,
+                    SELECT id, label, kind, source_file, source_location, project, noise_kind IS NOT NULL AS is_noise, degree,
                         (SELECT COUNT(*) FROM words WHERE instr(label_key, word) > 0) AS in_label,
                         (SELECT COUNT(*) FROM words WHERE instr(label_key, word) = 0 AND instr(lower(source_file), word) > 0) AS in_path
                     FROM nodes WHERE hidden = 0 AND project IN (SELECT value FROM json_each(:projects))
                 )
-                SELECT id, label, file_type, source_file, source_location, project, is_noise FROM found WHERE in_label + in_path > 0
+                SELECT id, label, kind, source_file, source_location, project, is_noise FROM found WHERE in_label + in_path > 0
                 ORDER BY in_label DESC, in_path DESC, is_noise, length(label), degree DESC, id LIMIT :limit
                 """, arguments: ["words": try list(words), "projects": try list(projects), "limit": limit]).map { row in
-                AnswerItem(id: row[0], nodeID: row[0], label: row[1], kind: row[2], path: row[3], location: row[4] ?? "", project: row[5],
-                           isGenerated: row[6], isMissingFile: false, isHidden: false)
+                AnswerItem(id: row[0], label: row[1], kind: row[2], path: row[3], location: row[4] ?? "", project: row[5],
+                           isGenerated: row[6])
             }
         }
     }

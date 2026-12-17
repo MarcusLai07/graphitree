@@ -113,6 +113,7 @@ private func jobChecks(_ base: URL) throws {
     check(dry[0].message.contains("1 decision is in no backup"), "and how many decisions are in no backup")
     let first = try byHand()
     check(first.count == 1 && !first[0].failed, "backing up by hand runs every graph that backs up")
+    check(first[0].message.hasSuffix(". 1 decision is in no backup."), "and says it as well, because a decision can drop out when its folder goes")
     let record = BackupStore.records(in: store)["w"]
     expectEqual(record?.decisions, try made.backup("w").fingerprint, "the record notes what it held")
     expectEqual(record?.ranFrom, "command line", "and what ran it")
@@ -194,11 +195,12 @@ private func restoredDecisionChecks(_ base: URL) throws {
     let logURL = old.old.appendingPathComponent("curation.jsonl")
     for action: CurationAction in [
         .hideNode(id: "shop_cart_legacytotal", label: "legacyTotal()"), .hidePath(glob: "work/shop/vendor/**", note: "work/shop/vendor/"),
-        .keep(findingID: "generated:work/shop/src/gen/", note: "gen/"), .hideNode(id: "shop_gone_oldthing", label: "oldThing()"), .hideConfigLabel(key: "scripts"),
+        .keep(findingID: "generated:work/shop/src/gen/", note: "gen/"), .hideNode(id: "shop_gone_oldthing", label: "oldThing()"),
     ] {
         var log = try CurationLog(url: logURL)
         try log.append(log.entries(for: [action], at: anOldDate))
     }
+    try Data((String(contentsOf: logURL, encoding: .utf8) + oldDecisions(from: 5)).utf8).write(to: logURL)
     try GraphPlans.save([GraphPlan(id: "all", name: "Machine-wide", areaIDs: ["work", "home"], isHome: true)], to: old.old)
 
     // As 0.11 wrote it: the graph in parts, with the decisions naming graphify's ids.
@@ -212,22 +214,44 @@ private func restoredDecisionChecks(_ base: URL) throws {
     }
     try abWrite(#"{"graphitree_parts":{"nodes":10}}"#, oldBackup.appendingPathComponent("graph/_index.json"))
     for project in ["work/shop", "work/till", "home/notes"] { try abWrite(part(project), oldBackup.appendingPathComponent("graph/\(project).json")) }
+    // The home graph's had the Playbook as well, and Arrange's choices only with the labels.
+    try PlaybookFile.save(Playbook(libraries: [PlaybookLibrary(name: "Vaul")]), to: oldBackup, now: anOldDate)
+    var labels = FolderFile.load(from: oldBackup) ?? FolderMap()
+    labels.placement["work/till"] = .leftOut(reason: "Left out")
+    try FolderFile.save(labels, to: oldBackup)
     // As it's written now, after the same decisions have moved.
     let moved = try DataMove.run(from: old.old, root: old.root, index: index, now: .now).folder
     let newBackup = base.appendingPathComponent("new-backup", isDirectory: true)
-    for (name, data) in try BackupContents.build(graphID: "all", arrangement: BackupJob.arrangement(outDirectory: moved, graph: nil), outDirectory: moved).files {
+    for (name, data) in try BackupContents.build(graphID: "all", arrangement: BackupJob.arrangement(outDirectory: moved), outDirectory: moved).files {
         try abWrite(String(decoding: data, as: UTF8.self), newBackup.appendingPathComponent(name))
     }
 
     let fromOld = try BackupRestore.decisions(from: oldBackup, index: index), fromNew = try BackupRestore.decisions(from: newBackup, index: index)
     expectEqual(Set(fromOld.rules), Set(fromNew.rules), "decisions come back from an old backup too")
+    expectEqual(fromOld.playbook?.libraries.map(\.name), ["Vaul"], "and the Playbook, which only those have")
+    check(fromNew.playbook == nil, "a backup from now has none")
+    /// Restores the old backup into a folder that's empty, or that has these labels.
+    func restored(_ name: String, _ labels: FolderMap? = nil) throws -> (leftOut: [LeftOut.Line], added: BackupRestore.Added) {
+        let mac = try MadeUpRoot(base.appendingPathComponent(name, isDirectory: true))
+        try DataFolder.mark(mac.out)
+        try FileManager.default.removeItem(at: mac.out.appendingPathComponent(FolderFile.fileName))
+        if let labels { try FolderFile.save(labels, to: mac.out) }
+        let added = try BackupRestore.add([fromOld], to: mac.out, now: .now)
+        return (LeftOut.load(from: mac.out).lines, added)
+    }
+    expectEqual(try restored("old-into-empty").leftOut, [LeftOut.whole("work/till")], "what Arrange left out is on the list, where it can be put back")
+    var putBack = labels
+    putBack.placement = [:]
+    let withLabels = try restored("old-into-labels", putBack)
+    expectEqual(withLabels.leftOut, [], "but not where your labels stay as they are, because you may have put it back since")
+    expectEqual([withLabels.added.leftOut, withLabels.added.labels == .kept ? 1 : 0], [0, 1], "and the result counts none")
     expectEqual(Set(fromNew.rules.map(\.action)), [
         .hideNode(id: "work/shop|src/cart/cart.ts|function|legacyTotal", label: "legacyTotal()"), .hidePath(glob: "work/shop/vendor/**", note: "work/shop/vendor/"),
         .keep(findingID: "generated:work/shop/src/gen/", note: "gen/"),
     ], "each names what it's about as the new index does")
     expectEqual(fromOld.lost, ["Hide \"oldThing\" in work/shop/src/gone.ts: that item isn't in the new index"], "what can't be matched is named")
     expectEqual(fromNew.lost, ["Hide \"oldThing\": only the old graph knew where it was"], "and so is what never was")
-    expectEqual([fromOld.notNeeded.count, fromNew.notNeeded.count], [1, 1], "what the new index doesn't have is listed as no longer needed")
+    expectEqual([fromOld.notNeeded.count, fromNew.notNeeded.count], [2, 0], "what the new index doesn't have is listed as no longer needed, unless the move has taken it back")
     check(fromOld.map?.folders.count == 2 && fromOld.graphs.map(\.id) == ["all"] && !fromOld.isOneOfSeveral, "the labels and the graph come with it")
 
     for name in [FolderFile.fileName, GraphPlans.fileName, LeftOut.fileName] { try abWrite("{", newBackup.appendingPathComponent(name)) }
@@ -287,7 +311,7 @@ private func restoreChecks(_ base: URL) throws {
     expectEqual(Set(map?.folders.map(\.path) ?? []), ["work", "home"], "from both of them")
     expectEqual(map?.label("work")?.purpose.title, "Shop floor", "with your own labels")
     expectEqual(map?.placement, ["work/gone": .leftOut(reason: "Left out")], "and where projects go")
-    let arrangement = BackupJob.arrangement(outDirectory: empty.out, graph: nil)
+    let arrangement = BackupJob.arrangement(outDirectory: empty.out)
     expectEqual(Set(arrangement.graphs.map(\.id)), ["w", "h"], "each graph is there again")
     let log = try CurationLog(url: empty.out.appendingPathComponent("curation.jsonl"))
     expectEqual(Set(log.entries.map(\.batch)).count, 1, "one undo takes the whole restore back")
@@ -299,6 +323,19 @@ private func restoreChecks(_ base: URL) throws {
     expectEqual([second.rules, second.leftOut], [0, 0], "doing it twice adds nothing the second time")
     check(everything(in: empty.out) == after, "and changes nothing")
     expectEqual(second.summary.first, "Everything in it was here already.", "which is what it says")
+
+    // MARK: A Playbook, from before 0.12
+
+    var withPlaybook = BackupRestore.Decisions()
+    withPlaybook.playbook = Playbook(libraries: [PlaybookLibrary(name: "Vaul")])
+    let gotPlaybook = try BackupRestore.add([withPlaybook], to: empty.out, now: .now)
+    expectEqual(PlaybookFile.load(from: empty.out).libraries.map(\.name), ["Vaul"], "an old backup's Playbook comes back where there's none")
+    check(manager.fileExists(atPath: empty.out.appendingPathComponent(PlaybookFile.markdownName).path), "with the file AI tools read")
+    expectEqual(gotPlaybook.summary, ["Your Playbook: taken from the backup."], "and the result says so")
+    withPlaybook.playbook = Playbook(libraries: [PlaybookLibrary(name: "sonner")])
+    let keptPlaybook = try BackupRestore.add([withPlaybook], to: empty.out, now: .now)
+    expectEqual(PlaybookFile.load(from: empty.out).libraries.map(\.name), ["Vaul"], "yours is never written over")
+    expectEqual(keptPlaybook.summary.last, "Your Playbook: yours stays as it was. The backup's isn't restored.", "and that's said too")
 
     // MARK: Into a folder with decisions of its own
 
@@ -331,7 +368,7 @@ private func restoreChecks(_ base: URL) throws {
 
     let alone = try anotherMac("alone")
     let onlyHome = try BackupRestore.add([fetched[1]], to: alone.out, now: .now)
-    let here = BackupJob.arrangement(outDirectory: alone.out, graph: nil)
+    let here = BackupJob.arrangement(outDirectory: alone.out)
     expectEqual(here.graph(ofProject: "home/notes")?.id, "h", "a graph that's restored by itself has its projects")
     expectEqual(here.graph(ofProject: "work/shop")?.name, BackupRestore.restName, "and what it doesn't cover is in a graph of its own")
     expectEqual(here.graph(ofProject: "work/shop")?.backup.destination, BackupPlan.Destination.none, "which isn't backed up")

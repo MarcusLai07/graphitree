@@ -2,7 +2,7 @@
 
 Graphitree includes the third-party software below. Each part keeps its own license, reproduced here. Graphitree's own code is under the MIT License in LICENSE.
 
-graphify and uv aren't included: Graphitree runs them, and they're installed separately. See Credits in the README for them, and please support their work.
+codegraph isn't included: Graphitree downloads it from its own releases and runs it. It's by Colby Mchenry, under the MIT License. See Credits in the README.
 
 ## Swift packages
 

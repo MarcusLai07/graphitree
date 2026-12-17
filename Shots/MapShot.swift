@@ -33,7 +33,7 @@ func shootMap(output: URL) async throws {
     GraphCanvas.page = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("App/Resources/graph.html")
     var problem: String?
     let canvas = GraphCanvas(
-        scene: scene, sceneID: "shot", layout: layout, showsLabels: true, isolatedGroup: nil, focus: nil, fitRequest: 0, zoom: nil,
+        scene: scene, sceneID: "shot", place: "shot", layout: layout, showsLabels: true, isolatedGroup: nil, focus: nil, fitRequest: 0, zoom: nil,
         insets: GraphInsets(left: 20, right: 20, top: 20, bottom: 20), reducesMotion: true, isReviewing: false, spotlight: nil,
         onEvent: { if case .failed(let message) = $0 { problem = message } }
     )

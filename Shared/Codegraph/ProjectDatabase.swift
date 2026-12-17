@@ -59,8 +59,10 @@ final class ProjectDatabase {
         do { return try queue.read(value) } catch let error as DatabaseError { throw Self.problem(error) }
     }
 
+    /// A damaged index gets deleted, so only what can't come right by itself is called that. A full
+    /// disk or a drive that gives an error isn't.
     private static func problem(_ error: DatabaseError) -> Problem {
-        [.SQLITE_BUSY, .SQLITE_LOCKED].contains(error.resultCode) ? .unfinished : .damaged
+        [.SQLITE_NOTADB, .SQLITE_CORRUPT, .SQLITE_ERROR].contains(error.resultCode) ? .damaged : .unfinished
     }
 
     /// Opens a database for reading, even in a folder that can't be written. The combined index uses it too.
@@ -81,7 +83,7 @@ final class ProjectDatabase {
             // A tool in a sandbox may not make them either. Nothing here can write then, so with no
             // changes waiting beside it, the file can be read as it stands.
             let waiting = (try? FileManager.default.attributesOfItem(atPath: url.path + "-wal"))?[.size] as? Int ?? 0
-            guard waiting == 0 else { throw Problem.damaged }
+            guard waiting == 0 else { throw Problem.unfinished }
             var alone = Configuration()
             alone.readonly = true
             do { return try opened(url.absoluteString + "?immutable=1", alone) } catch let error as DatabaseError { throw problem(error) }
@@ -145,8 +147,8 @@ extension ProjectDatabase {
     }
 
     /// Each thing with that label, full name, path or file name, and what uses it. `Cart.add` is
-    /// read as codegraph's own `Cart::add`. One that nothing uses is listed too, so it isn't taken
-    /// for a name that doesn't exist.
+    /// read as codegraph's own `Cart::add`, or as one further in, such as `Shop::Cart::add`. One
+    /// that nothing uses is listed too, so it isn't taken for a name that doesn't exist.
     func usersOf(_ name: String, project: String) throws -> [Use] {
         try read { db in
             let contents = try Contents(db, project: project)
@@ -156,6 +158,7 @@ extension ProjectDatabase {
             if found.isEmpty {
                 let ownName = fullName.replacingOccurrences(of: ".", with: "::")
                 found = contents.items.indices.filter { contents.fullNames[$0] == ownName }
+                if found.isEmpty { found = contents.items.indices.filter { contents.fullNames[$0].hasSuffix("::" + ownName) } }
             }
             guard !found.isEmpty else { return [] }
 
@@ -188,7 +191,6 @@ extension ProjectDatabase {
         private var fileByImportLine: [String: String] = [:]
 
         init(_ db: Database, project: String) throws {
-            var copies: [String: Int] = [:]
             // In the order of the code, so items that share a name are numbered by line.
             let rows = try Row.fetchCursor(db, sql: """
                 SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path, n.start_line, COALESCE(f.generated, 0)
@@ -206,20 +208,25 @@ extension ProjectDatabase {
                 }
                 let isFile = kind == "file"
                 let fullName: String = isFile ? file : row[3]
-                let first = ProjectItems.id(project: project, file: file, kind: kind, name: fullName, copy: 1)
-                let copy = copies[first, default: 0] + 1
-                copies[first] = copy
                 if isFile { itemByFile[file] = items.count }
                 itemByOwnID[ownID] = items.count
                 fullNames.append(fullName)
                 items.append(ProjectItems.Item(
-                    id: copy == 1 ? first : ProjectItems.id(project: project, file: file, kind: kind, name: fullName, copy: copy),
+                    id: ProjectItems.id(project: project, file: file, kind: kind, name: fullName),
                     label: isFile ? (file as NSString).lastPathComponent : row[2],
                     kind: kind,
                     file: file,
                     line: row[5],
                     isGenerated: row[6]
                 ))
+            }
+            let count = Dictionary(items.map { ($0.id, 1) }, uniquingKeysWith: +)
+            var copies: [String: Int] = [:]
+            for place in items.indices {
+                let item = items[place]
+                guard let count = count[item.id], count > 1 else { continue }
+                copies[item.id, default: 0] += 1
+                items[place].id = ProjectItems.id(project: project, file: item.file, kind: item.kind, name: fullNames[place], copy: copies[item.id] ?? 1, of: count)
             }
         }
 

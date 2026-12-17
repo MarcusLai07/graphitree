@@ -91,17 +91,16 @@ func dataFolderChecks() throws {
     try DataFolder.create(in: folder("home/Documents/GitHub"))
     expectEqual(locate(), "home/Documents/GitHub/graphitree-data", "the usual place comes last")
 
-    // MARK: Which is to move
-
-    check(DataFolder.oldFolderToMove(in: root("before"))?.path == old, "an old folder is there to move")
-    check(DataFolder.oldFolderToMove(in: root("moved")) == nil, "but not once there's a new one")
-    check(DataFolder.oldFolderToMove(in: root("moved/work/shop")) == nil, "nor one with nothing of Graphitree's in it")
-
     // MARK: Making one
 
     expectEqual(try DataFolder.create(in: root("moved")).path, moved.path, "making it again gives the one that's there")
+    try folder("moved/work/fake/graphitree-data", "notes.txt")
+    try manager.removeItem(at: root("moved/work/fake").appendingPathComponent("graphitree-data/playbook.json"))
     expectEqual(problem { try DataFolder.create(in: root("moved/work/fake")) }, "There's already a folder called graphitree-data in \(AgentGuide.abbreviate(root("moved/work/fake").path)), and it isn't Graphitree's. Rename it or move it away first.", "someone's own folder of that name is left alone")
     check(!manager.fileExists(atPath: root("moved/work/fake").path + "/graphitree-data/graphitree.json"), "with no marker put in it")
+    try folder("unmarked/graphitree-data", "playbook.json", "curation.jsonl")
+    let unmarked = problem { try DataFolder.create(in: root("unmarked")) }
+    check(unmarked?.contains("graphitree.json has gone") == true && unmarked?.contains("isn't Graphitree's") == false, "one of Graphitree's that has lost its marker isn't called someone else's")
 
     // MARK: The other places that go by its name
 
@@ -110,7 +109,7 @@ func dataFolderChecks() throws {
     try folder("moved/graphify-out.before")
     expectEqual(source.rootPath, root("moved").path, "its root is the folder it's in")
     expectEqual(ProjectPlaces(source: source, leftOut: .init(lines: [])).projects().filter { $0.hasPrefix("graph") }, [], "it isn't a project, whole or half made")
-    expectEqual(FolderScan.scan(root: root("moved").path, identity: []).folders.map(\.path), ["graphify-out.before", "work"], "nor a main folder to label")
+    expectEqual(FolderScan.scan(root: root("moved").path, identity: []).folders.map(\.path), ["work"], "nor a main folder to label")
     try #"{"dependencies":{"sonner":"1"}}"#.write(to: moved.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
     expectEqual(StackScan.scan(root: root("moved").path, projects: ["work/shop"]).libraries.count, 0, "nor is it read for the stack")
     check(FolderMoves.nameProblem("graphitree-data") != nil, "and no folder can be given its name")
@@ -224,6 +223,15 @@ struct OldFolder {
     }
 }
 
+/// Lines of the log as 0.11 wrote them, for decisions 0.12 can no longer make.
+func oldDecisions(from number: Int) -> String {
+    """
+    {"at":"2026-12-14T09:20:00Z","batch":"old1","id":"r\(number)","label":"scripts","op":"hide_config_label"}
+    {"at":"2026-12-14T09:20:00Z","batch":"old2","id":"r\(number + 1)","note":"Json","op":"reject_edges","scope":"cross_project","target":"notes_json"}
+
+    """
+}
+
 func carriedDecisionChecks() throws {
     let base = try checkFolder("carry")
     defer { try? FileManager.default.removeItem(at: base) }
@@ -257,17 +265,15 @@ func carriedDecisionChecks() throws {
         .hidePath(glob: "work/shop/vendor/**", note: "work/shop/vendor/"),
         .keep(findingID: "generated:work/shop/src/gen/", note: "gen/"),
         .hideNode(id: "shop_gone_oldthing", label: "oldThing()"),
-        .hideConfigLabel(key: "scripts"),
-        .rejectCrossLinks(node: "notes_json", label: "Json"),
-    ], then: "{\"id\":\"r7\",\"at\":\"2026-12-14T09:20:00Z\",\"op\":\"from_a_newer_app\"}\nnot a decision")
+    ], then: oldDecisions(from: 5) + "{\"id\":\"r7\",\"at\":\"2026-12-14T09:20:00Z\",\"op\":\"from_a_newer_app\"}\nnot a decision")
     let before = try String(contentsOf: logURL, encoding: .utf8)
     let carried = try CarriedDecisions.carry(full, old: old, index: index, now: now)
     try full.append(carried.add)
     let after = try CurationLog(url: logURL)
 
     expectEqual(try String(String(contentsOf: logURL, encoding: .utf8).prefix(before.count)), before, "your log is kept to the byte, and only added to")
-    expectEqual(carried.add.map(\.op), ["revoke", "hide_node"], "with the old decision taken back and the new one made")
-    expectEqual(carried.add.map(\.id), ["r8", "r9"], "numbered on from what's there")
+    expectEqual(carried.add.map { [$0.op, $0.rule ?? ""] }, [["revoke", "r1"], ["hide_node", ""], ["revoke", "r5"], ["revoke", "r6"]], "with the old decision taken back and the new one made, and what's no longer needed taken back too")
+    expectEqual(carried.add.map(\.id), ["r8", "r9", "r10", "r11"], "numbered on from what's there")
     let hiddenNow = try hidden(by: after.entries)
     check(hiddenNow.contains("work/shop|src/cart/cart.ts|function|legacyTotal"), "a hidden item is matched by its file and name")
     check(hiddenNow.contains("work/shop|vendor/lib.ts|function|vendored"), "a path rule carries over as it is")
@@ -279,7 +285,7 @@ func carriedDecisionChecks() throws {
         "Reject links between projects on \"Json\": the new index has none",
     ], "rules about config keys and links between projects are listed as no longer needed")
     expectEqual(carried.carried, 3, "and the rest are counted")
-    let made9 = after.entries.last
+    let made9 = after.entries.first { $0.id == "r9" }
     expectEqual(made9?.at, after.entries.first?.at, "a carried decision keeps the day you made it")
     expectEqual(made9?.batch, after.entries.first?.batch, "and what it's undone with")
     expectEqual(made9?.note, "legacyTotal()", "and its name")
@@ -287,6 +293,7 @@ func carriedDecisionChecks() throws {
     let again = try CarriedDecisions.carry(after, old: old, index: index, now: now)
     expectEqual(again.add, [], "carrying a log that's been carried adds nothing")
     expectEqual(again.carried, 3, "because those decisions already fit")
+    expectEqual(again.notNeeded, [], "and what wasn't needed is only listed once")
 
     // MARK: Matching an item
 
@@ -296,7 +303,23 @@ func carriedDecisionChecks() throws {
     let ambiguous = try carry([.hideNode(id: "shop_cart_total", label: ".total()")])
     expectEqual(ambiguous.lost, ["Hide \"total\" in work/shop/src/cart/cart.ts: 2 items there have that name"], "two possible matches is no match")
     check(ambiguous.add.isEmpty && ambiguous.carried == 0, "and nothing is guessed")
-    expectEqual(try carry([.hideNode(id: "till_drawer_opendrawer", label: "openDrawer()")]).lost, ["Hide \"openDrawer\" in work/till/src/drawer.ts: work/till isn't indexed"], "a project that couldn't be indexed is named as the reason")
+    let twoOld = old.merging(["shop_gone_legacytotal": OldItem(path: "work/shop/src/cart/cart.ts", label: "legacyTotal()")]) { first, _ in first }
+    let either = try CarriedDecisions.carry(log([.hideNode(id: "shop_gone_legacytotal", label: "legacyTotal()")]), old: twoOld, index: index, now: now)
+    expectEqual([either.lost, either.add.map(\.op)], [["Hide \"legacyTotal\" in work/shop/src/cart/cart.ts: 2 items there have that name"], []], "nor when the old graph had two and one is left, because it can be the other one")
+    expectEqual(try carry([.hideNode(id: "till_drawer_opendrawer", label: "openDrawer()")]).waiting.map(\.inWords), ["Hide \"openDrawer\" in work/till/src/drawer.ts: work/till isn't indexed"], "one about a project that couldn't be indexed waits for it")
+    let gone = old.merging(["gone_a_first": OldItem(path: "work/gone/src/a.ts", label: "first()"), "gone_a_second": OldItem(path: "work/gone/src/a.ts", label: "second()")]) { first, _ in first }
+    let noProject = try CarriedDecisions.carry(log([.hideNode(id: "gone_a_first", label: "first()"), .rejectLink(source: "gone_a_first", target: "gone_a_second", relation: "calls", note: "one to the other")]), old: gone, index: index, now: now)
+    expectEqual(noProject.lost, ["Hide \"first\" in work/gone/src/a.ts: work/gone isn't there any more", "Reject the link \"one to the other\": work/gone isn't there any more"], "one about a project that has gone is named, and doesn't wait for ever")
+    expectEqual(noProject.waiting, [], "nor is anything promised about it")
+    let copies = made.root.appendingPathComponent(GraphCopies.notes, isDirectory: true)
+    try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: true)
+    try (GraphCopies.marks[GraphCopies.notes]! + " -->\n").write(to: copies.appendingPathComponent("shop.md"), atomically: true, encoding: .utf8)
+    let never = ["loose": OldItem(path: "work/tool.ts", label: "run()"), "note": OldItem(path: "ai-memory/shop.md", label: "Shop")]
+    let noWait = try CarriedDecisions.carry(log([.hideNode(id: "loose", label: "run()"), .hideNode(id: "note", label: "Shop")]), old: never, index: index, now: now)
+    expectEqual(noWait.waiting, [], "nothing waits for what will never be indexed")
+    expectEqual(noWait.lost, ["Hide \"run\" in work/tool.ts: work isn't one of your projects"], "a file beside the projects is named")
+    expectEqual(noWait.notNeeded, ["Hide \"Shop\" in ai-memory/shop.md: it's in a copy Graphitree made for graphify, which isn't needed any more"], "and a copy Graphitree made is no longer needed")
+    try FileManager.default.removeItem(at: copies)
     expectEqual(try carry([.hideNode(id: "unheard_of", label: "mystery()")]).lost, ["Hide \"mystery\": the old graph doesn't have it, so there's no file to find it by"], "so is an item the old graph no longer has")
     expectEqual(try carry([.hideNode(id: "string", label: "String")]).notNeeded, ["Hide \"String\": things without a file aren't in the new index"], "and things that had no file are no longer there to hide")
 
@@ -345,6 +368,25 @@ func carriedDecisionChecks() throws {
         let one = try CarriedDecisions.carry(log([.hideNode(id: id, label: "legacyTotal()")]), old: paths, index: alone, now: now)
         expectEqual(one.add.last?.node, "depot|src/cart/cart.ts|function|legacyTotal", "in a single repo's map, paths from \(from) are understood")
     }
+    let rules = try CarriedDecisions.carry(log([
+        .hidePath(glob: "home/depot/vendor/**", note: ""), .hidePath(glob: repo.path + "/src/pay/checkout.ts", note: ""), .keep(findingID: "generated:home/depot/src/gen/", note: ""),
+        .hidePath(glob: "src/cart/**", note: ""), .hidePath(glob: "**/*.snap", note: ""),
+    ]), old: paths, index: alone, now: now)
+    expectEqual(rules.add.compactMap { $0.glob ?? $0.finding }, ["vendor/**", "src/pay/checkout.ts", "generated:src/gen/"], "so are the paths of rules and of what you kept")
+    expectEqual(rules.carried, 5, "and the ones that fit stay as they are")
+    // A name on its own would match in every folder.
+    var flat = OldFolder.shop
+    flat.files += ["index.ts", "src/index.ts"]
+    try writeMadeUpDatabase(flat, in: repo)
+    try alone.store(ProjectDatabase(folder: repo).items(project: "depot"), stamp: "with a file at the top", at: .now, rules: RuleSet(entries: []))
+    let top = try CarriedDecisions.carry(log([.hidePath(glob: "home/depot/index.ts", note: ""), .hidePath(glob: "src/depot/index.ts", note: ""), .keep(findingID: "generated:home/depot/index.ts", note: "")]), old: paths, index: alone, now: now)
+    for rule in top.add.filter({ $0.op == CurationEntry.Op.hidePath }) {
+        let one = RuleSet(entries: [rule])
+        expectEqual(["index.ts", "src/index.ts"].map { one.hidingRule(node: "", path: $0) != nil }, [true, false], "hiding one file at the top of a repo doesn't hide others with its name")
+        try alone.store(ProjectDatabase(folder: repo).items(project: "depot"), stamp: "again", at: .now, rules: one)
+        expectEqual(try alone.orphanedRules(one), [], "and Build knows it's in use")
+    }
+    expectEqual(top.add.compactMap(\.finding), ["generated:index.ts"], "and keeping it goes by its path")
 
     // MARK: Old files that are odd
 
@@ -352,6 +394,18 @@ func carriedDecisionChecks() throws {
     expectEqual(try OldGraph.items(in: made.old.appendingPathComponent("graph.json")), ["x": OldItem(path: "x.ts", label: "X"), "y": OldItem(path: "", label: "")], "one broken item doesn't lose the rest")
     try "{".write(to: made.old.appendingPathComponent("graph.json"), atomically: true, encoding: .utf8)
     check(problem { try OldGraph.items(in: made.old.appendingPathComponent("graph.json")) } != nil, "a broken graph isn't taken for an empty one")
+}
+
+/// The report as the move's last screen has it.
+func reportText(_ report: DataMove.Report) -> String {
+    MoveWords.parts(of: report).map { part in
+        ([MoveWords.title(of: part.kind)] + part.lines.map { "- " + $0.what + ($0.detail.map { ": " + $0 } ?? "") }).joined(separator: "\n")
+    }.joined(separator: "\n\n")
+}
+
+extension DataMove.Step {
+    /// Once the new folder is in use, what goes wrong is named in the report instead.
+    var canFail: Bool { self != .links && self != .notes }
 }
 
 extension OldFolder {
@@ -384,8 +438,9 @@ extension OldFolder {
         var log = try CurationLog(url: old.appendingPathComponent("curation.jsonl"))
         try log.append(log.entries(for: [
             .hideNode(id: "shop_cart_legacytotal", label: "legacyTotal()"), .hidePath(glob: "work/shop/vendor/**", note: "work/shop/vendor/"),
-            .hideNode(id: "shop_gone_oldthing", label: "oldThing()"), .hideConfigLabel(key: "scripts"),
+            .hideNode(id: "shop_gone_oldthing", label: "oldThing()"),
         ], at: anOldDate))
+        try Data((String(contentsOf: log.url, encoding: .utf8) + oldDecisions(from: 4)).utf8).write(to: log.url)
         // What Graphitree and graphify can make again, or don't need.
         for file in ["graph.clean.json", "memory-places.json", "folders/work.json", "graphs/app.json", "graph.json.bak", "graph.html", "GRAPH_REPORT.md", "manifest.json", "cost.json", "cache/ast/a.json",
                      ".graphify_labels.json", "2026-12-01/graph.json", "wiki/index.md", ".DS_Store"] { try write("{}", file) }
@@ -394,11 +449,7 @@ extension OldFolder {
         // Claude Code's notes, and the copies Graphitree made of them.
         let note = home.appendingPathComponent(".claude/projects/-made-up/memory/cart.md")
         try write("The cart holds lines.\n", note.lastPathComponent, in: note.deletingLastPathComponent())
-        try write("\(MemoryCopy.marker): ~/.claude/projects/-made-up/memory/cart.md. -->\nThe cart holds lines.\n", "ai-memory/work/shop/cart.md", in: root)
-        // The copy of the Playbook that graphify read.
-        var copied = Playbook()
-        copied.habits["always"] = "Plain words."
-        try PlaybookFile.writeGraphCopy(copied, root: root.path)
+        for (file, text) in GraphCopies.madeUp { try write(text, file, in: root) }
         // Two repos the workflow is served to. One of them has gone since.
         for project in ["work/shop", "home/gone"] { try madeUpGit(makeFolder(project), "init", "-q") }
         let requests = [WorkflowServing.Request(path: at("work/shop"), project: "work/shop", purpose: .work), WorkflowServing.Request(path: at("home/gone"), project: "home/gone", purpose: .personal)]
@@ -474,7 +525,7 @@ func dataMoveChecks() throws {
     expectEqual(report.leftOut, 2, "how many left-out paths came along")
     expectEqual(report.carried, 2, "how many decisions carried over")
     expectEqual(report.lost, ["Hide \"oldThing\" in work/shop/src/gone.ts: that item isn't in the new index"], "what couldn't")
-    expectEqual(report.notNeeded, ["Hide the config key \"scripts\": config files aren't in the new index"], "what's no longer needed")
+    expectEqual(report.notNeeded, ["Hide the config key \"scripts\": config files aren't in the new index", "Reject links between projects on \"Json\": the new index has none"], "what's no longer needed")
     expectEqual(report.leftBehind, ["my-notes.txt"], "and a file neither tool made is named, not lost")
     expectEqual(DataMove.savedReport(in: new), report, "it's kept in the folder")
 
@@ -490,9 +541,9 @@ func dataMoveChecks() throws {
     expectEqual(link("work/shop/.claude/skills/own"), made.at("work/till"), "a link that isn't Graphitree's is never touched")
     expectEqual(try manager.contentsOfDirectory(atPath: made.at("work/shop/.agents/skills")), ["plan-slices"], "and nothing else is left there")
     expectEqual(report.relinked, ["work/shop"], "the report names each repo")
-    check(report.problems.contains { $0.contains("home/gone") }, "and one that isn't there any more")
+    check(report.unfinished.contains { $0.contains("home/gone") }, "and one that isn't there any more")
     check(!exists(made.root.appendingPathComponent("home/gone")), "which isn't made again")
-    expectEqual(report.problems.count, 2, "with no other problems")
+    expectEqual([report.problems.count, report.unfinished.count], [1, 1], "with no other problems")
 
     // MARK: Notes
 
@@ -506,6 +557,32 @@ func dataMoveChecks() throws {
     let second = try DataMove.run(from: old, root: made.root, index: index, now: now.addingTimeInterval(60))
     expectEqual(second.report, report, "running it again gives the same report")
     check(everything(in: made.root) == after, "and changes nothing")
+
+    // MARK: Going back to 0.11, and forward again
+
+    expectEqual(DataMove.changedSince(in: new), [], "nothing has changed in the old folder since")
+    /// What 0.11 writes while it's used again.
+    func useOld(_ file: String, at date: Date, in folder: URL? = nil) throws {
+        let url = (folder ?? old).appendingPathComponent(file)
+        if !exists(url) { try "{}".write(to: url, atomically: true, encoding: .utf8) }
+        try manager.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+    }
+    let later = Date.now.addingTimeInterval(3600)
+    let aside = base.appendingPathComponent("aside")
+    try manager.copyItem(at: old, to: aside)
+    for file in ["AGENT_GUIDE.md", "graph.json", "graph.clean.json"] { try useOld(file, at: later) }
+    expectEqual(DataMove.changedSince(in: new), [], "what 0.11 writes by itself isn't a change of yours")
+    try useOld("playbook.json", at: later)
+    try useOld("playbook.before-import-2026-12-18.json", at: later)
+    try useOld(".graphifyignore", at: later, in: made.root)
+    expectEqual(DataMove.changedSince(in: new), ["Your Playbook", "What you left out"], "what was decided there after the move is named, not passed over")
+    DataMove.rememberOld(in: new)
+    expectEqual(DataMove.changedSince(in: new), [], "once it has been said, it isn't said again")
+    try useOld("curation.jsonl", at: later.addingTimeInterval(60))
+    expectEqual(DataMove.changedSince(in: new), ["Cleanup decisions"], "until the next change")
+    try manager.removeItem(at: old)
+    expectEqual(DataMove.changedSince(in: new), [], "and with the old folder gone there's nothing to say")
+    try manager.moveItem(at: aside, to: old)
 
     // The repo was served from 0.11 again, or was on a disk that wasn't plugged in.
     try manager.removeItem(atPath: made.at("work/shop/.agents/skills/plan-slices"))
@@ -528,7 +605,7 @@ func dataMoveChecks() throws {
     expectEqual(link("work/shop/.agents/skills/plan-slices"), new.path + "/served/skills/plan-slices", "and moving again does it too")
 
     let goneRepo = WorkflowServing.load(from: old).repos.keys.first { $0.hasSuffix("/home/gone") } ?? ""
-    expectEqual(report.text, """
+    expectEqual(reportText(report), """
         What moved
         - Your Playbook: playbook.json, PLAYBOOK.md, playbook.before-import-2026-11-02.json
         - Folder labels: folders.json
@@ -539,22 +616,23 @@ func dataMoveChecks() throws {
         - Folders you moved: folder-moves.json
         - The guide AI tools read: AGENT_GUIDE.md
         - What's left out of the index: 2 paths from .graphifyignore
-        - Links to the workflow's skills, in 1 repo: work/shop
+        - Links to the workflow's skills: 1 repo: work/shop
 
         Couldn't be carried over
         - Hide "oldThing" in work/shop/src/gone.ts: that item isn't in the new index
 
         No longer needed
         - Hide the config key "scripts": config files aren't in the new index
+        - Reject links between projects on "Json": the new index has none
 
-        Left in graphify-out, not made by Graphitree or graphify
+        Stayed behind in graphify-out
         - my-notes.txt
 
         To look at
         - The line "!work/shop/vendor/keep.ts" in .graphifyignore has no match in the new list, so what it brings back stays left out.
         - home/gone isn't at \(goneRepo) any more, so its links to the workflow's skills weren't changed.
         """, "the report can be read as text, in plain words")
-    expectEqual(DataMove.Report().text, "", "with empty parts left out")
+    expectEqual(reportText(DataMove.Report()), "", "with empty parts left out")
 
     try oddMoveChecks(base.appendingPathComponent("odd", isDirectory: true), home: home)
 }
@@ -575,17 +653,33 @@ private func oddMoveChecks(_ base: URL, home: URL) throws {
     check(problem { try move(taken) }?.contains("isn't Graphitree's") == true, "someone's own graphitree-data stops the move")
     expectEqual(everything(in: taken.new).count, 1, "and isn't touched")
 
+    // Someone puts something in it while the rest is copied.
+    let filled = try fresh("filled")
+    try manager.createDirectory(at: filled.new, withIntermediateDirectories: true)
+    check(problem {
+        try DataMove.run(from: filled.old, root: filled.root, index: filled.index(), now: anOldDate) { step in
+            if step == .finishing { try "mine".write(to: filled.new.appendingPathComponent("mine.txt"), atomically: true, encoding: .utf8) }
+        }
+    } != nil, "a folder that was empty at the start is looked at again before it's replaced")
+    expectEqual(Array(everything(in: filled.new).keys), ["mine.txt"], "so nothing in it is lost")
+
     // An empty one is no hindrance, and what goes wrong once the new folder is in use is only named.
     let late = try fresh("late")
     try manager.createDirectory(at: late.new, withIntermediateDirectories: true)
     let locked = late.at("work/shop/.agents/skills/plan-slices")
     expectEqual(try ProcessRunner.run("/usr/bin/chflags", ["-h", "uchg", locked]).status, 0, "a made-up link can be locked")
     defer { _ = try? ProcessRunner.run("/usr/bin/chflags", ["-h", "nouchg", locked]) }
+    // A note of someone's own, beside Graphitree's copies.
+    try "Mine\n".write(toFile: late.at("ai-memory/work/mine.md"), atomically: true, encoding: .utf8)
     struct Stopped: Error {}
     let named = try DataMove.run(from: late.old, root: late.root, index: late.index(), now: anOldDate) { if !$0.canFail { throw Stopped() } }.report
     check(DataFolder.isOne(late.new), "an empty graphitree-data is filled, and nothing after that stops the move")
-    check(named.problems.contains { $0.hasPrefix(".agents/skills/plan-slices in work/shop still points at the old folder") } && named.relinked.isEmpty, "a link that can't be changed is named")
+    check(named.unfinished.contains { $0.hasPrefix(".agents/skills/plan-slices in work/shop still points at the old folder") } && named.relinked.isEmpty, "a link that can't be changed is named")
     expectEqual(try manager.contentsOfDirectory(atPath: (locked as NSString).deletingLastPathComponent), ["plan-slices"], "with nothing half made beside it")
+    expectEqual((try? manager.subpathsOfDirectory(atPath: late.at("ai-memory")))?.sorted(), ["work", "work/mine.md"], "someone's own note stays when Graphitree's copies go")
+    expectEqual(try ProcessRunner.run("/usr/bin/chflags", ["-h", "nouchg", locked]).status, 0, "once the link isn't locked any more")
+    let solved = try DataMove.run(from: late.old, root: late.root, index: late.index(), now: anOldDate).report
+    check(!solved.unfinished.contains { $0.contains("still points at the old folder") } && solved.relinked == ["work/shop"], "the next launch puts it right, and no longer names it")
 
     // The Mac went off halfway, and then the move ran again.
     let cut = try fresh("cut")
@@ -627,7 +721,7 @@ private func oddMoveChecks(_ base: URL, home: URL) throws {
     try "/made-up/old/place\n".write(to: elsewhere.old.appendingPathComponent(".graphify_root"), atomically: true, encoding: .utf8)
     let stale = try DataMove.run(from: elsewhere.old, root: elsewhere.root, index: index, now: anOldDate)
     expectEqual(stale.report.leftOut, 2, "what's left out is carried from beside the folder, wherever graphify thinks it is")
-    expectEqual(stale.report.problems.count, 2, "with the same things to look at")
+    expectEqual([stale.report.problems.count, stale.report.unfinished.count], [1, 1], "with the same things to look at")
 
     // Something was left out in Graphitree before the folder moved.
     let listed = try fresh("listed")
@@ -635,7 +729,7 @@ private func oddMoveChecks(_ base: URL, home: URL) throws {
     let whole = LeftOut.load(from: listed.old)
     let withList = try move(listed)
     expectEqual(LeftOut.load(from: listed.new), whole, "a list that's Graphitree's own already comes along as it is")
-    check(withList.text.contains("What you left out: left-out.json") && !withList.text.contains(".graphifyignore"), "and the report doesn't say it came from graphify's")
+    check(reportText(withList).contains("What you left out: left-out.json") && !reportText(withList).contains(".graphifyignore"), "and the report doesn't say it came from graphify's")
 
     // The Playbook is a link to somewhere else.
     let linked = try fresh("linked")

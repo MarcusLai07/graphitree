@@ -28,6 +28,11 @@ struct MoveSheet: View {
         _name = State(initialValue: start.newName)
     }
 
+    private struct Subject: Equatable {
+        let request: MoveRequest
+        let busy: String?
+    }
+
     private var request: MoveRequest { MoveRequest(item: start.item, newParent: start.newParent, newName: start.isRename ? name : start.newName) }
     private var root: String { model.graphRoot }
 
@@ -42,7 +47,8 @@ struct MoveSheet: View {
             onCancel: { dismiss() },
             onMove: { Task { await move() } }
         )
-        .task(id: request) {
+        // Checked again when a refresh ends, because a project can't move during one.
+        .task(id: Subject(request: request, busy: model.moveBusyReason)) {
             // A short pause while typing a new name, so git and lsof don't run on every key.
             if start.isRename { try? await Task.sleep(for: .milliseconds(350)) }
             guard !Task.isCancelled else { return }

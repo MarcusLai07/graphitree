@@ -1,9 +1,8 @@
 import Foundation
 
-// Whether each AI connection still works: Claude Code's sign-in, API keys, servers on this Mac and
-// AWS profiles. Every check is free. Claude Code is asked on this Mac, a key is tried on its
-// provider's list of models, which generates nothing, and a server on this Mac is asked which
-// models it has. Keys only go to the addresses the app already sends that provider's requests to.
+// Whether each AI connection still works: Claude Code's sign-in, API keys and servers on this
+// Mac. Every check is free. Claude Code is asked on this Mac, a key is tried on its provider's list
+// of models, which generates nothing, and a server on this Mac is asked which models it has. Keys only go to the addresses the app already sends that provider's requests to.
 // The parts that decide what an answer means are pure, so the checks can test them.
 
 // MARK: - What a check found
@@ -26,14 +25,12 @@ struct ConnectionHealth: Equatable, Sendable {
     enum Fix: Equatable, Sendable {
         /// Sign in to Claude Code again, with `claude auth login` in Terminal.
         case signIn
-        /// Paste a new key, or correct the endpoint or profile.
+        /// Paste a new key, or correct the endpoint.
         case replaceKey
         /// Open the app that runs the server.
         case startServer
         /// Pull the model, or pick one the server has.
         case pickModel
-        /// Sign in to AWS again, with `aws sso login`.
-        case signInToAWS(profile: String)
     }
 
     let level: Level
@@ -80,67 +77,6 @@ struct ClaudeSignIn: Equatable, Sendable {
     var planName: String? {
         guard method == nil || method == "claude.ai", let plan, !plan.isEmpty else { return nil }
         return plan.prefix(1).uppercased() + plan.dropFirst() + " plan"
-    }
-}
-
-// MARK: - AWS profiles
-
-struct AWSProfile: Equatable, Sendable {
-    let name: String
-    /// Set when the profile signs in through IAM Identity Center.
-    var ssoStartURL: String?
-}
-
-enum AWSFiles {
-    /// Profiles from ~/.aws/config (`[profile name]`, `[default]`) and ~/.aws/credentials (`[name]`).
-    static func profiles(config: String, credentials: String) -> [String: AWSProfile] {
-        var result: [String: AWSProfile] = [:]
-        let configSections = sections(config)
-        var sessions: [String: String] = [:]
-        for (header, values) in configSections where header.hasPrefix("sso-session ") {
-            sessions[String(header.dropFirst("sso-session ".count))] = values["sso_start_url"]
-        }
-        for (header, values) in configSections {
-            let name: String
-            if header == "default" { name = "default" } else if header.hasPrefix("profile ") { name = String(header.dropFirst("profile ".count)) } else { continue }
-            let start = values["sso_start_url"] ?? values["sso_session"].flatMap { sessions[$0] }
-            result[name] = AWSProfile(name: name, ssoStartURL: start)
-        }
-        for (header, _) in sections(credentials) where result[header] == nil {
-            result[header] = AWSProfile(name: header, ssoStartURL: nil)
-        }
-        return result
-    }
-
-    /// Whether an IAM Identity Center sign-in for `startURL` is still good, from the tokens the AWS
-    /// CLI caches. A token that can refresh itself counts. Nil when there's no token at all.
-    static func ssoSignedIn(startURL: String, tokens: [Data], now: Date) -> Bool? {
-        var found = false
-        for data in tokens {
-            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  (object["startUrl"] as? String) == startURL else { continue }
-            found = true
-            if let refresh = object["refreshToken"] as? String, !refresh.isEmpty { return true }
-            if let expires = (object["expiresAt"] as? String).flatMap(ConnectionCheck.date), expires > now { return true }
-        }
-        return found ? false : nil
-    }
-
-    private static func sections(_ text: String) -> [(String, [String: String])] {
-        var result: [(String, [String: String])] = []
-        for line in text.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("#") || trimmed.hasPrefix(";") || trimmed.isEmpty { continue }
-            if trimmed.hasPrefix("["), trimmed.hasSuffix("]") {
-                let header = trimmed.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
-                result.append((header.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " "), [:]))
-            } else if let equals = trimmed.firstIndex(of: "="), !result.isEmpty {
-                let key = trimmed[..<equals].trimmingCharacters(in: .whitespaces)
-                let value = trimmed[trimmed.index(after: equals)...].trimmingCharacters(in: .whitespaces)
-                result[result.count - 1].1[key] = value
-            }
-        }
-        return result
     }
 }
 
@@ -221,23 +157,10 @@ enum ConnectionCheck {
         return ConnectionHealth(level: .ok, status: "Running", detail: "\(shown) · \(what).")
     }
 
-    static func bedrock(profile: String, profiles: [String: AWSProfile], ssoSignedIn: Bool?) -> ConnectionHealth {
-        guard let found = profiles[profile] else {
-            return ConnectionHealth(level: .broken, status: "Profile missing", detail: "There's no AWS profile called \(profile) in ~/.aws. Add it with aws configure, or change the profile here.", fix: .replaceKey)
-        }
-        guard found.ssoStartURL != nil else {
-            return ConnectionHealth(level: .ok, status: "Profile found", detail: "Uses the \(profile) profile from ~/.aws.")
-        }
-        if ssoSignedIn == true {
-            return ConnectionHealth(level: .ok, status: "Signed in", detail: "Signed in to AWS with the \(profile) profile.")
-        }
-        return ConnectionHealth(level: .broken, status: "Signed out of AWS", detail: "The \(profile) profile's AWS sign-in has ended. Sign in again with aws sso login in Terminal.", fix: .signInToAWS(profile: profile))
-    }
-
     // MARK: Requests
 
     /// The free request that shows whether a provider's key or server works: its list of models.
-    /// Nil when the provider has nothing to ask, such as Bedrock, or a value is missing.
+    /// Nil when a value is missing.
     static func request(for provider: ModelProvider, values: [String: String]) -> URLRequest? {
         func value(_ key: String) -> String? {
             let text = (values[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -343,13 +266,13 @@ enum ChatBadge: Equatable, Sendable {
     case model(id: String, level: ConnectionHealth.Level?)
 
     static func current(stored: String, options: [String], health: [String: ConnectionHealth]) -> ChatBadge {
-        BuildChoice.chatModel(stored, options: options).map { .model(id: $0, level: health[$0]?.level) } ?? .connect
+        ChatChoice.chatModel(stored, options: options).map { .model(id: $0, level: health[$0]?.level) } ?? .connect
     }
 }
 
-extension BuildChoice {
+extension ChatChoice {
     /// The one that's picked, or the first that's set up, since a chat only starts when you type.
-    static func chatModel(_ stored: String, options: [String]) -> String? { resolve(stored, options: options) ?? options.first }
+    static func chatModel(_ stored: String, options: [String]) -> String? { options.contains(stored) ? stored : options.first }
 
     /// Whether the person has picked a model, rather than leaving it to the first one found.
     static func isChosen(_ stored: String?) -> Bool {
@@ -359,7 +282,7 @@ extension BuildChoice {
 
     /// The name shown for a coding tool's or provider's id.
     static func name(of id: String) -> String {
-        AICatalog.codingTools.first { $0.id == id && $0.graphitreeBackend != nil }?.name
+        AICatalog.codingTools.first { $0.id == id && $0.answersChats }?.name
             ?? AICatalog.providers.first { $0.id == id }?.name
             ?? AICatalog.codingTools.first { $0.id == id }?.name
             ?? id
@@ -390,7 +313,7 @@ enum ConnectionChecker {
     /// Checks one coding tool or provider. Nil when Graphitree has no way to check it.
     static func check(_ id: String, home: String, store: AIProviderStore, now: Date = .now) async -> ConnectionHealth? {
         // Gemini CLI and the Gemini API share an id, so only a tool the chats can use is matched here.
-        if let tool = AICatalog.codingTools.first(where: { $0.id == id && $0.graphitreeBackend != nil }) {
+        if let tool = AICatalog.codingTools.first(where: { $0.id == id && $0.answersChats }) {
             guard let command = ToolLocator.command(tool.commands, home: home) else { return nil }
             return ConnectionCheck.claudeCode(await claudeSignIn(command: command), now: now)
         }
@@ -400,10 +323,6 @@ enum ConnectionChecker {
 
     /// Checks a provider with the values given, which may not be saved yet.
     static func check(_ provider: ModelProvider, values: [String: String], home: String, now: Date = .now) async -> ConnectionHealth {
-        if provider.id == "bedrock" {
-            let profile = (values["AWS_PROFILE"] ?? "").trimmingCharacters(in: .whitespaces)
-            return bedrock(profile: profile.isEmpty ? "default" : profile, home: home, now: now)
-        }
         guard let request = ConnectionCheck.request(for: provider, values: values) else {
             return ConnectionHealth(level: .broken, status: "Not set up", detail: "\(provider.name) is missing its key or server.", fix: .replaceKey)
         }
@@ -432,21 +351,6 @@ enum ConnectionChecker {
                 continuation.resume(returning: result.flatMap { ClaudeSignIn.parse(Data($0.output.utf8)) })
             }
         }
-    }
-
-    private static func bedrock(profile: String, home: String, now: Date) -> ConnectionHealth {
-        let aws = URL(fileURLWithPath: home).appendingPathComponent(".aws")
-        let config = (try? String(contentsOf: aws.appendingPathComponent("config"), encoding: .utf8)) ?? ""
-        let credentials = (try? String(contentsOf: aws.appendingPathComponent("credentials"), encoding: .utf8)) ?? ""
-        let profiles = AWSFiles.profiles(config: config, credentials: credentials)
-        var signedIn: Bool?
-        if let start = profiles[profile]?.ssoStartURL {
-            let cache = aws.appendingPathComponent("sso/cache")
-            let files = (try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)) ?? []
-            let tokens = files.filter { $0.pathExtension == "json" }.compactMap { try? Data(contentsOf: $0) }
-            signedIn = AWSFiles.ssoSignedIn(startURL: start, tokens: tokens, now: now)
-        }
-        return ConnectionCheck.bedrock(profile: profile, profiles: profiles, ssoSignedIn: signedIn)
     }
 
     /// Nothing is cached or kept between checks, and nothing waits for a connection to appear.

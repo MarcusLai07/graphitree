@@ -167,7 +167,8 @@ enum StackScan {
         .init(package: "react-day-picker", name: "React DayPicker", url: "https://daypicker.dev", task: "Date pickers"),
     ]
 
-    private static let skippedFolders: Set<String> = [
+    /// What tools make or download in a project.
+    static let skippedFolders: Set<String> = [
         "node_modules", ".git", "dist", "build", ".next", ".nuxt", ".venv", "venv",
         "Pods", "DerivedData", "build.noindex", ".build", "target", "vendor", "coverage", ".turbo", ".cache",
     ]

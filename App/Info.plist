@@ -36,7 +36,7 @@
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>Graphitree reads your knowledge graph and checks its source files in Documents.</string>
+	<string>Graphitree indexes the code of your projects in Documents, and keeps each index in the project's folder.</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>

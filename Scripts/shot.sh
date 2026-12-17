@@ -12,7 +12,11 @@ home="$(cd "$home" && pwd -P)"
 # macOS leaves /private off when it tidies a path, and a picture writes ~ only for the same spelling.
 home="${home#/private}"
 xcodegen generate >/dev/null
-xcodebuild -project Graphitree.xcodeproj -scheme GraphitreeShots -configuration Debug -derivedDataPath build.noindex build 2>&1 | grep -E "error:|BUILD FAILED" >&2 || true
+# Without a build that worked, the last one would draw its old pictures.
+if ! built="$(xcodebuild -project Graphitree.xcodeproj -scheme GraphitreeShots -configuration Debug -derivedDataPath build.noindex build 2>&1)"; then
+  grep -E "error:|BUILD FAILED" <<<"$built" >&2 || true
+  exit 1
+fi
 folder=(-dataDirectory "$home/Code/graphitree-data")
 for argument in "$@"; do [ "$argument" != "-dataDirectory" ] || folder=(); done
 # Nothing from this shell is passed on: not your sign-ins, not your home folder.

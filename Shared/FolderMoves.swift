@@ -134,7 +134,7 @@ enum FolderMoves {
         if trimmed != name { return "Names can't start or end with a space." }
         if name.contains("/") || name.contains(":") { return "Names can't contain / or :." }
         if name.hasPrefix(".") { return "A name starting with a dot hides the folder." }
-        if FolderScan.skipped.contains(name) { return "Graphitree never lists a folder called \(name), so pick another name." }
+        if FolderScan.isReserved(name) { return "Graphitree never lists a folder called \(name), so pick another name." }
         return nil
     }
 
@@ -427,6 +427,7 @@ enum FolderMoves {
                 fixups.problems.append("The cleanup decisions about it couldn't be changed, so what you hid there shows again: \(error.localizedDescription)")
             }
         }
+        DataMove.follow(from: old, to: new, in: outDirectory)
 
         // Repos inside that follow the workflow keep their place in Workflow › Repos.
         do {

@@ -28,6 +28,7 @@ func moveShot() -> some View {
     case "problems": .done(DataMove.Report(
         moved: ["AGENT_GUIDE.md", "PLAYBOOK.md", "curation.jsonl", "playbook.json", "served", "workflow-serving.json"], leftOut: 4, carried: 28,
         lost: ["Hide \"oldThing\" in work/shop/src/gone.ts: that item isn't in the new index"] + (1...12).map { "Hide \"total\($0)\" in work/shop/src/cart/cart.ts: 2 items there have that name" },
+        waiting: [WaitingDecision(entry: "r1", project: "work/prices", decision: "Hide \"oldPrice\" in work/prices/src/prices.ts")],
         notNeeded: ["Hide the config key \"scripts\": config files aren't in the new index", "Reject links between projects on \"Json\": the new index has none"],
         relinked: ["work/shop"], leftBehind: ["my-notes.txt"],
         problems: [

@@ -5,7 +5,7 @@ import Foundation
 // Graphitree's and change everywhere when the Playbook changes.
 //
 // - Graphitree writes the skills the workflow's stations use into one folder per graph,
-//   `graphify-out/served/skills/<name>/`, from the Playbook.
+//   `graphitree-data/served/skills/<name>/`, from the Playbook.
 // - A served repo gets links to that folder for the stations its own skills leave empty:
 //   `.agents/skills/<name>` for every tool, and `.claude/skills/<name>` for Claude Code, which
 //   doesn't read `.agents/skills` yet. Both are listed in `.git/info/exclude`, so git never sees them.
@@ -14,7 +14,7 @@ import Foundation
 
 enum WorkflowServing {
     static let recordName = "workflow-serving.json"
-    /// Under graphify-out, which graphify skips.
+    /// Inside Graphitree's folder.
     static let storeFolder = "served/skills"
     static let excludeHeader = "# Linked by Graphitree's workflow, so they stay out of git"
 

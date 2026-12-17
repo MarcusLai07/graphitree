@@ -35,10 +35,10 @@ func codegraphShapeChecks() throws {
 
     // MARK: An item's id
 
-    expectEqual(ProjectItems.id(project: "work/shop", file: "src/cart/cart.ts", kind: "function", name: "Cart::add", copy: 1),
+    expectEqual(ProjectItems.id(project: "work/shop", file: "src/cart/cart.ts", kind: "function", name: "Cart::add"),
                 "work/shop|src/cart/cart.ts|function|Cart::add", "an item's id has no line number in it")
-    expectEqual(ProjectItems.id(project: "work/shop", file: "src/cart/cart.ts", kind: "function", name: "Cart::add", copy: 2),
-                "work/shop|src/cart/cart.ts|function|Cart::add|2", "a second item with the same name gets a number")
+    expectEqual(ProjectItems.id(project: "work/shop", file: "src/cart/cart.ts", kind: "function", name: "Cart::add", copy: 2, of: 3),
+                "work/shop|src/cart/cart.ts|function|Cart::add|2/3", "one of several with the same name says which, and of how many, so that it never comes to mean another when one of them goes")
 
     // MARK: Running codegraph
 

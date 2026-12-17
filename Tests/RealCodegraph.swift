@@ -406,7 +406,7 @@ private func realMoveChecks(_ program: CodegraphProgram, base: URL, locks: URL, 
     try log.append(log.entries(for: [
         .hideNode(id: "shop_cart_total", label: ".total()"), .hideNode(id: "till_drawer_opendrawer", label: "openDrawer()"),
         .rejectLink(source: "shop_checkout_submitorder", target: "shop_cart_add", relation: "calls", note: "submitOrder() to .add()"),
-        .rejectCrossLinks(node: "notes_json", label: "Json"), .keep(findingID: "duplicate:work/shop", note: "work/shop"), .keep(findingID: "label:scripts", note: "scripts"),
+        .keep(findingID: "duplicate:work/shop", note: "work/shop"), .keep(findingID: "label:scripts", note: "scripts"),
     ], at: anOldDate))
     let guide = made.old.path + "/" + AgentGuide.fileName
     for (file, text) in [
@@ -446,7 +446,7 @@ private func realMoveChecks(_ program: CodegraphProgram, base: URL, locks: URL, 
         }
     }
     func block(_ text: String) -> String { "~~~~text\n\(short(text))\n~~~~\n" }
-    var written = "# A sample move\n\nA made-up old folder, whose three projects codegraph \(CodegraphSetup.version) had just indexed.\n\n## What you'd be shown\n\n" + block(report.text)
+    var written = "# A sample move\n\nA made-up old folder, whose three projects codegraph \(CodegraphSetup.version) had just indexed.\n\n## What you'd be shown\n\n" + block(reportText(report))
     written += "\n## Your AI tools' settings\n\nEach is shown first, and changed only where you tick it.\n"
     for change in ToolChange.pending(home: home.path, folder: folder, root: made.root.path) {
         written += "\n### \(change.tool): `\(short(change.file))`\n\n"

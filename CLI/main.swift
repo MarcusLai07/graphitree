@@ -34,8 +34,8 @@ graphitree: your code knowledge base and playbook, for you and your AI tools.
   graphitree index [project]       Bring every project's index up to date, or one project's
       --rebuild                    Make it again from nothing
   graphitree uninstall             What uninstalling Graphitree would remove and keep
-      --yes                        Uninstall it, moving everything to the Trash. Quit
-                                   Graphitree first
+      --yes                        Uninstall it, moving the app and its files to the Trash.
+                                   Quit Graphitree first
 
   --graph <folder>                 Use this Graphitree folder, or the one inside this folder
 
@@ -128,7 +128,7 @@ func runBackground() -> Never {
 /// window opens.
 func runIndex() -> Never {
     guard let out = GraphLocator.outDirectory(explicit: options["--graph"]) else { fail(noFolder) }
-    guard let program = CodegraphSetup.installed() else { fail("codegraph isn't installed yet. Open Graphitree to install it.") }
+    guard let program = CodegraphSetup.installed() else { fail(CodegraphSetup.notInstalled) }
     var round = RefreshRound(source: GraphSource(outDirectory: out), program: program, cacheDirectory: AppSupport.indexes, locks: AppSupport.locks)
     var hasFailed = false
     round.onEach = { project, result in

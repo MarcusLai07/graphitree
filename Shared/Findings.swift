@@ -89,7 +89,7 @@ extension GraphIndex {
                 count: nodes,
                 unit: plural(nodes, "item"),
                 note: "\(files.formatted()) \(plural(files, "file"))",
-                removal: .hidePath(glob: isFolder ? group + "**" : group, note: group),
+                removal: .hidePath(glob: isFolder ? group + "**" : PathGlob.only(group), note: group),
                 path: group
             )
         }
@@ -100,7 +100,7 @@ extension GraphIndex {
         var nodeCounts: [String: Int] = [:]
         let rows = try Row.fetchCursor(db, sql: """
             SELECT project, source_file, COUNT(*) FROM nodes
-            WHERE hidden = 0 AND source_file != '' GROUP BY project, source_file
+            WHERE hidden = 0 GROUP BY project, source_file
             """)
         while let row = try rows.next() {
             let project: String = row[0]

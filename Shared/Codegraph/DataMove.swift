@@ -14,6 +14,10 @@ enum DataMove {
         var carried = 0
         /// Cleanup decisions that couldn't be carried over, in words.
         var lost: [String] = []
+        /// Cleanup decisions about projects that couldn't be indexed yet. They're carried once they are.
+        var waiting: [WaitingDecision] = []
+        /// What the old graph knew about those, so that the old folder can go meanwhile.
+        var waitingItems: [String: OldItem] = [:]
         /// Cleanup decisions about things the new index doesn't have, in words.
         var notNeeded: [String] = []
         /// Repos whose links now point at the new folder.
@@ -21,12 +25,17 @@ enum DataMove {
         /// What's in the old folder that neither Graphitree nor graphify made.
         var leftBehind: [String] = []
         var problems: [String] = []
+        /// What went wrong after the new folder came into use. The next launch tries again.
+        var unfinished: [String] = []
+        /// When each of the old folder's files was last written, as far as the person has been told.
+        var oldFiles: [String: Date] = [:]
+        /// Whether the person has closed the move's last screen. Until then, the next launch makes sure
+        /// that everything was done, and shows it.
+        var isClosed = false
     }
 
     enum Step: CaseIterable, Sendable {
         case copying, checking, leftOut, decisions, finishing, links, notes
-        /// Once the new folder is in use, what goes wrong is named in the report instead.
-        var canFail: Bool { self != .links && self != .notes }
     }
 
     static let reportName = "move-report.json"
@@ -37,9 +46,10 @@ enum DataMove {
     static func run(from old: URL, root: URL, index: GraphIndex, now: Date, onStep: (Step) throws -> Void = { _ in }) throws -> (folder: URL, report: Report) {
         let folder = root.appendingPathComponent(DataFolder.name, isDirectory: true)
         if DataFolder.isOne(folder) {
-            // It has moved already. Only links can be left to do.
-            _ = WorkflowServing.repoint(from: old, to: folder)
-            return (folder, savedReport(in: folder) ?? Report())
+            // It has moved already.
+            var report = savedReport(in: folder) ?? Report()
+            finish(folder, from: old, root: root, report: &report)
+            return (folder, report)
         }
         try DataFolder.checkFree(in: root)
         var report = Report()
@@ -48,31 +58,39 @@ enum DataMove {
             try fill(partial, from: old, root: root, index: index, now: now, report: &report, onStep: onStep)
             try onStep(.finishing)
             try save(report, in: partial)
-            // An empty folder of that name would be in the way. `checkFree` has seen that it's empty.
-            if WorkflowServing.exists(folder.path) { try FileManager.default.removeItem(at: folder) }
+            // An empty folder of that name would be in the way. Someone may have filled it meanwhile, and
+            // `rmdir` only takes an empty one.
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(".DS_Store"))
+            if WorkflowServing.exists(folder.path), rmdir(folder.path) != 0 { try DataFolder.checkFree(in: root) }
             try FileManager.default.moveItem(at: partial, to: folder)
         } catch {
             try? FileManager.default.removeItem(at: partial)
             throw error
         }
 
-        // From here the new folder is the one in use.
+        finish(folder, from: old, root: root, report: &report, onStep: onStep)
+        return (folder, report)
+    }
+
+    /// What's left once the new folder is the one in use. Nothing here stops the move, so what goes
+    /// wrong is named. Doing it again does no harm.
+    static func finish(_ folder: URL, from old: URL, root: URL, report: inout Report, onStep: (Step) throws -> Void = { _ in }) {
+        var problems: [String] = []
         do {
             try DataFolder.hideFromGit(folder)
         } catch {
-            report.problems.append("\(DataFolder.name) couldn't be kept out of git, so keep it out of commits by hand: \(error.localizedDescription)")
+            problems.append("\(DataFolder.name) couldn't be kept out of git, so keep it out of commits by hand: \(error.localizedDescription)")
         }
         try? onStep(.links)
         let links = WorkflowServing.repoint(from: old, to: folder)
-        report.relinked = links.done
-        report.problems += links.problems
+        problems += links.problems
+        for repo in links.done where !report.relinked.contains(repo) { report.relinked.append(repo) }
+        report.unfinished = problems
         try? onStep(.notes)
         // graphify was the only reader of these copies. Claude Code's own notes stay where they are,
         // and so does the Playbook.
-        MemoryCopy.remove(root: root.path)
-        PlaybookFile.removeGraphCopy(root: root.path)
+        GraphCopies.remove(from: root)
         try? save(report, in: folder)
-        return (folder, report)
     }
 
     static func savedReport(in folder: URL) -> Report? {
@@ -106,6 +124,7 @@ enum DataMove {
         func original(_ name: String) -> URL { old.appendingPathComponent(name).resolvingSymlinksInPath() }
 
         try onStep(.copying)
+        report.oldFiles = written(in: old)
         for name in report.moved { try manager.copyItem(at: original(name), to: partial.appendingPathComponent(name)) }
         try onStep(.checking)
         for name in report.moved where !manager.contentsEqual(atPath: original(name).path, andPath: partial.appendingPathComponent(name).path) {
@@ -138,6 +157,7 @@ enum DataMove {
         let decisions = try CarriedDecisions.carry(log, old: items, index: index, now: now)
         try log.append(decisions.add)
         (report.carried, report.lost, report.notNeeded) = (decisions.carried, decisions.lost, decisions.notNeeded)
+        (report.waiting, report.waitingItems) = (decisions.waiting, decisions.waitingItems)
     }
 
     /// What graphify writes, and what Graphitree made from that. None of it is needed again. A star
@@ -146,7 +166,7 @@ enum DataMove {
         "graph.json", "graph.json.*", ".graph*", "graph.html", "graph.svg", "graph.graphml", "GRAPH_REPORT.md", "GRAPH_TREE.html", "cypher.txt",
         "manifest.json", "cost.json", "needs_update", ".needs_update", ".vocab.txt", ".rebuild.lock", ".cloud-cta-shown", "cross-repo-graph.json", "merged-graph.json",
         "cache", "obsidian", "wiki", "memory", "reflections", "converted", "transcripts", "downloads",
-        "graph.clean.json", "folders", "graphs", MemoryCopy.placesFile, ".gitignore", ".DS_Store",
+        "graph.clean.json", "folders", "graphs", "memory-places.json", ".gitignore", ".DS_Store",
     ].map { PathGlob("/" + $0) }
 
     private static func leftBehind(in old: URL) throws -> [String] {
@@ -164,24 +184,130 @@ enum DataMove {
     }
 }
 
-extension DataMove.Report {
-    /// The report to read, in parts. An empty part is left out.
-    var text: String {
-        func part(_ title: String, _ lines: [String]) -> String? { lines.isEmpty ? nil : ([title] + lines.map { "- " + $0 }).joined(separator: "\n") }
-        var what: [String] = []
-        for (name, files) in DataFolder.contents {
-            let found = files.flatMap { file in moved.filter { PathGlob("/" + file).matches($0) } }
-            let count = found.contains("curation.jsonl") ? ", with \(carried) still in force" : ""
-            if !found.isEmpty { what.append("\(name): \(found.joined(separator: ", "))" + count) }
+// MARK: - After the move
+
+extension DataMove {
+    /// Closes the move's last screen, so that it isn't shown again.
+    static func close(in folder: URL) { change(in: folder) { $0.isClosed = true } }
+
+    /// Changes the saved report, and gives it.
+    @discardableResult
+    static func change(in folder: URL, _ edit: (inout Report) -> Void) -> Report? {
+        guard var report = savedReport(in: folder) else { return nil }
+        edit(&report)
+        try? save(report, in: folder)
+        return report
+    }
+
+    private static func oldFolder(beside folder: URL) -> URL { folder.deletingLastPathComponent().appendingPathComponent(DataFolder.oldName, isDirectory: true) }
+
+    /// When each file the person decides something in was last written: Graphitree's own, less the
+    /// guide, which 0.11 writes by itself, and graphify's list of what's left out.
+    private static func written(in old: URL) -> [String: Date] {
+        let files = DataFolder.ownFiles(in: old).filter { $0 != AgentGuide.fileName }.map { ($0, old.appendingPathComponent($0)) }
+            + [(ignoreName, old.deletingLastPathComponent().appendingPathComponent(ignoreName))]
+        return files.reduce(into: [:]) { dates, file in
+            guard let about = try? FileManager.default.attributesOfItem(atPath: file.1.resolvingSymlinksInPath().path), about[.type] as? FileAttributeType == .typeRegular else { return }
+            dates[file.0] = about[.modificationDate] as? Date
         }
-        if leftOut > 0 { what.append("What's left out of the index: \(leftOut) path\(leftOut == 1 ? "" : "s") from .graphifyignore") }
-        if !relinked.isEmpty { what.append("Links to the workflow's skills, in \(relinked.count) repo\(relinked.count == 1 ? "" : "s"): \(relinked.joined(separator: ", "))") }
-        return [
-            part("What moved", what),
-            part("Couldn't be carried over", lost),
-            part("No longer needed", notNeeded),
-            part("Left in \(DataFolder.oldName), not made by Graphitree or graphify", leftBehind),
-            part("To look at", problems),
-        ].compactMap { $0 }.joined(separator: "\n\n")
+    }
+
+    private static let ignoreName = ".graphifyignore"
+
+    /// What has changed in the old folder since it moved, in plain words. Someone who goes back to 0.11
+    /// for a while decides things there, and nothing here has them.
+    static func changedSince(in folder: URL) -> [String] {
+        guard let report = savedReport(in: folder) else { return [] }
+        let changed = written(in: oldFolder(beside: folder)).filter { name, date in
+            // A copy of the folder, or another disk, can round the time.
+            report.oldFiles[name].map { date.timeIntervalSince($0) > 2 } ?? true
+        }.keys
+        return DataFolder.contents.filter { title, files in
+            changed.contains { name in files.contains { PathGlob("/" + $0).matches(name) } || (name == ignoreName && files.contains(LeftOut.fileName)) }
+        }.map(\.name)
+    }
+
+    /// Once the person knows about those changes, they aren't told again.
+    static func rememberOld(in folder: URL) { change(in: folder) { $0.oldFiles = written(in: oldFolder(beside: folder)) } }
+
+    /// The decisions that wait for a project follow it when its folder moves, as the others do.
+    static func follow(from old: String, to new: String, in folder: URL) {
+        guard savedReport(in: folder)?.waiting.isEmpty == false else { return }
+        let root = folder.deletingLastPathComponent().path + "/"
+        func renamed(_ path: String) -> String { FolderMoves.renamed(path, from: old, to: new) ?? FolderMoves.renamed(path, from: root + old, to: root + new) ?? path }
+        change(in: folder) { report in
+            for place in report.waiting.indices {
+                report.waiting[place].project = renamed(report.waiting[place].project)
+                report.waiting[place].decision = report.waiting[place].decision.replacingOccurrences(of: " in \(old)/", with: " in \(new)/")
+            }
+            report.waitingItems = report.waitingItems.mapValues { OldItem(path: renamed($0.path), label: $0.label) }
+        }
+    }
+
+    /// Carries over the decisions that waited for their project to be indexed. Gives whether there were
+    /// any. One that can't be carried after all opens the move's last screen again at the next launch.
+    static func carryWaiting(_ log: inout CurationLog, in folder: URL, index: GraphIndex, now: Date) throws -> Bool {
+        guard let report = savedReport(in: folder), !report.waiting.isEmpty else { return false }
+        let indexed = Set(try index.projectStatuses().filter { $0.indexedAt != nil }.map(\.project))
+        // One that can't be indexed any more has nothing to wait for, so it's listed as lost.
+        let source = index.source.current
+        let ready = Set(report.waiting.filter { indexed.contains($0.project) || !ProjectPlaces.canCome($0.project, in: source) }.map(\.entry))
+        guard !ready.isEmpty else { return false }
+        let decisions = try CarriedDecisions.carry(log, only: ready, old: report.waitingItems, index: index, now: now)
+        try log.append(decisions.add)
+        change(in: folder) { report in
+            report.waiting = report.waiting.filter { !ready.contains($0.entry) } + decisions.waiting
+            if report.waiting.isEmpty { report.waitingItems = [:] }
+            report.carried += decisions.carried
+            report.lost += decisions.lost
+            report.notNeeded += decisions.notNeeded
+            if !decisions.lost.isEmpty { report.isClosed = false }
+        }
+        return true
+    }
+}
+
+/// The copies Graphitree put beside the projects for graphify to read: of the Playbook, and of the
+/// notes Claude Code keeps. Each starts with a mark, and nothing without one is touched.
+enum GraphCopies {
+    static let playbook = "playbook", notes = "ai-memory"
+    static let marks = [playbook: "<!-- A copy of graphify-out/", notes: "<!-- Copied by Graphitree from Claude Code's memory"]
+
+    /// Whether a main folder is one of them, and not a project that has the same name.
+    static func isOne(_ folder: URL) -> Bool {
+        guard let mark = marks[folder.lastPathComponent], !FolderScan.isRepo(folder.path) else { return false }
+        return files(in: folder).contains { starts($0, with: mark) }
+    }
+
+    /// Takes the copies out, and each folder that has nothing else in it.
+    static func remove(from root: URL) {
+        let manager = FileManager.default
+        for (name, mark) in marks {
+            let top = root.appendingPathComponent(name, isDirectory: true)
+            guard isOne(top) else { continue }
+            var folders = Set([top])
+            for file in files(in: top) where starts(file, with: mark) {
+                try? manager.removeItem(at: file)
+                var folder = file.deletingLastPathComponent()
+                while folder.path.hasPrefix(top.path + "/") {
+                    folders.insert(folder)
+                    folder.deleteLastPathComponent()
+                }
+            }
+            for folder in folders.sorted(by: { $0.path.count > $1.path.count })
+            where (try? manager.contentsOfDirectory(atPath: folder.path))?.allSatisfy({ $0 == ".DS_Store" }) == true {
+                try? manager.removeItem(at: folder)
+            }
+        }
+    }
+
+    private static func files(in folder: URL) -> [URL] {
+        (FileManager.default.enumerator(atPath: folder.path)?.compactMap { $0 as? String } ?? []).filter { $0.hasSuffix(".md") }.map(folder.appendingPathComponent)
+    }
+
+    private static func starts(_ file: URL, with mark: String) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: mark.utf8.count)) == Data(mark.utf8)
     }
 }

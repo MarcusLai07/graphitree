@@ -31,15 +31,15 @@ struct CommandPalette: View {
         let question = trimmed
         let askItem = PaletteItem(
             id: "ask",
-            title: "Ask the graph “\(question)”",
-            subtitle: "See what an agent would get back",
+            title: "Ask your projects “\(question)”",
+            subtitle: "Finds it by name in every project",
             symbol: "sparkles",
             run: { ask(question) }
         )
         return [
             ("Best Matches", Array(ranked(actions + projects).prefix(8))),
             ("Ask", [askItem]),
-            ("Nodes", nodes),
+            ("Items", nodes),
         ].filter { !$0.items.isEmpty }
     }
 
@@ -75,7 +75,7 @@ struct CommandPalette: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(.secondary)
-                TextField("Find a node or project, or run a command", text: $query)
+                TextField("Find an item or project, or run a command", text: $query)
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .focused($isFocused)
@@ -87,7 +87,7 @@ struct CommandPalette: View {
             Rectangle().fill(Palette.hairline).frame(height: 1)
 
             if flat.isEmpty {
-                Text(trimmed.count < 2 ? "Keep typing to search nodes." : "No matches.")
+                Text(trimmed.count < 2 ? "Keep typing to search your code." : "No matches.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)

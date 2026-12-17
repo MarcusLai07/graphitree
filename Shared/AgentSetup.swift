@@ -71,14 +71,6 @@ enum AgentSetup {
         marked.removing(from: text)
     }
 
-    /// Claude Code's own instructions run `graphify query` without `--graph`, which reads the
-    /// noisy graph. This adds the clean graph to that command. Nil when there's nothing to change.
-    static func pointingQueriesAtCleanGraph(_ text: String, cleanGraph: String) -> String? {
-        let bare = "graphify query \"<question>\"`"
-        guard text.contains(bare) else { return nil }
-        return text.replacingOccurrences(of: bare, with: "graphify query \"<question>\" --graph \(cleanGraph)`")
-    }
-
     // MARK: - Files
 
     // A settings file can be a link into a folder of dotfiles. Then the file it leads to is what's

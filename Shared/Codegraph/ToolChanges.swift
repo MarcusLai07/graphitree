@@ -23,6 +23,8 @@ struct ToolChange: Identifiable, Equatable, Sendable {
     var after: String?
 
     var id: String { "\(kind):\(file)" }
+    /// Whether it's what connects a tool to Graphitree, so that until it's made the tool reads the old guide.
+    var isConnection: Bool { kind == .pointer || kind == .chatApp }
 
     /// What's left to change for the Graphitree folder in `root`. `customFiles` are instructions
     /// files the person added by hand.

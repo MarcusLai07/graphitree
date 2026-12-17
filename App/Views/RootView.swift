@@ -54,6 +54,14 @@ struct RootView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .alert("Changed in the Old Folder", isPresented: Binding(
+            get: { !model.changedInOldFolder.isEmpty && !model.firstRunOpen },
+            set: { if !$0 { model.closeOldFolderNotice() } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(MoveWords.changedInOldFolder(model.changedInOldFolder, old: AgentGuide.abbreviate(model.oldFolder.path), new: AgentGuide.abbreviate(model.outDirectory.path)))
+        }
     }
 
     private func route(_ request: AppRouter.Request?) {

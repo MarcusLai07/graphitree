@@ -59,7 +59,7 @@ func databaseChecks() throws {
                 "ids come from names, not codegraph's own ids")
     expectEqual(item("cart.ts")?.id, "work/shop|src/cart/cart.ts|file|src/cart/cart.ts", "a file is an item too, under its path")
     expectEqual(items.items.filter { $0.label == "total" }.map { "\($0.line) \($0.id)" },
-                ["20 work/shop|src/cart/cart.ts|method|Cart::total", "28 work/shop|src/cart/cart.ts|method|Cart::total|2"], "items that share a name are numbered by line")
+                ["20 work/shop|src/cart/cart.ts|method|Cart::total|1/2", "28 work/shop|src/cart/cart.ts|method|Cart::total|2/2"], "items that share a name are numbered by line")
     expectEqual(items.items.filter(\.isGenerated).map(\.label), ["api.ts", "getCart"], "what's in a file codegraph takes for generated is marked")
     check(!items.items.contains { $0.kind == "import" }, "import lines aren't items")
     expectEqual(links("imports"), ["main.ts to src/cart/cart.ts at 1", "src/pay/checkout.ts to Cart::add at 3"], "an import line's links belong to the file it's in")
@@ -149,11 +149,10 @@ func databaseChecks() throws {
     expectEqual(try folder("work/shop|main.ts|file|main.ts"), "Top level", "a file beside the project's root is in Top level")
 
     let addRow = try index.nodeRow(id: add)
-    expectEqual(addRow?.facts.path, "work/shop/src/cart/cart.ts", "paths are from the graph's root, as your path rules expect")
-    expectEqual(addRow?.facts.project, "work/shop", "an item knows its project")
-    expectEqual(addRow?.facts.fileType, "method", "and what kind of thing it is")
+    expectEqual(addRow?.path, "work/shop/src/cart/cart.ts", "paths are from the graph's root, as your path rules expect")
+    expectEqual(addRow?.project, "work/shop", "an item knows its project")
+    expectEqual(addRow?.kind, "method", "and what kind of thing it is")
     expectEqual(EditorLink.line(from: addRow?.location), 12, "it opens at its line")
-    expectEqual(addRow?.communityLabel, nil, "it has no cluster")
 
     let neighbours = try index.neighbours(of: submitOrder)
     expectEqual(neighbours.rows.map { "\($0.relation) \($0.label)" }.sorted(), ["calls add", "calls formatPrice", "contains checkout.ts"], "something called twice is listed once")
@@ -165,11 +164,10 @@ func databaseChecks() throws {
     expectEqual(projects.edges.count, 0, "two functions with one name in two projects are never linked")
     let generated = try index.findings(rules: noRules)[.generated] ?? []
     expectEqual(generated.map(\.anchor).sorted(), ["home/notes/web/dist/", "work/shop/src/client/api.ts"], "generated code is what codegraph marks, and what your paths say")
+    func fileCount() throws -> Int? { try index.queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM files") } }
     let overview = try index.overview()
     expectEqual(overview.nodes, 18, "every item is counted")
-    expectEqual(overview.sourceFiles, 7, "and every file")
-    expectEqual([overview.isolatedNodes, overview.missingFiles, overview.crossProjectEdges], [0, 0, 0], "nothing stands alone, is missing, or crosses projects")
-    expectEqual(overview.builtAt, monday, "the index is as old as its newest project")
+    expectEqual(try fileCount(), 7, "and every file")
 
     // The map and Browse go through folders.
     let cartFile = SceneLevel.symbols(project: "work/shop", folder: "src/cart", path: "work/shop/src/cart/cart.ts")
@@ -185,19 +183,9 @@ func databaseChecks() throws {
     try writeMadeUpDatabase(MadeUpCode(files: ["kite/wind.ts"], items: [("function", "lift", "kite/wind.ts", 3)], links: []), in: kite)
     let single = try GraphIndex.openCombined(source: GraphSource(outDirectory: kite.appendingPathComponent("graphify-out")), cacheDirectory: cache)
     try single.store(try ProjectDatabase(folder: kite).items(project: "kite"), stamp: "", at: monday, rules: noRules)
-    expectEqual(try single.nodeRow(id: "kite|kite/wind.ts|function|lift")?.facts.path, "kite/wind.ts", "a map of one repo has paths from the repo")
+    expectEqual(try single.nodeRow(id: "kite|kite/wind.ts|function|lift")?.path, "kite/wind.ts", "a map of one repo has paths from the repo")
     expectEqual(try single.queue.read { try String.fetchAll($0, sql: "SELECT DISTINCT folder FROM nodes") }, ["kite"], "where a folder named like the repo is still a folder")
     expectEqual(try single.projectStatuses().first?.codegraphVersion, nil, "a version nobody gave is unknown, not guessed")
-
-    // Until the screens move over, they read the index made from graph.json.
-    let oldOut = base.appendingPathComponent("old/graphify-out", isDirectory: true)
-    try FileManager.default.createDirectory(at: oldOut, withIntermediateDirectories: true)
-    try #"{"nodes":[{"id":"a","label":"a","source_file":"work/shop/src/cart/deep/a.ts"},{"id":"b","label":"b","source_file":"work/shop/b.ts"},{"id":"c","label":"c"}],"links":[]}"#
-        .write(to: oldOut.appendingPathComponent("graph.json"), atomically: true, encoding: .utf8)
-    let old = try onBackgroundQueue { try GraphIndex.open(source: GraphSource(outDirectory: oldOut), cacheDirectory: cache) }
-    expectEqual(try old.queue.read { try String.fetchAll($0, sql: "SELECT folder FROM nodes ORDER BY id") }, ["src/cart", "Top level", "Top level"], "an index made from graph.json knows its folders too")
-    expectEqual(try old.overview().builtAt, old.graphModifiedAt, "and is as old as that file")
-    expectEqual(try index.overview().nodes, 18, "neither of them shares a file with the combined index")
 
     // MARK: Copying it again
 
@@ -225,7 +213,7 @@ func databaseChecks() throws {
     try store("work/shop", in: index, at: tuesday)
     expectEqual(try labels(in: index, "work/shop"), ["applyCoupon", "coupon.ts", "couponFor"], "a copy that works replaces all of it")
     expectEqual(try index.search("submitOrder").count, 0, "search no longer finds what went")
-    expectEqual(try index.overview().sourceFiles, 3, "and its old files are gone")
+    expectEqual(try fileCount(), 3, "and its old files are gone")
     expectEqual(try labels(in: index, "home/notes"), ["app.js", "bundled", "formatPrice", "price.ts", "printNote"], "the other project isn't touched")
     try writeMadeUpDatabase(shopCode, in: shop)
     try store("work/shop", in: index)
@@ -267,7 +255,7 @@ func databaseChecks() throws {
     try index.keepOnly(["home/notes", "work/shop"])
     expectEqual(try index.projectStatuses().map(\.project), ["home/notes", "work/shop"], "a project that's gone or left out leaves the index")
     expectEqual(try index.search("FileStore").count, 0, "search finds nothing of it")
-    expectEqual([try index.overview().nodes, try index.overview().sourceFiles, try index.overview().edges], [18, 7, overview.edges], "and the ones kept are whole")
+    expectEqual([try index.overview().nodes, try fileCount(), try index.overview().edges], [18, 7, overview.edges], "and the ones kept are whole")
 
     // MARK: Cleanup rules
 
@@ -302,7 +290,7 @@ func databaseChecks() throws {
     try index.apply(noRules)
     let both = ["home/notes", "work/shop"]
     let found = try index.searchItems("where do we add to the cart", in: ["work/shop"])
-    expectEqual(found.first, AnswerItem(id: add, nodeID: add, label: "add", kind: "method", path: "work/shop/src/cart/cart.ts", location: "L12", project: "work/shop", isGenerated: false, isMissingFile: false, isHidden: false),
+    expectEqual(found.first, AnswerItem(id: add, label: "add", kind: "method", path: "work/shop/src/cart/cart.ts", location: "L12", project: "work/shop", isGenerated: false),
                 "a question finds items by its words")
     expectEqual(try index.searchItems("CART", in: both).map(\.label), ["Cart", "cart.ts", "getCart", "add", "total", "total", "vat.ts", "vatFor"],
                 "a word in the name counts for more than one in the path, and generated code comes after your own")
@@ -333,12 +321,9 @@ func databaseChecks() throws {
     expectEqual(try opened("repos/graphitree-data", in: cache).projectStatuses().count, 2, "it's the same index once Graphitree's files have moved")
     expectEqual(try opened("elsewhere/graphitree-data", in: cache).projectStatuses().count, 0, "another root has its own")
 
-    // An index left by another version of Graphitree, with a table this one doesn't expect.
-    try index.queue.write { try $0.execute(sql: "UPDATE meta SET value = '4'; DROP TABLE projects; CREATE TABLE projects (id INTEGER)") }
-    let newer = try opened("repos/graphify-out", in: cache)
-    expectEqual(try newer.overview().nodes, 0, "an index with another layout is emptied")
-    try store("work/shop", in: newer)
-    expectEqual(try newer.search("submitOrder").count, 1, "and filled again")
+    // An AI tool's server can be days older than the app, and each opens the index for itself.
+    let names = try FileManager.default.contentsOfDirectory(atPath: cache.path).filter { $0.hasSuffix(".sqlite") }
+    check(!names.isEmpty && names.allSatisfy { $0.hasSuffix("-\(GraphIndex.schemaVersion).sqlite") }, "another version of Graphitree, with another layout, has a file of its own")
 
     let damagedCache = base.appendingPathComponent("damaged", isDirectory: true)
     try store("work/shop", in: opened("repos/graphify-out", in: damagedCache))

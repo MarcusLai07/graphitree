@@ -5,7 +5,7 @@ import GRDB
 // graphify's ids, and those have to be found again in the new index.
 
 /// An item as graphify had it.
-struct OldItem: Equatable, Sendable {
+struct OldItem: Codable, Equatable, Sendable {
     /// From the graph's root, or empty for something with no file, such as a type from a library.
     var path: String
     /// As graphify wrote it, such as `.add()`.
@@ -38,41 +38,82 @@ enum OldGraph {
     }
 }
 
+extension CurationEntry.Op {
+    /// Decisions about what only graphify had: the keys in config files, and links between projects.
+    static let hideConfigLabel = "hide_config_label", rejectEdges = "reject_edges"
+    static let old: Set<String> = [hideConfigLabel, rejectEdges]
+}
+
+/// A decision about one item of a project that wasn't indexed yet, so there was nothing to find it in.
+struct WaitingDecision: Codable, Equatable, Sendable {
+    /// Its id in the log.
+    var entry: String
+    var project: String
+    /// In words.
+    var decision: String
+
+    var inWords: String { "\(decision): \(project) isn't indexed" }
+}
+
 /// The cleanup decisions in force, as the new index needs them.
 struct CarriedDecisions: Equatable, Sendable {
-    /// Lines for the log: each takes an old decision back, then makes it again for the new index.
+    /// Lines for the log. Each old decision is taken back, and made again when the new index has what
+    /// it's about. One that couldn't be carried stays, so that Build shows it.
     var add: [CurationEntry] = []
     /// What couldn't be carried, in words.
     var lost: [String] = []
+    /// What can be carried once its project is indexed.
+    var waiting: [WaitingDecision] = []
+    /// What the old graph knew about those, so that it isn't needed again.
+    var waitingItems: [String: OldItem] = [:]
     /// Decisions about things the new index doesn't have, in words.
     var notNeeded: [String] = []
     /// How many are in force after it, the ones that already fitted included.
     var carried = 0
 
-    static func carry(_ log: CurationLog, old: [String: OldItem], index: GraphIndex, now: Date) throws -> CarriedDecisions {
+    /// `only` is the decisions to look at, by id. The rest of the log is left as it is.
+    static func carry(_ log: CurationLog, only: Set<String>? = nil, old: [String: OldItem], index: GraphIndex, now: Date) throws -> CarriedDecisions {
         let finder = try ItemFinder(old: old, index: index)
         var result = CarriedDecisions()
         var changed: [(old: CurationEntry, new: CurationEntry)] = []
-        for entry in RuleSet(entries: log.entries).active {
+        var gone: [String] = []
+        let undone = Set(log.entries.compactMap { $0.op == CurationEntry.Op.revoke ? $0.rule : nil })
+        let known = Set(RuleSet(entries: log.entries).active.map(\.id))
+        for entry in log.entries where only?.contains(entry.id) ?? true {
+            guard known.contains(entry.id) || (CurationEntry.Op.old.contains(entry.op) && !undone.contains(entry.id)) else { continue }
             switch try outcome(of: entry, finder) {
             case .fits: result.carried += 1
             case .becomes(let new):
                 result.carried += 1
                 changed.append((entry, new))
             case .lost(let why): result.lost.append(why)
-            case .notNeeded(let why): result.notNeeded.append(why)
+            case .waits(let waiting): result.waiting.append(waiting)
+            case .notNeeded(let why):
+                result.notNeeded.append(why)
+                gone.append(entry.id)
             }
         }
+        result.waitingItems = items(of: log.entries.filter { entry in result.waiting.contains { $0.entry == entry.id } }, in: old)
         result.add = log.replacements(changed, at: now)
+        result.add += log.revocations(of: gone, after: result.add, at: now)
         return result
+    }
+
+    /// What these decisions are about, and what had the same file and name as that.
+    private static func items(of entries: [CurationEntry], in old: [String: OldItem]) -> [String: OldItem] {
+        let named = Set(entries.flatMap { [$0.node, $0.source, $0.target] }.compactMap { $0.flatMap { old[$0] } }.map { [$0.path, $0.name] })
+        return named.isEmpty ? [:] : old.filter { named.contains([$0.value.path, $0.value.name]) }
     }
 
     private enum Outcome {
         case fits
         case becomes(CurationEntry)
         case lost(String)
+        case waits(WaitingDecision)
         case notNeeded(String)
     }
+
+    private static let inCopy = "it's in a copy Graphitree made for graphify, which isn't needed any more"
 
     private static func outcome(of entry: CurationEntry, _ finder: ItemFinder) throws -> Outcome {
         func named(_ fallback: String?) -> String { OldItem(path: "", label: entry.note.flatMap { $0.isEmpty ? nil : $0 } ?? fallback ?? "").name }
@@ -88,7 +129,9 @@ struct CarriedDecisions: Equatable, Sendable {
             case .noFile: return .notNeeded("\(decision): things without a file aren't in the new index")
             case .unknown: return .lost("\(decision): the old graph doesn't have it, so there's no file to find it by")
             case .notThere(let item): return .lost("\(decision) in \(item.path): that item isn't in the new index")
-            case .notIndexed(let item, let project): return .lost("\(decision) in \(item.path): \(project) isn't indexed")
+            case .notIndexed(let item, let project): return .waits(.init(entry: entry.id, project: project, decision: "\(decision) in \(item.path)"))
+            case .never(let item, let why): return .lost("\(decision) in \(item.path): \(why)")
+            case .copy(let item): return .notNeeded("\(decision) in \(item.path): \(inCopy)")
             case .several(let item, let count): return .lost("\(decision) in \(item.path): \(count) items there have that name")
             }
         case CurationEntry.Op.hideConfigLabel:
@@ -99,10 +142,17 @@ struct CarriedDecisions: Equatable, Sendable {
             return try outcome(ofLink: entry, finder)
         case CurationEntry.Op.keep:
             let kind = entry.finding?.prefix { $0 != ":" } ?? ""
-            return ["cross", "label", "missing", "isolated", "nosource"].contains(kind)
-                ? .notNeeded("Keep \"\(named(entry.finding))\": Graph health no longer checks for that") : .fits
+            if ["cross", "label", "missing", "isolated", "nosource"].contains(kind) { return .notNeeded("Keep \"\(named(entry.finding))\": Graph health no longer checks for that") }
+            guard kind == "generated", let path = try finder.moved(String(entry.finding?.dropFirst(kind.count + 1) ?? "")) else { return .fits }
+            var new = entry
+            new.finding = "\(kind):\(path.drop { $0 == "/" })"
+            return .becomes(new)
+        case CurationEntry.Op.hidePath:
+            guard let glob = try finder.moved(entry.glob ?? "") else { return .fits }
+            var new = entry
+            new.glob = glob
+            return .becomes(new)
         default:
-            // A path says the same in both.
             return .fits
         }
     }
@@ -122,7 +172,9 @@ struct CarriedDecisions: Equatable, Sendable {
             case .noFile: return .notNeeded("\(decision): things without a file aren't in the new index")
             case .unknown: return .lost("\(decision): the old graph doesn't have both ends, so there's no file to find them by")
             case .notThere(let item): return .lost("\(decision): \"\(item.name)\" in \(item.path) isn't in the new index")
-            case .notIndexed(_, let project): return .lost("\(decision): \(project) isn't indexed")
+            case .notIndexed(_, let project): return .waits(.init(entry: entry.id, project: project, decision: decision))
+            case .never(_, let why): return .lost("\(decision): \(why)")
+            case .copy: return .notNeeded("\(decision): \(inCopy)")
             case .several(let item, let count): return .lost("\(decision): \(count) items in \(item.path) are called \"\(item.name)\"")
             }
         }
@@ -152,16 +204,25 @@ private struct ItemFinder {
         case unknown
         case notThere(OldItem)
         case notIndexed(OldItem, String)
+        /// It's in something that won't be indexed, with why.
+        case never(OldItem, String)
+        /// In one of the copies Graphitree made for graphify to read.
+        case copy(OldItem)
         case several(OldItem, Int)
     }
 
     private let old: [String: OldItem]
     private let index: GraphIndex
     private let indexed: Set<String>
+    private let files: [String]
+    /// How many of the old items had the same file and name.
+    private var alike: [[String]: Int] = [:]
 
     init(old: [String: OldItem], index: GraphIndex) throws {
         self.old = old
         self.index = index
+        for item in old.values { alike[[item.path, item.name], default: 0] += 1 }
+        files = try index.queue.read { try String.fetchAll($0, sql: "SELECT path FROM files") }
         indexed = Set(try index.projectStatuses().filter { $0.indexedAt != nil }.map(\.project))
     }
 
@@ -170,10 +231,16 @@ private struct ItemFinder {
         guard !item.path.isEmpty else { return .noFile }
         var matches: [String] = []
         for path in paths(item.path) where matches.isEmpty { matches = try ids(named: item.name, in: path) }
-        if matches.count == 1 { return .found(matches[0]) }
-        if matches.count > 1 { return .several(item, matches.count) }
+        // One that's left of two can be the one that wasn't meant.
+        let count = matches.isEmpty ? 0 : max(matches.count, alike[[item.path, item.name]] ?? 1)
+        if count == 1 { return .found(matches[0]) }
+        if count > 1 { return .several(item, count) }
         let project = project(of: id) ?? ""
-        return indexed.contains(project) ? .notThere(item) : .notIndexed(item, project)
+        if indexed.contains(project) { return .notThere(item) }
+        let source = index.source.current
+        if GraphCopies.isOne(URL(fileURLWithPath: source.rootPath).appendingPathComponent(project)) { return .copy(item) }
+        if ProjectPlaces.canCome(project, in: source) { return .notIndexed(item, project) }
+        return .never(item, "\(project) isn't \(source.existingPath(for: project) == nil ? "there any more" : "one of your projects")")
     }
 
     /// The project an old item was in, or nil for one with no file.
@@ -194,6 +261,14 @@ private struct ItemFinder {
 
     private func ids(named name: String, in path: String) throws -> [String] {
         try index.queue.read { try String.fetchAll($0, sql: "SELECT id FROM nodes WHERE source_file = ? AND label = ?", arguments: [path, name]) }
+    }
+
+    /// The path or pattern of a rule as the new index has it, or nil when it can stay as it is. Most
+    /// say the same in both.
+    func moved(_ path: String) throws -> String? {
+        let end = path.hasSuffix("/") ? "/" : ""
+        let written = paths(path).map { $0.hasSuffix("/") ? $0 : $0 + end }.map { path.contains("/") ? PathGlob.only($0) : $0 }
+        return written.first { new in files.contains(where: PathGlob(new).matches) }.flatMap { $0 == path ? nil : $0 }
     }
 
     /// An old path as the new index may have it: from the graph's root. graphify could write one from

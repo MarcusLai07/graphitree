@@ -96,7 +96,7 @@ func moveChecks() throws {
     """#, out.appendingPathComponent("graph.json").path)
 
     func arrangement() -> Arrangement {
-        BackupJob.arrangement(outDirectory: out, graph: nil, scan: FolderScan.scan(root: root, identity: []), nodes: [:])
+        BackupJob.arrangement(outDirectory: out, scan: FolderScan.scan(root: root, identity: []), nodes: [:])
     }
     let start = arrangement()
     expectEqual(start.leftOutReason("personal/app-wt"), "Worktree", "the fixture's worktree is left out, as Arrange does")
@@ -257,26 +257,6 @@ func moveChecks() throws {
     var outSolo = arrangement()
     outSolo.put(["Solo"], in: .leftOut)
     check(outSolo.leftOutChanges.add.contains(LeftOut.whole("Solo")), "a top-level project left out by dragging is left out of the index too")
-
-    // MARK: Graph cuts
-
-    let whole = try GraphPartition.read(out.appendingPathComponent("graph.json"))
-    let cuts = try GraphCuts.write(whole, arrangement: arrangement(), outDirectory: out)
-    expectEqual(cuts.map(\.file), ["graphs/personal.json", "graphs/work.json"], "a cut per graph")
-    let personalCut = try GraphPartition.read(out.appendingPathComponent("graphs/personal.json"))
-    let personalIDs = Set((personalCut["nodes"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
-    expectEqual(personalIDs, ["personal_app_main_run", "solo_notes", "loose"], "the Personal cut has its projects and loose files, which go with the home graph")
-    let workCut = try GraphPartition.read(out.appendingPathComponent("graphs/work.json"))
-    let workIDs = Set((workCut["nodes"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
-    expectEqual(workIDs, ["work_svc_api", "lib"], "the Work cut has its code and the library it uses")
-    check(!(personalCut["links"] as? [[String: Any]] ?? []).contains { ($0["target"] as? String) == "work_svc_api" }, "no link crosses from one cut to another")
-    expectEqual(GraphCuts.entry(forPath: "work/svc/src/api.py", outDirectory: out)?.name, "Work", "a path finds its project's cut")
-    expectEqual(GraphCuts.entry(forPath: "Solo", outDirectory: out)?.name, "Personal", "a top-level project finds its cut")
-    expectEqual(GraphCuts.entry(named: "work", outDirectory: out)?.name, "Work", "a cut is found by name, ignoring case")
-    var oneGraph = arrangement()
-    oneGraph.merge()
-    try GraphCuts.write(whole, arrangement: oneGraph, outDirectory: out)
-    check(!fileManager.fileExists(atPath: out.appendingPathComponent("graphs").path) && GraphCuts.load(from: out).isEmpty, "with one graph the cuts are removed")
 
     try? fileManager.removeItem(atPath: root)
 }

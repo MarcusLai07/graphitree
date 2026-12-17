@@ -11,26 +11,33 @@ struct ProjectRefresher {
 
     /// `project` is its path from the graph's root, such as `work/shop`.
     func refresh(_ project: String, at folder: URL, rebuild: Bool = false, wait: TimeInterval = 20, firstWait: TimeInterval = 120) -> ProjectIndex.Refresh {
+        refreshed(project, at: folder, rebuild: rebuild, wait: wait, firstWait: firstWait).result
+    }
+
+    /// Also says whether the combined index has it too. In a sandbox it can't always be written.
+    private func refreshed(_ project: String, at folder: URL, rebuild: Bool = false, wait: TimeInterval, firstWait: TimeInterval) -> (result: ProjectIndex.Refresh, isCopied: Bool) {
         let own = ProjectIndex(folder: folder, program: program, locks: locks)
         let result = own.refresh(leftOut: leftOut.patterns(for: project), rebuild: rebuild, wait: wait, firstWait: firstWait)
+        var isCopied = true
         switch result {
         case .ready, .noCode:
-            copy(project, own)
+            isCopied = copy(project, own)
         case .old(_, let why):
             // The last index can be newer than the copy, when it was refreshed from a sandbox.
-            copy(project, own)
+            isCopied = copy(project, own)
             markFailed(project, why)
         case .failed(let why):
             markFailed(project, why)
         case .stillIndexing:
             break
         }
-        return result
+        return (result, isCopied)
     }
 
     /// Refreshes projects in order, until `within` seconds have passed. One refreshed less than
     /// `fresherThan` seconds ago is only copied, and only where the copy isn't the same. `onEach`
-    /// hears about each that was refreshed. Gives the ones time ran out for, before or during.
+    /// hears about each that was refreshed. Gives the ones time ran out for, before or during, and
+    /// the ones that couldn't be copied.
     func refresh(
         _ projects: [(project: String, folder: URL)], within: TimeInterval?, fresherThan: TimeInterval?,
         onEach: (String, ProjectIndex.Refresh) -> Void
@@ -43,30 +50,35 @@ struct ProjectRefresher {
             let isFresh = abs((own.refreshedAt ?? .distantPast).timeIntervalSinceNow) < fresherThan ?? 0
             if isFresh, isCopied(project, own) { continue }
             let left = deadline?.timeIntervalSinceNow ?? .infinity
-            guard left > 0 else {
+            // A first index can't be done in a moment, and stopping one helps nobody.
+            guard left > (own.refreshedAt == nil ? 5 : 0) else {
                 notReached.append(project)
                 continue
             }
             if isFresh {
-                copy(project, own)
+                if !copy(project, own) { notReached.append(project) }
                 continue
             }
-            let result = refresh(project, at: folder, wait: min(left, 20), firstWait: min(left, 120))
+            let (result, isCopied) = refreshed(project, at: folder, wait: min(left, 20), firstWait: min(left, 120))
             onEach(project, result)
             switch result {
             case .stillIndexing, .old(_, why: ProjectIndex.tookTooLong): notReached.append(project)
-            case .ready, .noCode, .old, .failed: break
+            case .ready, .noCode, .old, .failed: if !isCopied { notReached.append(project) }
             }
         }
         return notReached
     }
 
-    /// Copies a project in from its own index. When only its date moved on, only that is written.
-    private func copy(_ project: String, _ own: ProjectIndex) {
+    /// Copies a project in from its own index, and says whether that worked. When only its date
+    /// moved on, only that is written.
+    private func copy(_ project: String, _ own: ProjectIndex) -> Bool {
         do {
             let date = own.refreshedAt ?? .now
             let database = try ProjectDatabase(folder: own.folder)
-            guard try !database.files().isEmpty else { return try index.mark(project, .noCode, at: date) }
+            guard try !database.files().isEmpty else {
+                try index.mark(project, .noCode, at: date)
+                return true
+            }
             // Before the items: see `stamp`.
             let stamp = try stamp(of: database, project)
             if try status(of: project)?.stamp == stamp {
@@ -74,7 +86,11 @@ struct ProjectRefresher {
             } else {
                 try index.store(database.items(project: project).leavingOut(leftOut.patterns(for: project)), stamp: stamp, at: date, rules: rules, codegraphVersion: database.codegraphVersion())
             }
-        } catch { markFailed(project, error.localizedDescription) }
+            return true
+        } catch {
+            markFailed(project, error.localizedDescription)
+            return false
+        }
     }
 
     /// In a sandbox this can't be written either. The last copy then stays, with its date.

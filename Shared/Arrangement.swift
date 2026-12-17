@@ -74,22 +74,16 @@ struct BackupPlan: Codable, Hashable, Sendable {
     /// The repo's name under that login.
     var repo = ""
     var when: When = .manual
-    /// Save the meaning AI extracted (`cache/semantic`).
-    var semantic = true
-    /// Save the map page and report, readable on GitHub without the app.
-    var map = true
 
-    init(destination: Destination = .none, login: String? = nil, repo: String = "", when: When = .manual, semantic: Bool = true, map: Bool = true) {
+    init(destination: Destination = .none, login: String? = nil, repo: String = "", when: When = .manual) {
         self.destination = destination
         self.login = login
         self.repo = repo
         self.when = when
-        self.semantic = semantic
-        self.map = map
     }
 
     private enum CodingKeys: String, CodingKey {
-        case destination, login, repo, when, semantic, map
+        case destination, login, repo, when
     }
 
     init(from decoder: Decoder) throws {
@@ -98,19 +92,17 @@ struct BackupPlan: Codable, Hashable, Sendable {
         login = try container.decodeIfPresent(String.self, forKey: .login)
         repo = try container.decodeIfPresent(String.self, forKey: .repo) ?? ""
         when = try container.decodeIfPresent(When.self, forKey: .when) ?? .manual
-        semantic = try container.decodeIfPresent(Bool.self, forKey: .semantic) ?? true
-        map = try container.decodeIfPresent(Bool.self, forKey: .map) ?? true
     }
 }
 
-/// One graph: the areas it holds and where its backup goes. Separate graphs are cut from the one
-/// build, so splitting costs no extra build or tokens.
+/// One graph: the areas it holds and where its backup goes. Separate graphs share the one index, so
+/// splitting indexes nothing again.
 struct GraphPlan: Codable, Hashable, Identifiable, Sendable {
     var id: String
     var name: String
     var areaIDs: [String]
     var backup = BackupPlan()
-    /// The backup that also carries the playbook. Exactly one graph is home.
+    /// Takes what belongs to no graph by its folder. Exactly one graph is home.
     var isHome = false
 
     init(id: String, name: String, areaIDs: [String], backup: BackupPlan = BackupPlan(), isHome: Bool = false) {
@@ -720,7 +712,7 @@ enum ArrangeProjects {
             if label?.holdsProjects == true {
                 let directory = (root as NSString).appendingPathComponent(folder.path)
                 let names = ((try? fileManager.contentsOfDirectory(atPath: directory)) ?? []).filter { name in
-                    guard !name.hasPrefix("."), !FolderScan.skipped.contains(name) else { return false }
+                    guard !name.hasPrefix("."), !FolderScan.isSkipped(name, in: directory) else { return false }
                     var isDirectory: ObjCBool = false
                     return fileManager.fileExists(atPath: (directory as NSString).appendingPathComponent(name), isDirectory: &isDirectory) && isDirectory.boolValue
                 }

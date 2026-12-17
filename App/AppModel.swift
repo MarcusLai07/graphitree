@@ -35,7 +35,7 @@ final class AppModel {
     /// Why no project could be refreshed at all. One that fails says so in its own status.
     private(set) var refreshError: String?
 
-    /// graphify's folder, while Graphitree's files are still in it.
+    /// The old folder, while Graphitree's files are still in it.
     private(set) var folderToMove: URL?
     private(set) var isMoving = false
     /// Nil while the projects are indexed, which comes first.
@@ -45,6 +45,8 @@ final class AppModel {
     private(set) var moveReport: DataMove.Report?
     /// What in AI tools' settings still leads to the old folder.
     private(set) var toolChanges: [ToolChange] = []
+    /// What was changed in the old folder since the move, until the person has been told.
+    private(set) var changedInOldFolder: [String] = []
 
     /// The monthly library check, and when it last ran.
     var freshness = FreshnessSettings() {
@@ -69,7 +71,7 @@ final class AppModel {
     /// the map stays usable.
     @ObservationIgnored private let refreshQueue = DispatchQueue(label: "com.marcuslai.Graphitree.refresh")
     @ObservationIgnored private var waitingRefreshes: [RefreshJob] = []
-    @ObservationIgnored private var refreshStop: RefreshRound.Stop?
+    private var refreshStop: RefreshRound.Stop?
     @ObservationIgnored private var lastCatchUp: Date = .distantPast
 
     init() {
@@ -77,6 +79,7 @@ final class AppModel {
         freshness = FreshnessSettings.load()
         if CodegraphSetup.installed() != nil { codegraph = .ready }
         findFolderToMove()
+        lookAtOldFolder()
         refreshAIOptions()
         startHalfMinuteLoop()
         Task { [weak self] in
@@ -104,9 +107,16 @@ final class AppModel {
             errorMessage = "Wait for the move to finish before opening another map."
             return
         }
+        open(directory)
+        lookAtOldFolder()
+    }
+
+    private func open(_ directory: URL) {
         stopRefreshing()
         outDirectory = directory
         UserDefaults.standard.set(directory.path, forKey: DataFolder.settingsKey)
+        // These are about the map that was open.
+        (moveReport, changedInOldFolder, toolChanges) = (nil, [], [])
         findFolderToMove()
         load()
     }
@@ -238,28 +248,31 @@ final class AppModel {
         await ask(nil) { try $0.ringScene(at: level, showHidden: showHidden) }
     }
 
-    /// What a question's words are found in, across every project.
+    /// What a question's words are found in, across every project, once they're up to date.
     func askGraph(_ question: String) async -> AskState {
-        guard let workspace else { return .failed("No map is open.") }
-        return await withCheckedContinuation { continuation in
-            workQueue.async {
+        guard !needsSetup else { return .failed("Nothing can be searched yet. Build says what's left to set up.") }
+        let answers = Answers(source: GraphSource(outDirectory: outDirectory), cwd: graphRoot, program: CodegraphSetup.installed(), cacheDirectory: Self.indexDirectory, locks: AppSupport.locks)
+        let state: AskState = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    continuation.resume(returning: .ready(AskOutcome(items: try workspace.ask(question))))
+                    continuation.resume(returning: .ready(try answers.search(question)))
                 } catch {
                     continuation.resume(returning: .failed(error.localizedDescription))
                 }
             }
         }
+        catchUp()
+        return state
     }
 
     // MARK: - codegraph
 
     /// Whether the install or the move screen is up.
     var firstRunOpen: Bool {
-        isMoving || moveReport != nil || (!isPutOff && needsSetup)
+        CodegraphSetup.hasWindow(isNeeded: needsSetup, isPutOff: isPutOff, isMoving: isMoving, hasMoved: moveReport != nil)
     }
 
-    /// Whether the map waits for codegraph, or for the move out of graphify's folder.
+    /// Whether the map waits for codegraph, or for the move out of the old folder.
     var needsSetup: Bool { codegraph != .ready || folderToMove != nil }
 
     /// "Not now": the Playbook, Workflow and Usage work, and the map waits until the next launch.
@@ -324,7 +337,12 @@ final class AppModel {
     }
 
     private func startNextRefresh() {
-        guard refreshStop == nil, !waitingRefreshes.isEmpty, var round = self.round(for: outDirectory) else { return }
+        guard refreshStop == nil, !waitingRefreshes.isEmpty else { return }
+        guard var round = self.round(for: outDirectory) else {
+            // codegraph has gone, and getting it again refreshes everything.
+            waitingRefreshes = []
+            return
+        }
         let job = waitingRefreshes.removeFirst()
         let stop = round.stop
         refreshError = nil
@@ -365,37 +383,42 @@ final class AppModel {
         refreshing = nil
         refreshStop = nil
         if case .failure(let error) = result { refreshError = error.localizedDescription }
-        catchUp(refreshesGuide: true)
+        catchUp(afterRefresh: true)
         startNextRefresh()
     }
 
+    /// Tries a project again in a minute, unless it has gone or been left out by then.
     private func refreshLater(_ project: String) {
+        let generation = loadGeneration, source = GraphSource(outDirectory: outDirectory)
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(60))
-            self?.refresh(project, rebuild: false)
+            let isThere = await Task.detached { (try? LeftOut.now(for: source)).map { ProjectPlaces(source: source, leftOut: $0).projects().contains(project) } ?? false }.value
+            guard let self, isThere, generation == self.loadGeneration else { return }
+            self.refresh(project, rebuild: false)
         }
     }
 
-    /// Shows what a refresh, the command or an AI tool wrote to the index since the last look.
-    private func catchUp(refreshesGuide: Bool = false) {
+    /// Shows what a refresh, the command or an AI tool wrote to the index since the last look. After
+    /// a refresh, decisions that waited for a project can be carried over, and the guide is rewritten.
+    private func catchUp(afterRefresh: Bool = false) {
         guard let workspace else { return }
         lastCatchUp = .now
         let generation = loadGeneration
         workQueue.async { [weak self] in
             // Busy for a moment is no news: the next look finds it.
             let news = try? workspace.catchUp()
+            let carried = afterRefresh ? try? workspace.carryWaiting() : nil
             Task { @MainActor in
                 guard let self, generation == self.loadGeneration else { return }
-                if let news {
-                    self.state = .ready(news.snapshot)
-                    if news.isRedrawn { self.revision += 1 }
-                }
-                if refreshesGuide { self.refreshAgentGuideIfPresent() }
+                if let snapshot = carried ?? news?.snapshot { self.state = .ready(snapshot) }
+                if carried != nil || news?.isRedrawn == true { self.revision += 1 }
+                if carried != nil, self.moveReport != nil { self.moveReport = DataMove.savedReport(in: self.outDirectory) }
+                if afterRefresh { self.refreshAgentGuideIfPresent() }
             }
         }
     }
 
-    // MARK: - Moving out of graphify's folder
+    // MARK: - Moving out of the old folder
 
     private func findFolderToMove() {
         folderToMove = outDirectory.lastPathComponent == DataFolder.oldName && DataFolder.isThere(outDirectory) ? outDirectory : nil
@@ -405,12 +428,17 @@ final class AppModel {
     /// Indexes every project, then moves Graphitree's files into a folder of their own. Until that's
     /// done the old folder is the one in use, and it's never changed.
     func move() async {
-        guard let old = folderToMove, !isMoving, refreshStop == nil, let round = self.round(for: old) else { return }
+        guard let old = folderToMove, !isMoving else { return }
         guard !isChatting else {
-            refreshStop = nil
             moveError = "The Playbook chat is still answering. Wait for it, then move."
             return
         }
+        guard refreshStop == nil else {
+            moveError = "Graphitree is still finishing a refresh. Try again in a moment."
+            return
+        }
+        // Without codegraph, the screen that gets it comes back.
+        guard let round = self.round(for: old) else { return }
         isMoving = true
         moveStep = nil
         moveError = nil
@@ -428,8 +456,8 @@ final class AppModel {
         refreshStop = nil
         switch result {
         case .success(let moved):
+            open(moved.folder)
             moveReport = moved.report
-            choose(moved.folder)
             refreshCatalog()
             syncBackgroundJob()
             findToolChanges()
@@ -445,14 +473,46 @@ final class AppModel {
         return moveError.map { .failed($0) } ?? .waiting
     }
 
-    /// graphify's folder beside this one, whether or not it has moved.
+    /// The old folder beside this one, whether or not it has moved.
     var oldFolder: URL { outDirectory.deletingLastPathComponent().appendingPathComponent(DataFolder.oldName, isDirectory: true) }
 
-    /// Closes the move's last screen.
-    func finishMove() { moveReport = nil }
+    /// Closes the move's last screen, for good.
+    func finishMove() {
+        moveReport = nil
+        DataMove.close(in: outDirectory)
+    }
 
-    /// Looks for what in AI tools' settings still leads to the old folder.
+    /// Goes on with a move that was cut off after the files had moved, or whose last screen was
+    /// never closed. Otherwise, sees whether anything was changed in the old folder since.
+    private func lookAtOldFolder() {
+        guard isTheApp, DataFolder.isOne(outDirectory) else { return }
+        let folder = outDirectory
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let report = DataMove.resume(in: folder)
+            let changed = DataMove.changedSince(in: folder)
+            Task { @MainActor in
+                guard let self, folder == self.outDirectory else { return }
+                self.changedInOldFolder = changed
+                guard let report else { return }
+                self.moveReport = report
+                self.findToolChanges()
+            }
+        }
+    }
+
+    /// The person has read what was changed in the old folder, so they aren't told again.
+    func closeOldFolderNotice() {
+        changedInOldFolder = []
+        DataMove.rememberOld(in: outDirectory)
+    }
+
+    /// Looks for what in AI tools' settings still leads to the old folder. Until the files have moved,
+    /// that's where it should lead.
     func findToolChanges() {
+        guard DataFolder.isOne(outDirectory) else {
+            toolChanges = []
+            return
+        }
         let custom = (UserDefaults.standard.string(forKey: "customAgentFiles") ?? "").split(separator: "\n").map(String.init)
         toolChanges = ToolChange.pending(home: agentHome, folder: outDirectory, root: graphRoot, customFiles: custom)
     }
@@ -482,7 +542,7 @@ final class AppModel {
 
     // MARK: - What's left out
 
-    /// What's never indexed. graphify's own list counts until the first change.
+    /// What's never indexed. The old list counts until the first change.
     func leftOut() -> [LeftOut.Line] {
         _ = settingsRevision
         return (try? LeftOut.now(for: GraphSource(outDirectory: outDirectory)).lines) ?? []
@@ -568,16 +628,14 @@ final class AppModel {
     private var dismissedProblems: [String: String] = UserDefaults.standard.dictionary(forKey: "dismissedConnectionProblems") as? [String: String] ?? [:]
     @ObservationIgnored private var lastActiveCheck: Date = .distantPast
 
-    /// The key and its values are 0.11's, from when this model also built the graph, so a choice
-    /// made then still holds.
     private var storedChatChoice: String {
-        UserDefaults.standard.string(forKey: BuildChoice.defaultsKey) ?? BuildChoice.automatic
+        UserDefaults.standard.string(forKey: ChatChoice.defaultsKey) ?? ChatChoice.automatic
     }
 
     /// The model the Playbook and Workflow chats talk to, or nil when there's none.
     var chatModelID: String? {
         _ = settingsRevision
-        return BuildChoice.chatModel(storedChatChoice, options: aiOptions.map(\.id))
+        return ChatChoice.chatModel(storedChatChoice, options: aiOptions.map(\.id))
     }
 
     /// The problem the main window raises, if any.
@@ -586,7 +644,7 @@ final class AppModel {
     }
 
     func refreshAIOptions() {
-        let options = BuildChoice.options(home: agentHome, store: .standard).map { ModelOption(id: $0.id, name: $0.name) }
+        let options = ChatChoice.options(home: agentHome, store: .standard).map { ModelOption(id: $0.id, name: $0.name) }
         if options != aiOptions { aiOptions = options }
         // A connection that's gone has nothing to report.
         for id in connectionHealth.keys where !options.contains(where: { $0.id == id }) { connectionHealth[id] = nil }
@@ -628,20 +686,20 @@ final class AppModel {
     }
 
     func useForChat(_ id: String) {
-        UserDefaults.standard.set(id, forKey: BuildChoice.defaultsKey)
+        UserDefaults.standard.set(id, forKey: ChatChoice.defaultsKey)
         settingsRevision += 1
     }
 
     /// After a model is connected: the chats use it, unless you've picked one.
     func connected(_ id: String) {
         refreshAIOptions()
-        if !BuildChoice.isChosen(storedChatChoice) { useForChat(id) }
+        if !ChatChoice.isChosen(storedChatChoice) { useForChat(id) }
         Task { await checkConnections([id]) }
     }
 
     /// After a model is removed.
     func disconnected(_ id: String) {
-        if storedChatChoice == id { UserDefaults.standard.set(BuildChoice.automatic, forKey: BuildChoice.defaultsKey) }
+        if storedChatChoice == id { UserDefaults.standard.set(ChatChoice.automatic, forKey: ChatChoice.defaultsKey) }
         connectionHealth[id] = nil
         refreshAIOptions()
         settingsRevision += 1
@@ -849,7 +907,7 @@ final class AppModel {
     /// The model the chat talks to: the one picked in AI Models, or the first one set up.
     func chatEngine() -> Result<ChatEngine, PlaybookError> {
         _ = settingsRevision
-        let stored = UserDefaults.standard.string(forKey: BuildChoice.defaultsKey) ?? BuildChoice.automatic
+        let stored = UserDefaults.standard.string(forKey: ChatChoice.defaultsKey) ?? ChatChoice.automatic
         return ChatEngine.resolve(stored: stored, home: agentHome, store: .standard)
     }
 
@@ -1033,19 +1091,17 @@ final class AppModel {
 
     // MARK: - Folders
 
-    private static let mappedRootsKey = "mappedRoots"
-
     /// Folders the person has asked Graphitree to map, newest first.
-    var mappedRoots: [String] { UserDefaults.standard.stringArray(forKey: Self.mappedRootsKey) ?? [] }
+    var mappedRoots: [String] { UserDefaults.standard.stringArray(forKey: UninstallPlan.mappedRootsKey) ?? [] }
 
     private func remember(root: String) {
         let path = URL(fileURLWithPath: root).standardizedFileURL.path
         let roots = [path] + mappedRoots.filter { $0 != path }
-        UserDefaults.standard.set(Array(roots.prefix(20)), forKey: Self.mappedRootsKey)
+        UserDefaults.standard.set(Array(roots.prefix(20)), forKey: UninstallPlan.mappedRootsKey)
     }
 
     /// Maps the projects in a folder. Graphitree makes a folder of its own there, for what you
-    /// decide. One that has it already, or graphify's, opens as it is.
+    /// decide. One that has it already, or the old one, opens as it is.
     func mapFolder(_ url: URL) {
         let folder = url.standardizedFileURL
         do {
@@ -1221,7 +1277,7 @@ final class AppModel {
         let out = outDirectory
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: BackupJob.arrangement(outDirectory: out, graph: nil, scan: scan, nodes: sizes))
+                continuation.resume(returning: BackupJob.arrangement(outDirectory: out, scan: scan, nodes: sizes))
             }
         }
     }
@@ -1289,7 +1345,7 @@ final class AppModel {
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    continuation.resume(returning: .success(try BackupContents.build(graphID: graphID, arrangement: arrangement, outDirectory: out)))
+                    continuation.resume(returning: .success(try BackupContents.build(graphID: graphID, arrangement: arrangement, outDirectory: out, isPlaybookBackedUp: !PlaybookBackupStore.load(for: out).remote.isEmpty)))
                 } catch {
                     continuation.resume(returning: .failure(PlaybookError(message: error.localizedDescription)))
                 }
@@ -1380,11 +1436,10 @@ final class AppModel {
         } else {
             hasScheduled = !ScheduledBackups.load().isEmpty
         }
-        // The job 0.11 made could also run graphify. This one only runs backups.
         guard hasScheduled else { return UpdateAgent.sync(arguments: nil, home: home) }
         let cli = CommandLineTool.bundledPath ?? (CommandLineTool.isInstalled(home: home) ? CommandLineTool.linkPath(home: home) : nil)
         guard let cli else { return "Graphitree's command line wasn't found, so backups can't run while Graphitree is closed." }
-        return UpdateAgent.sync(arguments: UpdateAgent.arguments(cli: cli, graphify: nil, root: nil), home: home)
+        return UpdateAgent.sync(arguments: UpdateAgent.arguments(cli: cli), home: home)
     }
 
     /// Whether the background job will run this folder's scheduled backups.

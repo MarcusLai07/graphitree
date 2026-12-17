@@ -1,7 +1,6 @@
 #!/bin/bash
 # Builds the checks target and runs the fixture checks.
 # Usage: Scripts/test.sh
-#        Scripts/test.sh --real ~/Documents/GitHub/graphify-out
 #        Scripts/test.sh --codegraph <program> [samples.md]
 #            the real codegraph, on made-up repos. Writes what it answered to samples.md
 #        Scripts/test.sh --made-up <folder>

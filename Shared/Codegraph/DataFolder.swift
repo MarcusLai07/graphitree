@@ -53,17 +53,13 @@ enum DataFolder {
     }
 
     /// The one someone names: the folder itself or the one it's in. The old one's name gives the new
-    /// one once there is one, because settings written before the move still say that.
+    /// one once there is one, because settings written before the move still say that. The new one's
+    /// gives the old one when only that is there, so that it can be moved again.
     static func named(_ path: String) -> URL? {
         let folder = URL(fileURLWithPath: path, isDirectory: true)
         if isOne(folder) { return folder }
-        if folder.lastPathComponent == oldName, let beside = inside(folder.deletingLastPathComponent()) { return beside }
+        if [oldName, name].contains(folder.lastPathComponent), let beside = inside(folder.deletingLastPathComponent()) { return beside }
         return inside(folder) ?? (isOld(folder) ? folder : nil)
-    }
-
-    /// What's still to move, if anything.
-    static func oldFolderToMove(in root: URL) -> URL? {
-        inside(root).flatMap { $0.lastPathComponent == oldName ? $0 : nil }
     }
 
     /// The one the app opens: what's saved, or what's in the usual place. Where there's none yet,
@@ -102,7 +98,12 @@ enum DataFolder {
         guard !isOne(folder), WorkflowServing.exists(folder.path) else { return }
         let inside = try? FileManager.default.contentsOfDirectory(atPath: folder.path)
         guard inside?.allSatisfy({ $0 == ".DS_Store" }) != true else { return }
-        throw PlaybookError(message: "There's already a folder called \(name) in \(AgentGuide.abbreviate(root.path)), and it isn't Graphitree's. Rename it or move it away first.")
+        let there = "There's already a folder called \(name) in \(AgentGuide.abbreviate(root.path))"
+        // Two, because one name such as `seeds` could be anyone's.
+        if ownFiles(in: folder).count > 1 {
+            throw PlaybookError(message: "\(there) with Graphitree's files in it, but its \(markerName) has gone. To use it as it is, put a file of that name in it that says {\"version\": \(version)}. To start from the old folder instead, rename it.")
+        }
+        throw PlaybookError(message: "\(there), and it isn't Graphitree's. Rename it or move it away first.")
     }
 
     static func mark(_ folder: URL) throws {

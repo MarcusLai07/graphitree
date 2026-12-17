@@ -33,8 +33,6 @@ final class Workspace: @unchecked Sendable {
     /// The index as it was last shown.
     private var seen: GraphIndex.Version
 
-    var logURL: URL { source.outDirectory.appendingPathComponent("curation.jsonl") }
-
     convenience init(source: GraphSource, cacheDirectory: URL) throws {
         try self.init(source: source, index: .openCombined(source: source, cacheDirectory: cacheDirectory))
     }
@@ -82,6 +80,13 @@ final class Workspace: @unchecked Sendable {
         guard let last = rules.active.last else { return try snapshot() }
         let ids = rules.active.filter { $0.batch != nil && $0.batch == last.batch }.map(\.id)
         return try undo(ruleIDs: ids.isEmpty ? [last.id] : ids)
+    }
+
+    /// Decisions from before 0.12 can be about a project that wasn't indexed when the files moved.
+    /// Carries over the ones that can be by now. Nil when there are none.
+    func carryWaiting(now: Date = .now) throws -> WorkspaceSnapshot? {
+        guard try DataMove.carryWaiting(&log, in: source.outDirectory, index: index, now: now) else { return nil }
+        return try refreshRules()
     }
 
     private func refreshRules() throws -> WorkspaceSnapshot {
@@ -189,11 +194,6 @@ final class Workspace: @unchecked Sendable {
         try AgentSetup.write(text, to: guideURL.path)
     }
 
-    /// What a question's words are found in, across every project.
-    func ask(_ question: String) throws -> [AnswerItem] {
-        try index.searchItems(question, in: try index.projectStatuses().map(\.project))
-    }
-
     func reviewScene(for finding: Finding) throws -> GraphScene {
         try index.reviewScene(for: finding)
     }
@@ -205,20 +205,19 @@ final class Workspace: @unchecked Sendable {
     func nodeDetail(id: String) throws -> NodeDetail? {
         guard let node = try index.nodeRow(id: id) else { return nil }
         let (neighbours, total) = try index.neighbours(of: id)
-        let ruleID = rules.hidingRule(for: node.facts)
+        let ruleID = rules.hidingRule(node: id, path: node.path)
         let rule = ruleID.flatMap { id in rules.active.first { $0.id == id } }
         return NodeDetail(
             id: id,
             label: node.label,
-            path: node.facts.path,
+            path: node.path,
             location: node.location,
-            project: node.facts.project,
-            fileType: node.facts.fileType,
-            communityLabel: node.communityLabel,
+            project: node.project,
+            kind: node.kind,
             isHidden: node.hidden,
             hidingRuleID: ruleID,
             hidingRuleSummary: rule.map(Self.summary),
-            absolutePath: node.facts.path.isEmpty ? nil : source.existingPath(for: node.facts.path),
+            absolutePath: source.existingPath(for: node.path),
             neighbours: neighbours,
             neighbourTotal: total
         )
@@ -245,8 +244,6 @@ final class Workspace: @unchecked Sendable {
         switch entry.op {
         case CurationEntry.Op.hidePath: return "Hide \(entry.glob ?? "")"
         case CurationEntry.Op.hideNode: return "Hide \(entry.note ?? entry.node ?? "")"
-        case CurationEntry.Op.hideConfigLabel: return "Hide config key \(entry.label ?? "")"
-        case CurationEntry.Op.rejectEdges: return "Reject cross-project code links on \(entry.note ?? entry.target ?? "")"
         case CurationEntry.Op.rejectEdge: return "Reject link \(entry.note ?? "")"
         case CurationEntry.Op.keep: return "Keep \(entry.note ?? entry.finding ?? "")"
         default: return entry.op
@@ -256,7 +253,7 @@ final class Workspace: @unchecked Sendable {
     private static func affects(_ entry: CurationEntry, effect: GraphIndex.RuleEffect) -> String {
         switch entry.op {
         case CurationEntry.Op.keep: return "Stays out of the queue"
-        case CurationEntry.Op.rejectEdges, CurationEntry.Op.rejectEdge:
+        case CurationEntry.Op.rejectEdge:
             return "\(effect.edges.formatted()) \(effect.edges == 1 ? "link" : "links")"
         default:
             return "\(effect.nodes.formatted()) \(effect.nodes == 1 ? "item" : "items")"

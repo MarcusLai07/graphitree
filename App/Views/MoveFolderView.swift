@@ -22,10 +22,13 @@ struct MoveFolderView: View {
     let stage: Stage
     /// The folder Graphitree's files are in, or were.
     let oldFolder: URL
+    /// It can have gone to the Trash while the last screen waited to be read.
+    var isOldFolderThere = true
     let changes: [ToolChange]
     let actions: Actions
 
     @State private var isStopping = false
+    @State private var isApplying = false
 
     private var old: String { AgentGuide.abbreviate(oldFolder.path) }
     private var new: String { AgentGuide.abbreviate(oldFolder.deletingLastPathComponent().appendingPathComponent(DataFolder.name).path) }
@@ -35,8 +38,8 @@ struct MoveFolderView: View {
         if case .done(let report) = stage {
             FirstRunPage(title: "Graphitree's files have moved", detail: "They're in \(new), and Graphitree uses them from there. Nothing in the old folder changed.") {
                 MoveReportParts(report: report)
-                if !changes.isEmpty || appliedWords != nil { toolChanges }
-                RemovingGraphify(oldFolder: oldFolder)
+                ToolChangesView(changes: changes, apply: actions.apply, isApplying: $isApplying)
+                RemovingGraphify(oldFolder: isOldFolderThere ? oldFolder : nil)
                 HStack(spacing: 12) {
                     Button("Done", action: actions.finish).buttonStyle(GoldButtonStyle()).disabled(isApplying)
                     Text("The lists of what moved are kept in \(new)/\(DataMove.reportName).").font(.caption).foregroundStyle(.secondary)
@@ -122,50 +125,60 @@ struct MoveFolderView: View {
             .help("Finishes this project, then stops. Nothing is moved.")
         }
     }
+}
 
-    // MARK: - AI tools' settings
+// MARK: - AI tools' settings
+
+/// What in AI tools' settings still leads to the old folder, to tick and change. The move's last
+/// screen shows it, and so does AI Models for as long as anything is left.
+struct ToolChangesView: View {
+    let changes: [ToolChange]
+    /// Makes the ticked changes, and gives back what went wrong.
+    let apply: ([ToolChange]) async -> [String]
+    @Binding var isApplying: Bool
 
     /// What the person ticked or unticked. The rest are as they start.
     @State private var ticks: [String: Bool] = [:]
-    @State private var isApplying = false
     @State private var appliedWords: String?
-    @State private var applyProblems: [String] = []
+    @State private var problems: [String] = []
 
     private func isTicked(_ change: ToolChange) -> Bool? { MoveWords.startsTicked(change.kind).map { ticks[change.id] ?? $0 } }
     private var ticked: [ToolChange] { changes.filter { isTicked($0) == true } }
 
-    private var toolChanges: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Your AI tools' settings").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                if !changes.isEmpty {
-                    Text("These still lead to the old folder. Only what you tick is changed, and a settings file is copied first, beside the original.")
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+    var body: some View {
+        if !changes.isEmpty || appliedWords != nil {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Your AI tools' settings").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    if !changes.isEmpty {
+                        Text("These still lead to the old folder. Only what you tick is changed, and a settings file is copied first, beside the original. Restart the tools that are open afterwards.")
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-            }
-            let canTick = changes.filter { isTicked($0) != nil }
-            ForEach(canTick) { change in
-                ToolChangeCard(change: change, isTicked: Binding(get: { isTicked(change) == true }, set: { ticks[change.id] = $0 }))
-                    .disabled(isApplying)
-            }
-            if let appliedWords { ToolChangeOutcome(words: appliedWords, problems: applyProblems) }
-            if !canTick.isEmpty {
-                HStack(spacing: 10) {
-                    Button("Make These Changes", action: apply).buttonStyle(GoldButtonStyle()).disabled(ticked.isEmpty || isApplying)
-                    if isApplying { ProgressView().controlSize(.small) }
+                let canTick = changes.filter { isTicked($0) != nil }
+                ForEach(canTick) { change in
+                    ToolChangeCard(change: change, isTicked: Binding(get: { isTicked(change) == true }, set: { ticks[change.id] = $0 }))
+                        .disabled(isApplying)
                 }
+                if let appliedWords { ToolChangeOutcome(words: appliedWords, problems: problems) }
+                if !canTick.isEmpty {
+                    HStack(spacing: 10) {
+                        Button("Make These Changes", action: make).buttonStyle(GoldButtonStyle()).disabled(ticked.isEmpty || isApplying)
+                        if isApplying { ProgressView().controlSize(.small) }
+                    }
+                }
+                ForEach(changes.filter { isTicked($0) == nil }) { ToolChangeCard(change: $0, isTicked: nil) }
             }
-            ForEach(changes.filter { isTicked($0) == nil }) { ToolChangeCard(change: $0, isTicked: nil) }
         }
     }
 
-    private func apply() {
+    private func make() {
         let asked = ticked
         isApplying = true
         Task {
-            applyProblems = await actions.apply(asked)
-            appliedWords = MoveWords.applied(asked.count, problems: applyProblems.count)
+            problems = await apply(asked)
+            appliedWords = MoveWords.applied(asked.count, problems: problems.count)
             isApplying = false
         }
     }
@@ -182,7 +195,7 @@ private struct MoveReportParts: View {
                 let words = words(for: part.kind)
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Label(words.title, systemImage: words.symbol).font(.headline).foregroundStyle(words.colour).accessibilityAddTraits(.isHeader)
+                        Label(MoveWords.title(of: part.kind), systemImage: words.symbol).font(.headline).foregroundStyle(words.colour).accessibilityAddTraits(.isHeader)
                         if let note = words.note { Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     }
                     FoldedRows(items: Array(part.lines.enumerated()), id: \.offset, limit: 10) { _, line in
@@ -202,13 +215,14 @@ private struct MoveReportParts: View {
         }
     }
 
-    private func words(for kind: MoveWords.Part.Kind) -> (title: String, note: String?, symbol: String, colour: Color) {
+    private func words(for kind: MoveWords.Part.Kind) -> (note: String?, symbol: String, colour: Color) {
         switch kind {
-        case .moved: ("What moved", nil, "checkmark.circle.fill", Palette.jade)
-        case .lost: ("Couldn't be carried over", "These decisions no longer do anything. Make them again if you still want them.", "exclamationmark.triangle", Palette.coral)
-        case .notNeeded: ("No longer needed", "These were about things the new index doesn't have.", "minus.circle", .secondary)
-        case .leftBehind: ("Stayed behind in \(DataFolder.oldName)", "Neither Graphitree nor graphify made these. Take out what you want to keep before you remove the folder.", "folder", Palette.gold)
-        case .problems: ("To look at", nil, "exclamationmark.triangle", Palette.coral)
+        case .moved: (nil, "checkmark.circle.fill", Palette.jade)
+        case .waiting: ("These projects aren't indexed: they couldn't be just now, or they're left out. Once they are, Graphitree carries the decisions over by itself.", "hourglass", Palette.gold)
+        case .lost: ("These decisions no longer do anything. Make them again if you still want them.", "exclamationmark.triangle", Palette.coral)
+        case .notNeeded: ("These were about things the new index doesn't have.", "minus.circle", .secondary)
+        case .leftBehind: ("Neither Graphitree nor graphify made these. Take out what you want to keep before you remove the folder.", "folder", Palette.gold)
+        case .problems: (nil, "exclamationmark.triangle", Palette.coral)
         }
     }
 }
@@ -293,7 +307,8 @@ struct ToolChangeOutcome: View {
 // MARK: - What the person can remove
 
 private struct RemovingGraphify: View {
-    let oldFolder: URL
+    /// Nil once it has gone.
+    let oldFolder: URL?
     @State private var commands: (graphify: String, uv: String)?
     @State private var copied: String?
 
@@ -303,8 +318,10 @@ private struct RemovingGraphify: View {
                 Text("What you can remove yourself").font(.headline).accessibilityAddTraits(.isHeader)
                 Text("Graphitree no longer uses these, and never removes them.").font(.callout).foregroundStyle(.secondary)
             }
-            item("The old folder", "Move \(AgentGuide.abbreviate(oldFolder.path)) to the Trash once you've been through the lists above. An older Graphitree still opens it, so keep it while you might go back.") {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([oldFolder]) }.buttonStyle(SoftButtonStyle())
+            if let oldFolder {
+                item("The old folder", "Move \(AgentGuide.abbreviate(oldFolder.path)) to the Trash once you've been through the lists above. An older Graphitree still opens it, so keep it while you might go back.") {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([oldFolder]) }.buttonStyle(SoftButtonStyle())
+                }
             }
             if let commands {
                 VStack(alignment: .leading, spacing: 7) {

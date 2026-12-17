@@ -4,7 +4,7 @@ import Foundation
 // owner's picks by job, the stack, how they work, and questions about their code.
 
 struct GraphitreeTools {
-    let source: GraphSource
+    var source: GraphSource
     /// Where the tool was started. Inside a project, questions are about that project.
     let cwd: String
     /// Looked up for each question, because an MCP server can be running while it's installed.
@@ -236,6 +236,9 @@ final class MCPServer {
             let budget = (arguments["budget"] as? NSNumber).map { Int(min(max($0.doubleValue, 0), 1_000_000)) }
             return AskOptions(project: text("project"), folder: text("folder"), graph: text("graph"), everywhere: arguments["everywhere"] as? Bool == true, budget: budget)
         }
+        // Looked up for each call, because a server runs for days.
+        var tools = tools
+        tools.source = tools.source.current
         do {
             switch name {
             case "find_pick":

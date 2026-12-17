@@ -50,7 +50,6 @@ struct ConstellationItem {
     let project: String
     let value: Int
     var isNoise = false
-    var isHidden = false
 }
 
 /// Builds a constellation: one thing at the centre, what it covers or reaches around it.
@@ -109,8 +108,7 @@ struct ConstellationBuilder {
         for entry in ranked {
             let group = ownerGroup(entry.project)
             let projectID = "project\u{1F}" + entry.project
-            let label = entry.project == SourcePath.noProject ? "No project" : entry.project
-            nodes.append(SceneNode(id: projectID, label: label, value: entry.total, group: group, ghost: false, ring: 1))
+            nodes.append(SceneNode(id: projectID, label: entry.project, value: entry.total, group: group, ghost: false, ring: 1))
             edges.append(SceneEdge(source: GraphScene.ringCenterID, target: projectID, weight: entry.total, tree: true))
             let members = entry.members.sorted { $0.value != $1.value ? $0.value > $1.value : $0.label < $1.label }
             for member in members.prefix(membersPerProject) {
@@ -121,7 +119,7 @@ struct ConstellationBuilder {
                     label: member.label,
                     value: value,
                     group: group,
-                    ghost: member.isHidden,
+                    ghost: false,
                     ring: 2,
                     parent: projectID,
                     noise: member.isNoise ? value : nil

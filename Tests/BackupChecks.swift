@@ -110,7 +110,7 @@ struct MadeUpDecisions {
     let made: MadeUpRoot
     var out: URL { made.out }
     /// As the command works it out, from the folders on disk.
-    var arrangement: Arrangement { BackupJob.arrangement(outDirectory: out, graph: nil) }
+    var arrangement: Arrangement { BackupJob.arrangement(outDirectory: out) }
 
     static let decisions: [CurationAction] = [
         .hidePath(glob: "work/shop/src/old/**", note: "work/shop/src/old/"),
@@ -196,10 +196,14 @@ func backupContentsChecks() throws {
     for decision in ["generated:home/notes/src/gen/", "home/notes|src/b.ts|function|b", "home/notes/copy/**", "home/old"] { check(text(homeBackup).contains(decision), "the home one has its own: \(decision)") }
     for backup in [workBackup, homeBackup] {
         check(text(backup).contains("**/dist/**") && text(backup).contains("**/*.snap"), "what's for every project goes in each")
-        expectEqual(backup.leftOutLines, 1, "a line whose project can't be told goes in no backup, and is counted")
+        expectEqual(backup.untold.count, 1, "a line whose project can't be told goes in no backup, and is counted")
         check(!text(backup).contains("shop_gone_oldthing"), "so it's in neither")
     }
     expectEqual(homeBackup.untold, ["Hide \"oldThing\""], "and Back Up can name it")
+    func playbookNote(_ isBackedUp: Bool) throws -> String? {
+        try BackupContents.build(graphID: "h", arrangement: decided.arrangement, outDirectory: out, isPlaybookBackedUp: isBackedUp).items.first { $0.title == "Your Playbook" }?.why
+    }
+    expectEqual([try playbookNote(true), try playbookNote(false)], ["It has a backup of its own, set up in the Playbook.", "It isn't backed up anywhere now. Set that up in the Playbook."], "Back Up says whether the Playbook is safe elsewhere")
     expectEqual([workBackup.decisions, homeBackup.decisions], [10, 6], "a backup says how many decisions it has")
     expectEqual(homeBackup.projects, ["home/notes"], "and which projects it's about, less the ones left out")
     let homeFolder = base.appendingPathComponent("home-backup")
@@ -214,7 +218,7 @@ func backupContentsChecks() throws {
     let undoneWork = try decided.backup("w"), undoneHome = try decided.backup("h")
     check(text(undoneWork, "curation.jsonl").contains(#""rule":"r12""#), "undoing a decision follows the decision")
     check(!text(undoneHome, "curation.jsonl").contains("revoke"), "and nothing of it is in the other backup")
-    expectEqual(undoneHome.leftOutLines, 1, "one that's undone isn't counted as missing")
+    expectEqual(undoneHome.untold.count, 1, "one that's undone isn't counted as missing")
 
     // MARK: Whose a decision is
 
@@ -229,14 +233,24 @@ func backupContentsChecks() throws {
     for (glob, expected, why) in [
         ("work/**", ["w"], "a whole main folder goes with its graph"), ("work/*/dist/**", ["w"], "so does a pattern inside it"),
         ("*/till/**", ["w"], "a pattern that names one graph's project goes with that one"), ("till", ["w"], "however it's written"),
-        ("home/notes/src/a.ts", ["h"], "one file goes with its project"), ("api.gen.ts", ["w", "h"], "a file name is for every project"),
+        ("home/notes/src/a.ts", ["h"], "one file goes with its project"), ("**/node_modules/**", ["w", "h"], "what tools make is for every project"), ("*.snap", ["w", "h"], "and so is a kind of file"), ("*.min.js", ["w", "h"], "also one with two endings"),
+        ("gone-client-*", [], "a name that no project has can be a client's that has gone, so it's in neither"), ("*.gone-client.json", [], "nor is one with more of a name in it"),
         ("elsewhere/x/**", [], "a folder nobody has labelled can't be told"),
     ] { expectEqual(try graphs(.hidePath(glob: glob, note: "")), expected, why) }
-    expectEqual(try graphs(.keep(findingID: "missing:work/shop/src/a.ts", note: "")), ["w"], "what was kept before the new index goes by its path")
-    expectEqual(try graphs(.keep(findingID: "cross:shop_cart", note: "")), [], "or nowhere when it has none")
-    expectEqual(try graphs(.hideConfigLabel(key: "scripts")), [], "a config key is nobody's")
+    for folder in ["work/shop/acme-invoices", "work/shop/apps/blue-fox", "work/shop/coverage", "work/shop/design", "home/notes/design", "work/shop/a/b/c/deep-fox", "work/shop/notes/acme-lime", "home/notes/node_modules/acme-invoices"] {
+        try manager.createDirectory(atPath: decided.made.at(folder), withIntermediateDirectories: true)
+    }
+    try abWrite("", URL(fileURLWithPath: decided.made.at("work/shop/a/b/acme-prices.ts")))
+    for (glob, expected, why) in [
+        ("acme-invoices", ["w"], "a folder's name can be a client's, so one that only one graph's projects have goes with that graph"), ("**/blue-fox/**", ["w"], "also a level down"),
+        ("acme-*/", ["w"], "or with a star in it"), ("**/deep-fox/**", ["w"], "or a long way down"),
+        ("acme-prices.ts", ["w"], "a file's name can be one too"), ("**/design/acme-*/**", ["w"], "one telling name is enough"),
+        ("**/notes/acme-lime/**", ["w"], "also beside a name that's a project of the other graph"), ("**/shop/acme-invoices/**", ["w"], "a project's own name is something a graph has"),
+        ("**/home/acme-invoices/**", [], "and one that no graph has all of is in neither"),
+        ("**/design/**", ["w", "h"], "one that both have is for every project"), ("**/coverage/**", ["w", "h"], "and so is one that any project can have"),
+    ] { expectEqual(try graphs(.hidePath(glob: glob, note: "")), expected, why) }
+    for folder in ["work/shop/acme-invoices", "work/shop/a", "work/shop/notes", "work/shop/apps", "work/shop/coverage", "work/shop/design", "home/notes/design", "home/notes/node_modules"] { try manager.removeItem(atPath: decided.made.at(folder)) }
     expectEqual(try graphs(.rejectLink(source: "home/notes|a.ts|function|a", target: "work/shop|b.ts|function|b", relation: "calls", note: "")), [], "a link between two graphs is about both, so it's in neither")
-    expectEqual(try graphs(.rejectCrossLinks(node: "home/notes|a.ts|class|Json", label: "Json")), ["h"], "and one project's is in its own")
     try kept.write(to: decided.logURL)
 
     // MARK: Projects that moved about
@@ -328,7 +342,7 @@ func backupContentsChecks() throws {
     for name in [FolderFile.fileName, GraphPlans.fileName, LeftOut.fileName, "curation.jsonl"] {
         expectEqual(whole.files[name], try Data(contentsOf: out.appendingPathComponent(name)), "with one graph, \(name) is saved as it is")
     }
-    expectEqual(whole.leftOutLines, 0, "because there's no other backup for anything to be in")
+    expectEqual(whole.untold.count, 0, "because there's no other backup for anything to be in")
     for name in ["curation.jsonl", LeftOut.fileName] { try manager.removeItem(at: out.appendingPathComponent(name)) }
     expectEqual(try decided.backup("all").files.count, 5, "with nothing decided yet, the files are still there")
     expectEqual(try decided.backup("all").decisions, 0, "and say nothing")

@@ -42,7 +42,7 @@ struct RefreshRound {
     private static let wait: TimeInterval = 600
 
     /// Refreshes every project, or the one that's named. A whole round also takes out the projects
-    /// that are gone or left out, and removes the index in the folder of one that's left out.
+    /// that are gone or left out, and removes the index in the folder of one that's left out, and in its worktrees.
     func run(_ name: String? = nil, rebuild: Bool = false) throws {
         // What can't be read looks empty, and its projects would all be taken out.
         _ = try FileManager.default.contentsOfDirectory(atPath: source.rootPath)
@@ -58,7 +58,10 @@ struct RefreshRound {
             projects = places.projects()
             try index.keepOnly(Set(projects))
             if try !isAllRead() { try index.markAllRead(since: nil) }
-            for project in places.leftOutProjects() { removeIndex(in: places.folder(of: project)) }
+            for project in places.leftOutProjects() {
+                let folder = places.folder(of: project)
+                for place in [folder] + FolderMoves.worktreeLinks(of: folder.path).linked.map({ URL(fileURLWithPath: $0, isDirectory: true) }) { removeIndex(in: place) }
+            }
         }
         for (done, project) in projects.enumerated() {
             guard !stop.isAsked else { return }
@@ -74,7 +77,7 @@ struct RefreshRound {
 
     /// What can't be removed now, because something is indexing it, goes in the next round.
     private func removeIndex(in folder: URL) {
-        guard FileManager.default.fileExists(atPath: folder.appendingPathComponent(ProjectIndex.folderName).path) else { return }
+        guard ProjectIndex.isIn(folder) else { return }
         try? ProjectIndex(folder: folder, program: program, locks: locks).remove(wait: 0)
     }
 }

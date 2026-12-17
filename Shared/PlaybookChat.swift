@@ -79,25 +79,32 @@ struct ChatEngine: Equatable, Sendable {
         case openAI(url: String, headers: [String: String], model: String)
     }
 
+    /// Who the answers are billed to.
+    enum Billing: Equatable, Sendable {
+        case plan
+        case apiAccount
+        case thisMac
+    }
+
     let id: String
     let name: String
     let backend: Backend
     let searchesWeb: Bool
-    let billing: DocsPass.Billing
+    let billing: Billing
 
     static let anthropicDefaultModel = "claude-opus-5-5"
 
     /// The chat engine of the model picked in AI Models, or of the first that's set up.
     static func resolve(stored: String, home: String, store: AIProviderStore) -> Result<ChatEngine, PlaybookError> {
-        let options = BuildChoice.options(home: home, store: store).map(\.id)
-        guard let id = BuildChoice.chatModel(stored, options: options) else {
+        let options = ChatChoice.options(home: home, store: store).map(\.id)
+        guard let id = ChatChoice.chatModel(stored, options: options) else {
             return .failure(PlaybookError(message: "No AI model is connected. Connect Claude Code, an API key or a model on this Mac in AI Models first."))
         }
         return engine(for: id, home: home, store: store)
     }
 
     static func engine(for id: String, home: String, store: AIProviderStore) -> Result<ChatEngine, PlaybookError> {
-        if let tool = AICatalog.codingTools.first(where: { $0.id == id }), tool.graphitreeBackend != nil {
+        if let tool = AICatalog.codingTools.first(where: { $0.id == id }), tool.answersChats {
             guard let command = ToolLocator.command(tool.commands, home: home) else {
                 return .failure(PlaybookError(message: "\(tool.name) isn't installed where Graphitree looks for it."))
             }
@@ -112,7 +119,7 @@ struct ChatEngine: Equatable, Sendable {
             return text.isEmpty ? nil : text
         }
         let model = value(AIProviderStore.modelVariable) ?? provider.defaultModel
-        let billing: DocsPass.Billing = provider.access == .local ? .thisMac : .apiAccount
+        let billing: Billing = provider.access == .local ? .thisMac : .apiAccount
         func openAI(_ base: String, key: String?) -> ChatEngine {
             var headers: [String: String] = [:]
             if let key { headers["Authorization"] = "Bearer \(key)" }

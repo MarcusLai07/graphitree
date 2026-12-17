@@ -261,8 +261,7 @@ enum PlaybookBackupStore {
     }
 }
 
-/// A copy of the playbook in its own git repo, pushed to a private GitHub repo. It's separate
-/// from graphify-out, which has its own history and holds the large graph.
+/// A copy of the playbook in its own git repo, pushed to a private GitHub repo.
 enum PlaybookBackup {
     static let files = [PlaybookFile.jsonName, PlaybookFile.markdownName]
 

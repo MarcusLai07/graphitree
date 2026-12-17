@@ -11,8 +11,10 @@ the build detail. The Xcode project is generated from `project.yml`.
 **Commands**
 
 - Checks: `Scripts/test.sh`
-- Render a screen without a window: `Scripts/shot.sh <panel> <out.png>`. The top of the script
-  lists the panels and their options.
+- Before a release that changes codegraph's version: `Scripts/test.sh --codegraph <program>` too.
+  The stand-in the other checks use can't notice a new layout of its database.
+- Render a screen without a window: `Scripts/shot.sh <panel> <out.png>`. The top of
+  `Shots/main.swift` lists the panels and their options.
 - Graph pane, after editing `Web/src/graph.js`: `cd Web && npm install && npm run build`
 - Playbook lab, after editing `playground/`: `cd playground && npm install && npm run build:app`
 - Package without publishing: `Scripts/package.sh`

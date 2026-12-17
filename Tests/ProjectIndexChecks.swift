@@ -38,6 +38,10 @@ func projectIndexChecks() throws {
     expectEqual(reading("/*\n!/work/\n*.min.js\n*.min.js\r\n", "work/shop", "home/old"),
                 [.init(project: "home", pattern: ""), .init(project: "*", pattern: "*.min.js")], "a line that starts with ! takes back an earlier one, and nothing is listed twice")
 
+    let away = LeftOut.reading(graphifyIgnore: "/work/gone/out/\nwork/gone/tmp/\n/work/gone/\n/solo/out/\nstatic/lib/\n/work/\n", projects: ["home/old"], groups: ["work"]).lines
+    expectEqual(away, [.init(project: "work/gone", pattern: "/out/"), .init(project: "work/gone", pattern: "/tmp/"), .init(project: "work/gone", pattern: ""), .init(project: "solo", pattern: "/out/"),
+                       .init(project: "*", pattern: "**/static/lib/"), .init(project: "work", pattern: "")], "a path in a project that isn't on this Mac now is still about that project")
+
     let list = LeftOut(lines: [.init(project: "*", pattern: "*.min.js"), .init(project: "work/shop", pattern: "/vendor/"), .init(project: "work/till", pattern: "/gen/"),
                                .init(project: "work/shop", pattern: "*.min.js"), .init(project: "home/old", pattern: ""), .init(project: "archive", pattern: "")])
     expectEqual(list.patterns(for: "work/shop"), ["*.min.js", "/vendor/"], "a project's patterns are its own and the ones for every project, each once")
@@ -89,6 +93,14 @@ func projectIndexChecks() throws {
     expectEqual(fresh.result, .ready, "a first refresh indexes the project")
     expectEqual(fresh.commands, [firstIndex], "with codegraph's first index, hidden from git")
     check((index(shop).refreshedAt ?? .distantPast) >= started, "and its date is kept")
+    var beganBy = Date.distantPast
+    standIn.onCall = { _, _ in
+        beganBy = .now
+        Thread.sleep(forTimeInterval: 0.01)
+    }
+    _ = refresh(shop)
+    standIn.onCall = nil
+    check((index(shop).refreshedAt ?? .distantFuture) <= beganBy, "it's when the refresh began, because codegraph may have read past an edit made since")
     standIn.code[shop.path]?.items.append(("function", "emptyCart", "src/addToCart.ts", 9))
     let later = refresh(shop)
     expectEqual(later.result, .ready, "a later refresh works too")
@@ -180,6 +192,15 @@ func projectIndexChecks() throws {
     expectEqual(refresh(shop).result, .ready, "once it can be written, it's refreshed")
     check((index(shop).refreshedAt ?? .distantPast) > lastRefresh, "and the date moves on")
 
+    // As with a full disk, or a drive that gives an error for a moment.
+    let shopDatabase = ProjectDatabase.url(in: shop).path
+    standIn.fails[shop.path] = "disk is full"
+    try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: shopDatabase)
+    expectEqual(refresh(shop).result, .failed("Failed to sync: disk is full"), "an index that can't be opened isn't taken for a damaged one")
+    try? manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: shopDatabase)
+    expectEqual(itemNames(shop), ["addToCart", "emptyCart"], "so it's still there afterwards")
+    standIn.fails[shop.path] = nil
+
     let stuck = try project("work/till-stuck", holding: "pay")
     try damage(stuck)
     try manager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: stuck.appendingPathComponent(".graphitree").path)
@@ -244,33 +265,33 @@ func projectIndexChecks() throws {
             return fcntl(descriptor, F_GETPATH, &path) == 0 && String(cString: path).hasPrefix(folder.path + "/")
         }.count
     }
-    /// Starts a second refresh while codegraph is busy with the first, which goes on once the second
-    /// one is waiting for it. Gives both results, the first one's first.
-    func twoAtOnce(_ project: URL, rebuild: Bool = false) -> [ProjectIndex.Refresh] {
+    /// Starts other refreshes while codegraph is busy with the first, which goes on once they're
+    /// all waiting for it. Gives every result, the first one's first.
+    func atOnce(_ project: URL, others: Int = 1, rebuild: Bool = false) -> [ProjectIndex.Refresh] {
         standIn.forget()
-        let second = Results(), ended = DispatchGroup()
+        let rest = Results(), ended = DispatchGroup()
         let isStarted = Results()
         standIn.onCall = { _, _ in
             guard isStarted.all.isEmpty else { return }
             isStarted.add(.ready)
-            DispatchQueue.global().async(group: ended) { second.add(index(project).refresh(leftOut: [], rebuild: rebuild)) }
-            check(eventually { openFiles(in: locks) == 2 }, "a second refresh waits for the first")
+            for _ in 1...others { DispatchQueue.global().async(group: ended) { rest.add(index(project).refresh(leftOut: [], rebuild: rebuild)) } }
+            check(eventually { openFiles(in: locks) == 1 + others }, "a second refresh waits for the first")
         }
         let first = index(project).refresh(leftOut: [])
         ended.wait()
         standIn.onCall = nil
-        return [first] + second.all
+        return [first] + rest.all
     }
-    expectEqual(twoAtOnce(shop), [.ready, .ready], "two refreshes of one project at once both work")
-    expectEqual(standIn.calls.map(\.arguments), [update], "and run codegraph once")
-    expectEqual(twoAtOnce(readmeOnly), [.noCode, .noCode], "with no code, both say so")
-    _ = twoAtOnce(shop, rebuild: true)
-    expectEqual(standIn.calls.map(\.arguments), [update, firstIndex], "starting over isn't skipped for an update that just ended")
+    expectEqual(atOnce(shop), [.ready, .ready], "two refreshes of one project at once both work")
+    expectEqual(standIn.calls.map(\.arguments), [update, update], "and the second runs codegraph itself, because the first may have read past an edit made since")
+    expectEqual(atOnce(shop, others: 4), Array(repeating: .ready, count: 5), "so do five")
+    expectEqual(standIn.calls.map(\.arguments), [update, update], "and all that waited share one run")
+    expectEqual(atOnce(readmeOnly, others: 2), [.noCode, .noCode, .noCode], "with no code, each says so")
     guard let beforeFailing = index(shop).refreshedAt else { return check(false, "the project was refreshed before") }
     standIn.fails[shop.path] = "disk is full"
     let fullDisk = ProjectIndex.Refresh.old(beforeFailing, why: "codegraph said “Failed to sync: disk is full”")
-    expectEqual(twoAtOnce(shop), [fullDisk, fullDisk], "one that waited for a refresh that failed")
-    expectEqual(standIn.calls.map(\.arguments), [update, update], "tries for itself")
+    expectEqual(atOnce(shop, others: 2), [fullDisk, fullDisk, fullDisk], "those that waited for a refresh that failed")
+    expectEqual(standIn.calls.map(\.arguments), [update, update, update], "each try for themselves")
     standIn.fails[shop.path] = nil
 
     let heldLocks = base.appendingPathComponent("held-locks", isDirectory: true)
@@ -294,6 +315,16 @@ func projectIndexChecks() throws {
         expectEqual(refreshWhileHeld(sameShop), .old(date, why: "it took too long"), "whichever way its path is written")
         expectEqual(standIn.calls.count, 0, "without running codegraph")
         expectEqual(refreshWhileHeld(till), .ready, "another project doesn't wait for it")
+    }
+    for rebuild in [false, true] {
+        let asking = DispatchGroup()
+        try holding(shop) {
+            DispatchQueue.global().async(group: asking) { _ = ProjectIndex(folder: shop, program: standIn.program, locks: heldLocks).refresh(leftOut: [], rebuild: rebuild) }
+            check(eventually { openFiles(in: heldLocks) == 2 }, "a refresh waits for whoever has the project")
+            try Data().write(to: shop.appendingPathComponent(".graphitree/refreshed"))
+        }
+        asking.wait()
+        expectEqual(standIn.calls.map(\.arguments), rebuild ? [firstIndex] : [], rebuild ? "but starting over isn't skipped for it" : "one that began after it was asked for is enough")
     }
     let unseen = try project("work/shop-new", holding: "pay")
     standIn.fails[unseen.path] = "disk is full"
@@ -347,7 +378,7 @@ func projectIndexChecks() throws {
     expectEqual(without.commands, [firstIndex, update], "which takes one more update the first time")
     expectEqual(settings(tracked), """
         {
-          "_graphitree" : "Written by Graphitree",
+          "_graphitree" : "\(ProjectIndex.author)",
           "exclude" : [
             "/src/gen/"
           ]
@@ -409,6 +440,18 @@ func projectIndexChecks() throws {
         expectEqual(settings(kite), own, "and that file is never changed or removed (\(name))")
         expectEqual(gitStatus(kite), before, "or hidden from git (\(name))")
     }
+
+    // One Graphitree wrote is the repo's from the moment someone changes it.
+    let taken = try repo("home/kite-taken")
+    _ = leavingOut(["/src/gen/"], taken)
+    for own in ["{ \"_graphitree\": \"\(ProjectIndex.author)\", \"exclude\": [\"/src/gen/\"], \"include\": [\"docs/\"] }\n", "{ \"exclude\": [\"/src/gen/\", \"tests/\"] }\n"] {
+        try own.write(to: taken.appendingPathComponent("codegraph.json"), atomically: true, encoding: .utf8)
+        expectEqual(leavingOut(["/src/pay/"], taken).result, .ready, "settings that someone added to are followed")
+        expectEqual(settings(taken), own, "and not written over")
+        expectEqual(gitStatus(taken), "?? codegraph.json\n", "git sees the file from then on")
+    }
+    try index(taken).remove()
+    check(settings(taken) != nil, "and it stays when the index goes")
 
     let linking = try repo("home/notes-linked")
     try manager.createSymbolicLink(atPath: linking.appendingPathComponent("codegraph.json").path, withDestinationPath: "../not-here.json")
@@ -504,11 +547,11 @@ func projectRefresherChecks() throws {
     func status(_ project: String) -> ProjectStatus? { try? combined.projectStatuses().first { $0.project == project } }
     /// The functions the combined index has for a project.
     func copied(_ project: String) -> [String] {
-        (try? combined.queue.read { try String.fetchAll($0, sql: "SELECT label FROM nodes WHERE project = ? AND file_type = 'function' ORDER BY label", arguments: [project]) }) ?? []
+        (try? combined.queue.read { try String.fetchAll($0, sql: "SELECT label FROM nodes WHERE project = ? AND kind = 'function' ORDER BY label", arguments: [project]) }) ?? []
     }
     /// Changes the copy behind Graphitree's back, so that copying the project again would show.
     func mark(_ project: String) throws {
-        try combined.queue.write { try $0.execute(sql: "UPDATE nodes SET label = 'marked' WHERE project = ? AND file_type = 'function'", arguments: [project]) }
+        try combined.queue.write { try $0.execute(sql: "UPDATE nodes SET label = 'marked' WHERE project = ? AND kind = 'function'", arguments: [project]) }
     }
     func refreshedDate(_ place: Place) -> Date? { ProjectIndex(folder: place.folder, program: standIn.program, locks: locks).refreshedAt }
     func age(_ place: Place, by seconds: TimeInterval) throws {
@@ -652,6 +695,10 @@ func projectRefresherChecks() throws {
     expectEqual(cut.results["work/slow"], .stillIndexing, "and its result says how")
     expectEqual(cut.results["home/notes"], .ready, "and the rest still get their turn")
     expectEqual(refreshAll([till], within: 60).notReached, [], "one that had the time it needs isn't")
+    let neverIndexed = try project("work/never", holding: "pay")
+    let short = refreshAll([neverIndexed, notes], within: 3)
+    expectEqual(short.notReached, ["work/never"], "a first index isn't started with only seconds left")
+    expectEqual(short.ran, ["home/notes"], "though an update is")
 }
 
 /// Results from more than one thread.

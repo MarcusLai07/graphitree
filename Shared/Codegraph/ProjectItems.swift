@@ -30,10 +30,12 @@ struct ProjectItems: Equatable, Sendable {
     var links: [Link]
 
     /// How cleanup decisions remember an item. codegraph's own ids change when code moves down a
-    /// file, so this uses names only. `copy` counts items that share all of them, from 1.
-    static func id(project: String, file: String, kind: String, name: String, copy: Int) -> String {
+    /// file, so this uses names only. Items that share all of them are numbered from 1, with how many
+    /// there are: when one goes or comes, a decision about another is one to make again, and never
+    /// comes to be about the wrong one.
+    static func id(project: String, file: String, kind: String, name: String, copy: Int = 1, of count: Int = 1) -> String {
         let id = [project, file, kind, name].joined(separator: "|")
-        return copy > 1 ? "\(id)|\(copy)" : id
+        return count > 1 ? "\(id)|\(copy)/\(count)" : id
     }
 
     /// Less what's in files these left-out patterns match. codegraph leaves them out by itself,

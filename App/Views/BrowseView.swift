@@ -648,17 +648,23 @@ struct NodeInspector: View {
 
     @Environment(AppModel.self) private var model
     @State private var detail: NodeDetail?
+    @State private var isGone = false
 
     var body: some View {
         Group {
             if let detail {
                 content(detail)
+            } else if isGone {
+                Text(BuildWords.itemGone).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: "\(nodeID)|\(model.revision)") {
-            detail = await model.nodeDetail(id: nodeID)
+            let found = await model.nodeDetail(id: nodeID)
+            guard !Task.isCancelled else { return }
+            (detail, isGone) = (found, found == nil)
         }
     }
 
@@ -666,10 +672,10 @@ struct NodeInspector: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(detail.label).font(.headline).textSelection(.enabled)
-                Text(detail.path.isEmpty ? "No source file" : detail.path + (detail.location.map { " " + $0 } ?? ""))
+                Text(detail.path + (detail.location.map { " " + $0 } ?? ""))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
-                Text("\(detail.project) · \(GraphIndex.kindName(detail.fileType))")
+                Text("\(detail.project) · \(GraphIndex.kindName(detail.kind))")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
@@ -694,7 +700,7 @@ struct NodeInspector: View {
                         .labelStyle(.iconOnly)
                         .help("Copy the file's path")
                     }
-                    if detail.isHidden, let rule = detail.hidingRuleID, rule != RuleSet.seedTextRule {
+                    if detail.isHidden, let rule = detail.hidingRuleID {
                         Button("Undo Rule", systemImage: "arrow.uturn.backward") { model.undo(ruleIDs: [rule]) }
                     } else if !detail.isHidden {
                         Button("Hide", systemImage: "eye.slash") {

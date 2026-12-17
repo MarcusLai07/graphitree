@@ -1,13 +1,13 @@
 import SwiftUI
 
 /// What the window shows before the map can: getting codegraph, then moving Graphitree's files out
-/// of graphify's folder when they're still there.
+/// of the old folder when they're still there.
 struct FirstRunView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         if model.codegraph == .ready || model.moveReport != nil {
-            MoveFolderView(stage: model.moveStage, oldFolder: model.oldFolder, changes: model.toolChanges, actions: MoveFolderView.Actions(
+            MoveFolderView(stage: model.moveStage, oldFolder: model.oldFolder, isOldFolderThere: FileManager.default.fileExists(atPath: model.oldFolder.path), changes: model.toolChanges, actions: MoveFolderView.Actions(
                 start: { Task { await model.move() } },
                 stop: { model.stopRefreshing() },
                 notNow: { model.notNow() },

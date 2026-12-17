@@ -80,7 +80,7 @@ struct ProjectPlaces: Sendable {
     /// The projects and worktrees under a root, less the ones left out. For starters and skills in
     /// other repos, which go by the labels alone.
     static func projects(root: String, map: FolderMap?, leftOut: LeftOut) -> [String] {
-        list(root: root, groups: MemoryCopy.groups(in: map)).filter { project in
+        list(root: root, groups: map.map(\.groups).flatMap { $0.isEmpty ? nil : $0 } ?? SourcePath.defaultGroups).filter { project in
             !leftOut.isLeftOut(project) && map?.label(mainFolder(of: project))?.isIncluded != false
         }
     }
@@ -90,8 +90,14 @@ struct ProjectPlaces: Sendable {
         source.scheme.singleRepoName.map { [$0] } ?? list(root: source.rootPath, groups: source.scheme.groups)
     }
 
+    /// Whether a project that isn't indexed can still be: it's in that list, or it's a link to a disk
+    /// that isn't attached now.
+    static func canCome(_ project: String, in source: GraphSource) -> Bool {
+        list(in: source).contains(project) || (source.existingPath(for: project) == nil && WorkflowServing.exists(SourcePath.absolute(project, root: source.rootPath)))
+    }
+
     /// Each folder inside one that holds projects, and each other main folder, less Graphitree's own
-    /// folders and graphify's output.
+    /// folders and copies.
     private static func list(root: String, groups: Set<String>) -> [String] {
         func folders(in base: String) -> [String] {
             ((try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []).filter { name in
@@ -100,7 +106,7 @@ struct ProjectPlaces: Sendable {
             }
         }
         return folders(in: root).filter { top in
-            !DataFolder.isOwnName(top) && ![MemoryCopy.graphFolder, PlaybookFile.graphFolder].contains(top)
+            !DataFolder.isOwnName(top) && !GraphCopies.isOne(URL(fileURLWithPath: root).appendingPathComponent(top))
         }.flatMap { top in
             groups.contains(top) ? folders(in: (root as NSString).appendingPathComponent(top)).map { top + "/" + $0 } : [top]
         }.sorted()
@@ -146,7 +152,9 @@ extension ProjectPlaces {
     private typealias Place = (project: String, folder: URL, isWorktree: Bool)
 
     private func asked(_ place: Place) throws -> Scope {
-        guard !isLeftOut(place.project) || place.isWorktree && place.project == project(at: place.folder.path) else { throw Self.leftOut(place.project) }
+        // Arrange leaves out every worktree that's among the projects, so that one can still be asked.
+        let isListedWorktree = place.isWorktree && Self.truePath(place.folder.path) == Self.truePath(folder(of: place.project).path)
+        guard !isLeftOut(place.project) || isListedWorktree else { throw Self.leftOut(place.project) }
         return .one(project: place.project, folder: place.folder, isWorktree: place.isWorktree)
     }
 
@@ -162,7 +170,7 @@ extension ProjectPlaces {
     // MARK: By name
 
     private func scope(project name: String, from cwd: String) throws -> Scope {
-        let exact = folders.filter { $0.lowercased() == name.lowercased() }
+        let exact = folders.contains(name) ? [name] : folders.filter { $0.lowercased() == name.lowercased() }
         let found = exact.isEmpty ? folders.filter { ($0 as NSString).lastPathComponent.lowercased() == name.lowercased() } : exact
         guard let only = found.first else { throw PlaybookError(message: "There's no project called \(name). list_folders shows the folders.") }
         guard found.count == 1 else {
@@ -212,17 +220,23 @@ extension ProjectPlaces {
     }
 
     private func project(at path: String) -> String? {
-        guard let relative = relative(path) else { return nil }
+        guard let relative = relative(path) else {
+            // A project can be a link to a folder somewhere else, and a tool working there says where
+            // it really is.
+            let here = Self.truePath(path) + "/"
+            return source.scheme.singleRepoName == nil ? folders.first { here.hasPrefix(Self.truePath(folder(of: $0).path) + "/") } : nil
+        }
         return source.scheme.singleRepoName ?? folders.first { (relative + "/").hasPrefix($0 + "/") }
     }
 
     /// A path from the graph's root, or nil for one that isn't in it. Both are read through links,
     /// because git writes the true path into a worktree.
     private func relative(_ path: String) -> String? {
-        let root = URL(fileURLWithPath: source.rootPath).resolvingSymlinksInPath().path
-        let here = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let root = Self.truePath(source.rootPath), here = Self.truePath(path)
         return here == root ? "" : here.hasPrefix(root + "/") ? String(here.dropFirst(root.count + 1)) : nil
     }
+
+    private static func truePath(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
 
     /// The projects in the main folder a path is in, when it isn't in one of them.
     private func projects(near path: String) -> [String] {

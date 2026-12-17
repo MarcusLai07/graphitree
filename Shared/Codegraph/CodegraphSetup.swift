@@ -8,6 +8,8 @@ enum CodegraphSetup {
     /// Graphitree reads codegraph's database, and its layout changes between versions, so a newer
     /// codegraph comes with a newer Graphitree.
     static let version = "1.6.7"
+    /// An AI tool's server from before an update looks for the version it was made for.
+    static let notInstalled = "codegraph \(version) isn't installed. Open Graphitree to install it. If Graphitree was just updated, start your AI tool again."
     private static let releases = URL(string: "https://github.com/colbymchenry/codegraph/releases/download/v\(version)")!
 
     /// One archive from the release, and what it must turn out to be.
@@ -83,6 +85,12 @@ enum CodegraphSetup {
         for name in (try? files.contentsOfDirectory(atPath: folder.path)) ?? [] where name != version {
             try? files.removeItem(at: folder.appendingPathComponent(name))
         }
+    }
+
+    /// Whether the install or the move has the window. "Not now" puts it off until the next launch,
+    /// but not a move that's under way, or what one did.
+    static func hasWindow(isNeeded: Bool, isPutOff: Bool, isMoving: Bool, hasMoved: Bool) -> Bool {
+        isMoving || hasMoved || (isNeeded && !isPutOff)
     }
 
     /// Removes Graphitree's copy, every version of it.

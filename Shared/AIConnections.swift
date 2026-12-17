@@ -20,14 +20,13 @@ struct CodingTool: Identifiable, Hashable, Sendable {
     let commands: [String]
     /// App bundles whose presence means the tool is installed.
     let apps: [String]
-    /// Where earlier versions had graphify put its skill, from the home folder. A tool that has only
-    /// that is still listed, and the move offers to take it away (`ToolChange`).
+    /// Where graphify's skill is, from the home folder, if an earlier version put it there. A tool that
+    /// has only that is still listed, and the move offers to take it away (`ToolChange`).
     let skillPath: String
     /// The instructions file the tool reads at the start of every session, from the home folder.
     let instructionsPath: String
-    /// Set when the Playbook and Workflow chats can run this tool with its own sign-in. The name is
-    /// from when the same sign-in built the graph.
-    var graphitreeBackend: String?
+    /// Whether the Playbook and Workflow chats can run this tool, with its own sign-in.
+    var answersChats = false
 
     func skillFile(home: String) -> String { home + "/" + skillPath }
     func instructionsFile(home: String) -> String { home + "/" + instructionsPath }
@@ -61,10 +60,6 @@ struct ModelProvider: Identifiable, Hashable, Sendable {
     let note: String
     /// Whether the model field must be filled, because there's no sensible default.
     let needsModel: Bool
-
-    /// Whether the chats can talk to it. Bedrock signs each request with AWS keys, which `ChatEngine`
-    /// doesn't do, so it isn't offered.
-    var answersChats: Bool { id != "bedrock" }
 }
 
 // MARK: - Chat apps
@@ -104,7 +99,7 @@ enum AICatalog {
             apps: ["Claude.app"],
             skillPath: ".claude/skills/graphify/SKILL.md",
             instructionsPath: ".claude/CLAUDE.md",
-            graphitreeBackend: "claude-cli"
+            answersChats: true
         ),
         CodingTool(
             id: "codex",
@@ -233,15 +228,6 @@ enum AICatalog {
             note: "Your organisation's Azure deployment. The model is the deployment name.", needsModel: false
         ),
         ModelProvider(
-            id: "bedrock", name: "Amazon Bedrock", access: .apiKey,
-            defaultModel: "anthropic.claude-3-5-sonnet-20241022-v2:0",
-            settings: [
-                ModelProvider.Setting(variable: "AWS_PROFILE", label: "AWS profile", placeholder: "default", isSecret: false, isRequired: true),
-                ModelProvider.Setting(variable: "AWS_REGION", label: "Region", placeholder: "us-east-1", isSecret: false, isRequired: true),
-            ],
-            note: "Signs in with a profile from ~/.aws, so there's no key to paste here.", needsModel: false
-        ),
-        ModelProvider(
             id: "ollama", name: "Ollama", access: .local,
             defaultModel: "qwen2.5-coder:7b",
             settings: [
@@ -346,14 +332,14 @@ struct CodingToolState: Equatable, Sendable {
     /// Nothing else connects a tool.
     var isConnected: Bool
     /// graphify's skill, which earlier versions put in the tool. It only keeps the tool listed.
-    var hasGraphifySkill: Bool
+    var hasOldSkill: Bool
 
     static func read(_ tool: CodingTool, home: String) -> CodingToolState {
         let instructions = (try? String(contentsOfFile: tool.instructionsFile(home: home), encoding: .utf8)) ?? ""
         return CodingToolState(
             isInstalled: ToolLocator.isInstalled(tool, home: home),
             isConnected: AgentSetup.isConnected(instructions),
-            hasGraphifySkill: FileManager.default.fileExists(atPath: tool.skillFile(home: home))
+            hasOldSkill: FileManager.default.fileExists(atPath: tool.skillFile(home: home))
         )
     }
 }
@@ -370,7 +356,7 @@ extension CodingTool {
 
     /// Said where the tool is offered as a model to add, which is only while its command is missing.
     var neededByChats: String? {
-        graphitreeBackend == nil ? nil : "To answer your chats, Graphitree needs the \(commands.joined(separator: " or ")) command. Install \(name), then come back."
+        !answersChats ? nil : "To answer your chats, Graphitree needs the \(commands.joined(separator: " or ")) command. Install \(name), then come back."
     }
 
     /// What connecting or disconnecting the tool changes, said before it's done. Connecting shows
@@ -512,56 +498,26 @@ struct AIProviderStore: @unchecked Sendable {
 
 // MARK: - The chats' model
 
-/// Only `GraphRebuilder` still makes graphify's steps from this, and it goes with it. The chats use
-/// `Billing`. A second pass after `graphify update`: `graphify extract`, which sends new or changed docs,
-/// papers and images to a model, then `graphify label`, which names new groups with it.
-struct DocsPass: Equatable, Sendable {
-    enum Billing: Equatable, Sendable {
-        case plan
-        case apiAccount
-        case thisMac
-    }
-
-    let name: String
-    let backend: String
-    let model: String?
-    let environment: [String: String]
-    let billing: Billing
-    /// The Python module graphify needs for this backend, if any.
-    let module: String?
-
-    /// `extract` reads the docs; `label --missing-only` then names only the groups that have no
-    /// real name yet (update gives them stand-ins) and rewrites the report, which `extract` leaves alone.
-    func steps(root: String) -> [[String]] {
-        [
-            ["extract", root, "--backend", backend] + (model.map { ["--model", $0] } ?? []),
-            ["label", root, "--missing-only", "--backend=\(backend)"] + (model.map { ["--model=\($0)"] } ?? []),
-        ]
-    }
-}
-
 /// Which model the Playbook and Workflow chats talk to. Stored as a coding tool's or provider's id.
-/// The names are from when the same model also built the graph, so a choice made then still holds.
-enum BuildChoice {
+enum ChatChoice {
+    /// The key is from when the same model also built the graph, so a choice made then still holds.
     static let defaultsKey = "buildModel"
+    /// What's stored when nobody has picked: the first one that's set up.
+    static let automatic = "auto"
+    /// What 0.11 stored for building the graph from code alone, without a model. The chats take it
+    /// as nobody having picked.
+    static let codeOnly = "none"
 
     /// Every choice that is set up right now, as (id, name).
     static func options(home: String, store: AIProviderStore) -> [(id: String, name: String)] {
         var result: [(String, String)] = []
-        for tool in AICatalog.codingTools where tool.graphitreeBackend != nil && ToolLocator.command(tool.commands, home: home) != nil {
+        for tool in AICatalog.codingTools where tool.answersChats && ToolLocator.command(tool.commands, home: home) != nil {
             result.append((tool.id, "\(tool.name), with your plan"))
         }
-        for provider in AICatalog.providers where provider.answersChats && store.isConfigured(provider) {
+        for provider in AICatalog.providers where store.isConfigured(provider) {
             result.append((provider.id, provider.name))
         }
         return result
-    }
-
-    /// graphify gives each call 10 minutes, then throws the work away and retries the chunk in
-    /// halves. A Claude Code call over a chunk heavy with images can need longer than that, so it
-    /// gets 30 minutes: a slow chunk finishes once instead of being paid for again in pieces.
-    static func environment(forCodingBackend backend: String) -> [String: String] {
-        backend == "claude-cli" ? ["GRAPHIFY_API_TIMEOUT": "1800"] : [:]
     }
 }
 

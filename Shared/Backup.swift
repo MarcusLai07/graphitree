@@ -152,7 +152,6 @@ struct BackupBundle: Sendable {
     /// The decisions that go in no graph's backup, because whose they are can't be told, in words.
     let untold: [String]
 
-    var leftOutLines: Int { untold.count }
     var savedBytes: Int { files.values.reduce(0) { $0 + $1.count } }
 
     /// Stays the same until a decision changes. The README isn't one: it lists the projects there are.
@@ -176,7 +175,7 @@ enum BackupContents {
 
     /// Builds one graph's backup: what the person decided about it, and nothing that can be made
     /// again. With several graphs, each has only its own, because each can go to another account.
-    static func build(graphID: String, arrangement: Arrangement, outDirectory: URL) throws -> BackupBundle {
+    static func build(graphID: String, arrangement: Arrangement, outDirectory: URL, isPlaybookBackedUp: Bool = true) throws -> BackupBundle {
         guard DataFolder.isOne(outDirectory) else { throw PlaybookError(message: notMoved(outDirectory)) }
         guard let plan = arrangement.graphs.first(where: { $0.id == graphID }) else { throw PlaybookError(message: "That graph isn't there any more.") }
         /// A file's contents, or nil when there isn't one. One that can't be read never counts as
@@ -200,7 +199,7 @@ enum BackupContents {
         var files: [String: Data]
         var kept: (rules: [CurationEntry], lines: [LeftOut.Line]) = ([], leftOut.lines)
         var untold: [String] = []
-        let owners = DecisionOwners(arrangement: arrangement, map: map, plans: plans, leftOut: leftOut, rules: rulesText, repo: source.scheme.singleRepoName)
+        let owners = DecisionOwners(arrangement: arrangement, map: map, plans: plans, leftOut: leftOut, rules: rulesText, repo: source.scheme.singleRepoName, root: source.rootPath)
         if owners.isSplit {
             let (rules, unknownRules) = owners.rules(of: graphID)
             let (lines, unknownLines) = owners.leftOut(of: graphID)
@@ -235,21 +234,13 @@ enum BackupContents {
             BackupItem(title: "How to restore", detail: readmeName, why: "Says what each file is.", bytes: size(readmeName)),
             BackupItem(title: "The index", detail: "made from your projects", why: "Graphitree reads your projects again and makes it.", isSaved: false),
             BackupItem(title: "Your code", detail: "in your own repos", why: "It's never copied into a backup.", isSaved: false),
-            BackupItem(title: "Your Playbook", detail: "\(PlaybookFile.markdownName), \(PlaybookFile.jsonName)", why: "It has a backup of its own, set up in the Playbook.", isSaved: false),
+            BackupItem(title: "Your Playbook", detail: "\(PlaybookFile.markdownName), \(PlaybookFile.jsonName)", why: isPlaybookBackedUp ? "It has a backup of its own, set up in the Playbook." : "It isn't backed up anywhere now. Set that up in the Playbook.", isSaved: false),
         ]
         return BackupBundle(graphID: graphID, files: files, items: items, projects: projects, decisions: rules + kept.lines.count, untold: untold)
     }
 
     static func notMoved(_ folder: URL) -> String {
         "Graphitree's files haven't moved out of \(folder.lastPathComponent) yet."
-    }
-
-    /// The graph with only the nodes whose source file passes `keep`, plus the library nodes with
-    /// no source file they link to.
-    static func cut(_ root: [String: Any], keep: (String) -> Bool) -> [String: Any] {
-        let nodes = root["nodes"] as? [[String: Any]] ?? []
-        let sources = Set(nodes.compactMap { $0["source_file"] as? String }.filter { !$0.isEmpty && keep($0) })
-        return GraphPartition.cut(root, keeping: sources, project: { $0 })
     }
 
     /// `graphs.json`, as GraphPlans writes it.
@@ -319,8 +310,11 @@ struct DecisionOwners {
     private let unreadable: Int
     /// What a pattern or a note can give away: the projects and main folders of each graph, and of none.
     private var names: [String?: Set<String>] = [:]
+    /// The graphs that have something of that name in their projects, for each pattern that could be about any.
+    private var having: [String: Set<String>] = [:]
 
-    init(arrangement: Arrangement, map: FolderMap?, plans saved: [GraphPlan]?, leftOut: LeftOut = LeftOut(lines: []), rules: String = "", repo: String? = nil) {
+    /// `root` is where the projects are, to look for those names in them.
+    init(arrangement: Arrangement, map: FolderMap?, plans saved: [GraphPlan]?, leftOut: LeftOut = LeftOut(lines: []), rules: String = "", repo: String? = nil, root: String? = nil) {
         (self.arrangement, self.map, list, self.repo) = (arrangement, map, leftOut, repo)
         plans = saved.map { $0.count > 1 ? $0 : arrangement.graphs } ?? arrangement.graphs
         let labels = arrangement.labels + (map?.folders ?? [])
@@ -331,6 +325,41 @@ struct DecisionOwners {
         let known = arrangement.projects.map(\.path) + (map?.placement.keys.map { $0 } ?? []) + labels.map(\.path)
             + leftOut.lines.map(\.project).filter { $0 != LeftOut.everyProject } + entries.compactMap(path(of:)).map(project(of:))
         for name in Set(known) { names[graph(ofProject: name), default: []].insert(name) }
+        guard isSplit else { return }
+        let patterns = entries.filter { $0.op == CurationEntry.Op.hidePath }.compactMap(\.glob)
+            + leftOut.lines.filter { [LeftOut.everyProject, repo].contains($0.project) }.map { pattern(of: $0) }
+        let loose = Dictionary(patterns.map { ($0, PathPattern($0)) }.filter { $1.start == nil && !$1.telling.isEmpty }, uniquingKeysWith: { first, _ in first })
+        let projects = Dictionary(grouping: arrangement.projects.map(\.path), by: graph(ofProject:))
+        for (graph, own) in names {
+            guard let graph else { continue }
+            let folders = root.map { root in (projects[graph] ?? []).map { (root as NSString).appendingPathComponent($0) } } ?? []
+            for pattern in Self.found(loose, named: own, in: folders) { having[pattern, default: []].insert(graph) }
+        }
+    }
+
+    /// The patterns whose telling names a graph has every one of: in the names of its projects and main
+    /// folders, or of a file or folder somewhere in those projects.
+    private static func found(_ patterns: [String: PathPattern], named own: Set<String>, in folders: [String]) -> Set<String> {
+        var missing = patterns.mapValues(\.telling), found = Set<String>(), seen = Set<String>()
+        func see(_ name: String) {
+            guard seen.insert(name).inserted else { return }
+            for (pattern, names) in missing {
+                let left = names.filter { !$0.matches(name) }
+                missing[pattern] = left.isEmpty ? nil : left
+                if left.isEmpty { found.insert(pattern) }
+            }
+        }
+        for part in own.flatMap({ $0.split(separator: "/") }) { see(String(part)) }
+        for folder in folders {
+            let walker = FileManager.default.enumerator(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+            while !missing.isEmpty, let url = walker?.nextObject() as? URL {
+                let name = url.lastPathComponent
+                // Only on a folder: on a file, macOS skips the next folder instead.
+                if StackScan.skippedFolders.contains(name), (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { walker?.skipDescendants() }
+                see(name)
+            }
+        }
+        return found
     }
 
     var isSplit: Bool { plans.count > 1 }
@@ -368,13 +397,12 @@ struct DecisionOwners {
         switch entry.op {
         case CurationEntry.Op.hidePath: return entry.glob.flatMap { PathPattern($0).start }
         case CurationEntry.Op.hideNode: return path(ofItem: entry.node)
-        case CurationEntry.Op.rejectEdges: return path(ofItem: entry.target)
         case CurationEntry.Op.keep: return path(ofFinding: entry.finding)
         default: return nil
         }
     }
 
-    /// The new index's ids start with the project. graphify's say nothing.
+    /// An item's id starts with its project. The ids from before 0.12 say nothing.
     private func path(ofItem id: String?) -> String? {
         guard let parts = id?.components(separatedBy: "|"), parts.count > 1 else { return nil }
         return parts[0] == repo ? parts[1] : parts[0]
@@ -383,8 +411,7 @@ struct DecisionOwners {
     private func path(ofFinding finding: String?) -> String? {
         guard let finding, let colon = finding.firstIndex(of: ":") else { return nil }
         let rest = String(finding[finding.index(after: colon)...])
-        // The other kinds name an item.
-        return ["generated", "duplicate", "missing"].contains(String(finding[..<colon])) ? rest : path(ofItem: rest)
+        return ["generated", "duplicate"].contains(String(finding[..<colon])) ? rest : nil
     }
 
     func owner(of entry: CurationEntry) -> Owner {
@@ -400,18 +427,23 @@ struct DecisionOwners {
         }
     }
 
-    private func owner(ofPattern pattern: String) -> Owner {
-        let pattern = PathPattern(pattern)
+    private func owner(ofPattern written: String) -> Owner {
+        let pattern = PathPattern(written)
         if let start = pattern.start { return graph(ofProject: project(of: start)).map { .graphs([$0]) } ?? .unknown }
-        // `**/shop/**` is for everywhere, and still says there's a project called shop.
+        // Any name can be a client's, so it goes only where there's something of that name. `**/shop/**`
+        // is for everywhere, and still says there's a project called shop.
+        guard pattern.telling.isEmpty else { return having[written].map { .graphs($0) } ?? .unknown }
+        // A project can be called what a tool calls its folder, such as `build`.
         let named = names.filter { _, names in names.contains { name in name.split(separator: "/").contains { part in pattern.names.contains { $0.matches(String(part)) } } } }
         let graphs = Set(named.keys.compactMap { $0 })
         return named.isEmpty ? .every : graphs.isEmpty ? .unknown : .graphs(graphs)
     }
 
+    /// A left-out line's pattern as a rule would have it. In a single repo, a slash before it says it starts there.
+    private func pattern(of line: LeftOut.Line) -> String { line.project == repo && line.pattern.hasPrefix("/") ? String(line.pattern.dropFirst()) : line.pattern }
+
     private func owner(of line: LeftOut.Line) -> Owner {
-        if line.project == LeftOut.everyProject { return owner(ofPattern: line.pattern) }
-        if line.project == repo, !line.pattern.isEmpty { return owner(ofPattern: line.pattern.hasPrefix("/") ? String(line.pattern.dropFirst()) : line.pattern) }
+        if line.project == LeftOut.everyProject || (line.project == repo && !line.pattern.isEmpty) { return owner(ofPattern: pattern(of: line)) }
         return graph(ofProject: line.project).map { .graphs([$0]) } ?? .unknown
     }
 
@@ -495,14 +527,17 @@ struct DecisionOwners {
 private struct PathPattern {
     /// The folders it starts with, or nil when it can match anywhere.
     let start: String?
-    /// The names in it that say something.
-    let names: [PathGlob]
+    /// The names in it that say something, and the ones of those that can give away whose it is: not a
+    /// folder a tool makes, such as `dist`, nor a kind of file, such as `*.snap` or `*.min.js`.
+    let names: [PathGlob], telling: [PathGlob]
 
     init(_ pattern: String) {
         let parts = (pattern.contains("/") ? pattern : "**/" + pattern).split(separator: "/").map(String.init)
         let fixed = parts.prefix { !$0.contains("*") }
         start = fixed.isEmpty ? nil : fixed.joined(separator: "/")
-        names = parts.filter { part in !part.allSatisfy { $0 == "*" } }.map { PathGlob("/" + $0) }
+        let said = parts.filter { part in !part.allSatisfy { $0 == "*" } }
+        names = said.map { PathGlob("/" + $0) }
+        telling = said.filter { !StackScan.skippedFolders.contains($0) && $0.wholeMatch(of: /\*\.((min|d|gen|generated|g|pb|test|spec)\.)?\w+/) == nil }.map { PathGlob("/" + $0) }
     }
 }
 
@@ -513,8 +548,6 @@ extension CurationEntry {
         switch op {
         case Op.hidePath: return "Hide \(glob ?? "")"
         case Op.hideNode: return "Hide \(named(node))"
-        case Op.hideConfigLabel: return "Hide the config key \"\(label ?? "")\""
-        case Op.rejectEdges: return "Reject links between projects on \(named(target))"
         case Op.rejectEdge: return "Reject the link \(named("\(source ?? "") to \(target ?? "")"))"
         case Op.keep: return "Keep \(named(finding))"
         default: return "A decision from a newer Graphitree"

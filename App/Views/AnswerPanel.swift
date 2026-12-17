@@ -1,12 +1,8 @@
 import SwiftUI
 
-struct AskOutcome: Equatable, Sendable {
-    let items: [AnswerItem]
-}
-
 enum AskState: Equatable {
     case running
-    case ready(AskOutcome)
+    case ready(Answers.Search)
     case failed(String)
 }
 
@@ -54,25 +50,24 @@ struct AnswerPanel: View {
         case .ready(let outcome):
             VStack(alignment: .leading, spacing: 6) {
                 Text(countLine(outcome)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ForEach(outcome.notes, id: \.self) { note in
+                    Label(note, systemImage: "clock").font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
+                }
                 noiseChips(outcome)
             }
         }
     }
 
-    private func countLine(_ outcome: AskOutcome) -> String {
+    private func countLine(_ outcome: Answers.Search) -> String {
         let count = outcome.items.count
         return count == 0 ? "Nothing has a name like that." : "Found by name, best first: \(count.formatted())"
     }
 
-    private func noiseChips(_ outcome: AskOutcome) -> some View {
+    private func noiseChips(_ outcome: Answers.Search) -> some View {
         let generated = outcome.items.filter(\.isGenerated).count
-        let missing = outcome.items.filter { $0.isMissingFile && !$0.isGenerated }.count
-        let hidden = outcome.items.filter(\.isHidden).count
         return HStack(spacing: 6) {
             if generated > 0 { Tag(text: "\(generated) generated", colour: Palette.gold) }
-            if missing > 0 { Tag(text: "\(missing) from missing files", colour: Palette.gold) }
-            if hidden > 0 { Tag(text: "\(hidden) hidden by your rules", colour: .secondary) }
-            if generated + missing + hidden == 0, !outcome.items.isEmpty {
+            if generated == 0, !outcome.items.isEmpty {
                 Tag(text: "No noise found", colour: Palette.jade)
             }
         }
@@ -97,7 +92,7 @@ struct AnswerPanel: View {
 
     private func row(_ item: AnswerItem) -> some View {
         Button {
-            if let nodeID = item.nodeID { open(nodeID) }
+            open(item.id)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -105,30 +100,22 @@ struct AnswerPanel: View {
                         .font(.system(.callout, design: .monospaced))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text(item.path.isEmpty ? "No source file" : item.path + (item.location.isEmpty ? "" : " " + item.location))
+                    Text(item.path + (item.location.isEmpty ? "" : " " + item.location))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: 4)
-                if item.isGenerated {
-                    Tag(text: "Generated", colour: Palette.gold)
-                } else if item.isMissingFile {
-                    Tag(text: "Missing", colour: Palette.gold)
-                }
-                if item.isHidden { Tag(text: "Hidden", colour: .secondary) }
+                if item.isGenerated { Tag(text: "Generated", colour: Palette.gold) }
             }
-            .opacity(item.isNoise || item.isHidden ? 0.75 : 1)
+            .opacity(item.isGenerated ? 0.75 : 1)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(item.nodeID == nil)
-        .help(item.nodeID == nil
-            ? "It's not on the map."
-            : "Show it on the map")
+        .help("Show it on the map")
     }
 }
 

@@ -12,6 +12,14 @@ func problem<T>(_ work: () throws -> T) -> String? {
     } catch { return error.localizedDescription }
 }
 
+extension GraphCopies {
+    /// What 0.11 wrote beside the projects for graphify to read.
+    static let madeUp = [
+        "ai-memory/work/shop/cart.md": "<!-- Copied by Graphitree from Claude Code's memory: ~/.claude/projects/-made-up/memory/cart.md. Edit the original. Graphitree rewrites this copy. -->\nThe cart holds lines.\n",
+        "playbook/PLAYBOOK.md": "<!-- A copy of graphify-out/PLAYBOOK.md that Graphitree keeps here so graphify adds it to the knowledge graph. -->\n\n# Playbook\n",
+    ]
+}
+
 /// Two main folders, Work and Home, each a separate graph, with one project left out.
 struct MadeUpRoot {
     let root: URL
@@ -21,7 +29,8 @@ struct MadeUpRoot {
         self.root = root
         out = root.appendingPathComponent("graphitree-data", isDirectory: true)
         for project in ["work/shop", "work/till", "home/notes", "home/old"] { try repo(project) }
-        for other in ["graphify-out", "graphify-out.before", "ai-memory/shop", "playbook", ".hidden/thing"] { try folder(other) }
+        for other in ["graphify-out", "graphify-out.before", ".hidden/thing"] { try folder(other) }
+        for (file, text) in GraphCopies.madeUp { try text.write(to: folder((file as NSString).deletingLastPathComponent).appendingPathComponent((file as NSString).lastPathComponent), atomically: true, encoding: .utf8) }
         try FolderFile.save(FolderMap(folders: [
             FolderLabel(path: "work", purpose: .work, holdsProjects: true),
             FolderLabel(path: "home", purpose: .personal, holdsProjects: true),
@@ -64,8 +73,9 @@ struct MadeUpRoot {
 }
 
 func projectPlacesChecks() throws {
+    let manager = FileManager.default
     let base = try checkFolder("places")
-    defer { try? FileManager.default.removeItem(at: base) }
+    defer { try? manager.removeItem(at: base) }
     let made = try MadeUpRoot(base.appendingPathComponent("repos", isDirectory: true))
     func scope(_ cwd: String, _ options: AskOptions = .init()) -> ProjectPlaces.Scope? { try? made.places.scope(from: made.at(cwd), options) }
     func refusal(_ cwd: String, _ options: AskOptions = .init()) -> String? { problem { try made.places.scope(from: made.at(cwd), options) } }
@@ -76,6 +86,14 @@ func projectPlacesChecks() throws {
     // MARK: The projects
 
     expectEqual(made.places.projects(), ["home/notes", "work/shop", "work/till"], "the projects are the ones in each main folder, less what's left out, Graphitree's own folders and graphify's")
+    expectEqual(ProjectPlaces.projects(root: made.root.path, map: FolderFile.load(from: made.out), leftOut: made.leftOut), ["home/notes", "work/shop", "work/till"], "starters and skills in other repos go by the same list")
+    expectEqual(FolderScan.scan(root: made.root.path).folders.map(\.path), ["home", "work"], "and so do the main folders to label")
+    let named = try MadeUpRoot(base.appendingPathComponent("named", isDirectory: true))
+    // A repo of someone's own, though the copy is in it.
+    try named.repo("playbook")
+    try manager.removeItem(at: named.root.appendingPathComponent("ai-memory"))
+    try named.folder("ai-memory")
+    expectEqual(named.places.projects(), ["ai-memory", "home/notes", "playbook", "work/shop", "work/till"], "a project that only shares a name with one of Graphitree's copies is a project")
     expectEqual(made.places.graph(of: "work/shop"), "Work", "a project is in a separate graph")
     expectEqual(made.places.graph(of: "home/notes"), "Home", "as you arranged them")
 
@@ -97,11 +115,21 @@ func projectPlacesChecks() throws {
     expectEqual(scope("work"), .many(["work/shop", "work/till"]), "but a worktree is never one of the projects")
     try made.worktree("home/old-fix", of: "home/old")
     check(refusal("home/old-fix")?.hasPrefix("home/old is left out") == true, "a worktree of a left-out project is left out with it")
+    try made.worktree("home/old/.claude/worktrees/fix", of: "home/old")
+    check(refusal("home/old/.claude/worktrees/fix")?.hasPrefix("home/old is left out") == true, "and so is one inside it")
     try made.worktree("work/visitor", of: "/nowhere/visitor")
     expectEqual(scope("work/visitor"), one("work/visitor", in: "work/visitor"), "a worktree of a repo that isn't here is asked by itself")
     // Arrange leaves every worktree out, and the list then names it.
     let listed = ProjectPlaces(source: made.source, leftOut: LeftOut(lines: made.leftOut.lines + [.init(project: "work/visitor", pattern: "")]))
     expectEqual(try? listed.scope(from: made.at("work/visitor"), .init()), one("work/visitor", in: "work/visitor"), "also when the list of what's left out names it")
+
+    // A project can be a link to a folder somewhere else. A tool working there reports the true path.
+    let linkedRoot = try MadeUpRoot(base.appendingPathComponent("with-a-link", isDirectory: true))
+    let kite = base.appendingPathComponent("elsewhere/kite", isDirectory: true)
+    try linkedRoot.repo(kite.path)
+    try manager.createSymbolicLink(at: linkedRoot.root.appendingPathComponent("home/kite"), withDestinationURL: kite)
+    expectEqual(try linkedRoot.places.scope(from: kite.path + "/src", .init()), .one(project: "home/kite", folder: linkedRoot.root.appendingPathComponent("home/kite", isDirectory: true), isWorktree: false), "in a project that's a linked folder, that project")
+    expectEqual(try linkedRoot.places.scope(from: kite.path, .init(everywhere: true)), .many(["home/kite", "home/notes"]), "and everywhere is its own graph")
 
     // MARK: Saying what to ask
 
@@ -152,7 +180,7 @@ func projectPlacesChecks() throws {
     expectEqual(made.places.graph(of: "lab"), "Work", "a new folder without a label is in the graph Arrange shows it in")
     expectEqual(scope("lab"), one("lab"), "and can be asked")
     try made.repo("archive")
-    expectEqual(made.places.graph(of: "archive"), "Home", "one that Arrange wouldn't put in any is in the home graph, as in its backup")
+    expectEqual(made.places.graph(of: "archive"), "Work", "also one whose name sounds like old work, because it's indexed until you leave it out")
     try FileManager.default.removeItem(atPath: made.at("archive"))
 
     try GraphPlans.save([GraphPlan(id: "w", name: "Machine-wide", areaIDs: ["work", "home"])], to: made.out)
@@ -264,6 +292,19 @@ func askChecks() throws {
     expectEqual(text("cart", .init(budget: 40)), text("cart"), "and within one too")
     standIn.answer = { _ in "made-up answer" }
 
+    // MARK: In the app
+
+    standIn.forget()
+    let searched = try bench.answers(in: "work/shop").search("cart drawer")
+    expectEqual(Set(searched.items.map(\.project)), ["work/shop", "work/till"], "the app's own search looks in every project, wherever it's asked")
+    expectEqual(searched.notes, [], "and has nothing to add when all of them are up to date")
+    check(standIn.calls.contains { $0.project == bench.made.at("work/till") }, "because it brings them up to date first")
+    standIn.fails[bench.made.at("work/till")] = "disk is full"
+    try bench.date("work/till", anOldDate)
+    expectEqual(try bench.answers(in: "work/shop").search("drawer").notes, ["Couldn't be refreshed, so these may be behind: work/till."], "it names one that may be behind")
+    standIn.fails = [:]
+    try FileManager.default.removeItem(atPath: bench.made.at("work/till") + "/.graphitree")
+
     // MARK: In a worktree
 
     let worktree = try bench.made.worktree(base.appendingPathComponent("elsewhere/shop-fix").path, of: "work/shop")
@@ -286,7 +327,7 @@ func askChecks() throws {
     standIn.answer = { _ in "made-up answer" }
     standIn.fails = [:]
 
-    expectEqual(problem { try bench.answers(in: "work/shop", isInstalled: false).ask("cart", .init()) }, "codegraph isn't installed yet. Open Graphitree to install it.", "without codegraph it says what to do")
+    expectEqual(problem { try bench.answers(in: "work/shop", isInstalled: false).ask("cart", .init()) }, "codegraph 1.6.7 isn't installed. Open Graphitree to install it. If Graphitree was just updated, start your AI tool again.", "without codegraph it says what to do")
     standIn.slow[bench.made.at("work/till")] = 600
     expectEqual(problem { try ask("cart", in: "work/till") }, "work/till is being indexed for the first time. Ask again in a minute.", "a long first index says so")
     standIn.slow = [:]
@@ -344,7 +385,7 @@ func askChecks() throws {
     standIn.fails[bench.made.at("work/shop")] = "disk is full"
     check(text("cart", in: "work").hasSuffix("""
 
-        Not refreshed in time, so these may be behind: work/till.
+        Not brought up to date in time, so these may be behind: work/till.
         Couldn't be refreshed, so these may be behind: work/shop.
         For the code itself, ask inside a project or name one.
         """), "it says what it couldn't bring up to date")
@@ -354,9 +395,24 @@ func askChecks() throws {
     standIn.code[bench.made.at("work/broken")] = AnswerBench.shop
     standIn.slow[bench.made.at("work/fresh")] = 600
     standIn.fails[bench.made.at("work/broken")] = "disk is full"
-    check(text("cart", in: "work").contains("\nNot indexed yet, so not searched: work/broken, work/fresh.\n"), "and what has no index at all")
+    check(text("cart", in: "work").contains("\nNo index to read, so not searched: work/broken, work/fresh.\n"), "and what has no index at all")
     standIn.slow = [:]
     standIn.fails = [:]
+
+    // An AI tool in a sandbox can update a project, and read the combined index without writing it.
+    _ = try ask("cart", in: "work")
+    standIn.code[bench.made.at("work/shop")]?.items.append(("function", "cartTotal", "src/pay/checkout.ts", 70))
+    try bench.date("work/shop", anOldDate)
+    func protect(_ isProtected: Bool) throws {
+        let files = try FileManager.default.contentsOfDirectory(atPath: bench.cache.path).map { bench.cache.appendingPathComponent($0).path }
+        for file in files { try FileManager.default.setAttributes([.posixPermissions: isProtected ? 0o444 : 0o644], ofItemAtPath: file) }
+        try FileManager.default.setAttributes([.posixPermissions: isProtected ? 0o555 : 0o755], ofItemAtPath: bench.cache.path)
+    }
+    try protect(true)
+    let uncopied = [text("cart", in: "work"), text("cart", in: "work")]
+    try protect(false)
+    for answer in uncopied { check(answer.contains("\nNot brought up to date in time, so these may be behind: work/shop.\n") && !answer.contains("cartTotal"), "a project that was updated but couldn't be copied is named: \(answer)") }
+    check(text("cart", in: "work").contains("cartTotal"), "and it's copied once it can be")
     check(problem { try ask("cart", in: "home/notes", .init(everywhere: true)) } == nil, "a graph with no code at all still answers")
     expectEqual(text("cart", in: "/", .init(budget: 10)).components(separatedBy: "\n").first, "work/broken", "from anywhere else, every project is asked")
     check(text("cart", in: "work", .init(budget: 10)).hasSuffix("[Cut to fit the budget.]\n\nFor the code itself, ask inside a project or name one."), "a budget cuts the list, not what's said about it")
@@ -390,6 +446,8 @@ func affectedChecks() throws {
           src/pay/checkout.ts:3  checkout.ts  imports
         1 place.
         """, "a file lists the files that import it")
+    expectEqual(affected("add()"), usersOfAdd, "a name can be written as it's called")
+    for path in ["./src/cart/cart.ts", bench.made.at("work/shop/src/cart/cart.ts"), "work/shop/src/cart/cart.ts"] { expectEqual(affected(path), affected("src/cart/cart.ts"), "and a file in any of the usual ways (\(path.hasPrefix("/") ? "in full" : path))") }
     expectEqual(affected("submitOrder"), "work/shop: function submitOrder, src/pay/checkout.ts:38\nNothing uses it.", "something nothing uses says so")
     expectEqual(affected("nope"), "Nothing called nope in work/shop.", "an unknown name says so")
     expectEqual(try answer("nope").found, 0, "and counts as nothing found")
@@ -400,6 +458,9 @@ func affectedChecks() throws {
     let sameName = affected("add").components(separatedBy: "\n\n")
     expectEqual(sameName.map { $0.components(separatedBy: "\n")[0] }, ["work/shop: method Cart::add, src/cart/cart.ts:12", "work/shop: function add, src/pay/checkout.ts:60"], "two things with one name are listed apart")
     expectEqual(affected("Cart.add"), usersOfAdd, "and the full name tells them apart")
+    standIn.code[shop]?.items.append(("method", "Shelf::Row::fill", "src/pay/checkout.ts", 80))
+    expectEqual(affected("Row.fill"), "work/shop: method Shelf::Row::fill, src/pay/checkout.ts:80\nNothing uses it.", "a class inside another can be written without it")
+    expectEqual(affected("ow.fill"), "Nothing called ow.fill in work/shop.", "but not with half its name")
     expectEqual(affected("add", .init(budget: 15)).components(separatedBy: "\n").last, "[Cut to fit the budget.]", "a budget cuts this too")
 
     // MARK: Swift, and what's hidden
@@ -481,6 +542,9 @@ func affectedChecks() throws {
     check(affected("add").hasPrefix("This is from the index of 14 Dec 2026, 09:20. It couldn't be brought up to date: codegraph said “Failed to sync: disk is full”.\n\nwork/shop: method Cart::add"), "an old index says how old it is here too")
     check(affected("add", in: "work").hasSuffix("\n\nCouldn't be refreshed, so these may be behind: work/shop."), "also across projects")
     check(affected("nope", in: "work").hasSuffix("2 projects.\n\nCouldn't be refreshed, so these may be behind: work/shop."), "above all when nothing was found")
+    // The combined index still has it, but its own, which this reads, is gone.
+    try FileManager.default.removeItem(atPath: shop + "/.graphitree")
+    check(affected("add", in: "work").hasSuffix("\n\nNo index to read, so not searched: work/shop."), "and one with no index of its own to read isn't called behind")
     expectEqual(affected("add", in: "home/notes"), "refused: home/notes has no code codegraph can read.", "what can't be asked says why")
 }
 
@@ -527,7 +591,7 @@ func answerToolChecks() throws {
     let before = everything.map { result($0, ["job": "toasts"]).text }
     isInstalled = false
     expectEqual(everything.map { result($0, ["job": "toasts"]).text }, before, "picks, stack, habits, workflow, playbook and folders don't need codegraph")
-    expectEqual(result("ask_graph", ["question": "cart"]).text, "codegraph isn't installed yet. Open Graphitree to install it.", "a question does")
+    expectEqual(result("ask_graph", ["question": "cart"]).text, CodegraphSetup.notInstalled, "a question does")
     isInstalled = true
     expectEqual(result("ask_graph", ["question": "cart"]).isError, false, "and works as soon as it's there, with the server still running")
 
@@ -566,7 +630,9 @@ func answerToolChecks() throws {
     expectEqual(UsageLog.load(since: .distantPast, from: log).map { "\($0.tool) \($0.query) \($0.found)" }.sorted(), ["affected Cart.add 2", "ask cart 1", "ask zebra 0"], "questions that were answered are logged, with how much was found")
     for empty in ["No relevant code found for \"cart\"", "Nothing called nope in work/shop.", "Nothing in 2 projects has a name or a path like that.\n\nFor the code itself, ask inside a project or name one."] {
         expectEqual(SessionReader.foundCount(in: empty), 0, "Insights reads an empty answer in an AI tool's session too: \(empty.prefix(20))")
+        expectEqual(SessionReader.foundCount(in: "This is from the index of 14 Dec 2026, 09:20. It couldn't be brought up to date: codegraph took too long.\n\n" + empty), 0, "also after the line on how old it is")
     }
+    expectEqual(SessionReader.foundCount(in: "Found 2 symbols across 1 file.\n\nreturn \"Nothing matched\" // 0 nodes found"), 1, "an answer whose code has such words isn't empty")
 
     // MARK: A server that runs for days
 
@@ -584,6 +650,18 @@ func answerToolChecks() throws {
     let opened = openFiles()
     for _ in 0..<50 { _ = server.handle(line: line) }
     check(openFiles() - opened < 10, "50 questions leave no files open: \(openFiles() - opened)")
+
+    // It was started with the old folder, and the files have moved since.
+    let moving = try OldFolder(base.appendingPathComponent("moving", isDirectory: true))
+    func book(_ name: String, in folder: URL) throws { try PlaybookFile.save(Playbook(libraries: [PlaybookLibrary(name: name, task: "Toasts")]), to: folder) }
+    try book("Before", in: moving.old)
+    let longRunning = MCPServer(tools: GraphitreeTools(source: GraphSource(outDirectory: moving.old), cwd: moving.root.path, program: { nil }, cacheDirectory: bench.cache, locks: bench.locks))
+    check(longRunning.call("find_pick", ["job": "toasts"]).0.contains("Before"), "a server reads the old folder until the files have moved")
+    try DataFolder.create(in: moving.root)
+    try book("After", in: moving.new)
+    check(longRunning.call("find_pick", ["job": "toasts"]).0.contains("After"), "and the new one as soon as they have, without being started again")
+    try FolderFile.save(FolderMap(folders: [FolderLabel(path: "home", purpose: .personal, note: "New label", holdsProjects: true)]), to: moving.new)
+    check(longRunning.call("list_folders", [:]).0.contains("New label"), "with the labels as they are now")
 
     // MARK: What AI tools are told
 

@@ -19,6 +19,8 @@ struct Answers {
     let locks: URL
 
     static let cutNote = "\n[Cut to fit the budget.]"
+    /// How an answer from an old index starts.
+    static let oldIndex = "This is from the index of "
 
     func ask(_ question: String, _ options: AskOptions) throws -> Answer {
         let setup = try setup()
@@ -28,12 +30,31 @@ struct Answers {
             let answer = try explore(question, in: folder, setup.program)
             return Answer(text: age + Self.cut(answer, to: options.budget), found: Self.found(in: answer))
         case .many(let projects):
-            let (index, notes) = try refresh(projects, setup)
-            let items = try index.searchItems(question, in: projects)
-            let list = items.isEmpty ? "Nothing in \(Self.count(projects)) has a name or a path like that." : Self.cut(Self.list(items), to: options.budget)
+            let search = try search(question, in: projects, setup)
+            let list = search.items.isEmpty ? "Nothing in \(Self.count(projects)) has a name or a path like that." : Self.cut(Self.list(search.items), to: options.budget)
             let advice = "For the code itself, ask inside a project or name one."
-            return Answer(text: list + "\n\n" + (notes + [advice]).joined(separator: "\n"), found: items.count)
+            return Answer(text: list + "\n\n" + (search.notes + [advice]).joined(separator: "\n"), found: search.items.count)
         }
+    }
+
+    /// What a question's words are found in, and what to know about how current that is.
+    struct Search: Equatable, Sendable {
+        var items: [AnswerItem]
+        var notes: [String] = []
+    }
+
+    /// Looks in every project, for the app's own search. The projects are brought up to date first,
+    /// as for any question.
+    func search(_ question: String) throws -> Search {
+        let setup = try setup()
+        return try search(question, in: setup.places.projects(), setup)
+    }
+
+    private func search(_ question: String, in projects: [String], _ setup: Setup) throws -> Search {
+        let round = try refresh(projects, setup)
+        let indexed = Set(try round.index.projectStatuses().filter { $0.indexedAt != nil }.map(\.project))
+        return Search(items: try round.index.searchItems(question, in: projects),
+                      notes: round.notes(searched: indexed, unsearched: round.late.union(round.failed).subtracting(indexed)))
     }
 
     /// Where a function, class or file is used. codegraph links nothing between projects, so across
@@ -47,9 +68,14 @@ struct Answers {
             let text = found.isEmpty ? "Nothing called \(name) in \(project)." : Self.list(found)
             return Answer(text: age + Self.cut(text, to: options.budget), found: Self.count(found))
         case .many(let projects):
-            let (index, notes) = try refresh(projects, setup)
-            // One without an index of its own is in the notes.
-            let found = projects.flatMap { (try? uses(of: name, in: $0, at: setup.places.folder(of: $0), setup, hiding: index)) ?? [] }
+            let round = try refresh(projects, setup)
+            var found: [Found] = [], searched = Set<String>()
+            for project in projects {
+                guard let uses = try? uses(of: name, in: project, at: setup.places.folder(of: project), setup, hiding: round.index) else { continue }
+                found += uses
+                searched.insert(project)
+            }
+            let notes = round.notes(searched: searched, unsearched: Set(projects).subtracting(searched))
             let text = found.isEmpty ? "Nothing called \(name) in \(Self.count(projects))." : Self.cut(Self.list(found), to: options.budget)
             return Answer(text: ([text] + (notes.isEmpty ? [] : [notes.joined(separator: "\n")])).joined(separator: "\n\n"), found: Self.count(found))
         }
@@ -65,7 +91,7 @@ struct Answers {
 
     /// What every answer needs. It's read each time, because an MCP server runs for days.
     private func setup() throws -> Setup {
-        guard let program else { throw PlaybookError(message: "codegraph isn't installed yet. Open Graphitree to install it.") }
+        guard let program else { throw PlaybookError(message: CodegraphSetup.notInstalled) }
         let leftOut = try LeftOut.now(for: source)
         return Setup(program: program, leftOut: leftOut, places: ProjectPlaces(source: source, leftOut: leftOut))
     }
@@ -89,15 +115,30 @@ struct Answers {
         }
         switch result {
         case .ready: return ""
-        case .old(let date, let why): return "This is from the index of \(Self.format(date)). It couldn't be brought up to date: \(why).\n\n"
+        case .old(let date, let why): return Self.oldIndex + "\(Self.format(date)). It couldn't be brought up to date: \(why).\n\n"
         case .noCode: throw PlaybookError(message: "\(project) has no code codegraph can read.")
         case .stillIndexing: throw PlaybookError(message: "\(project) is being indexed for the first time. Ask again in a minute.")
         case .failed(let why): throw PlaybookError(message: "\(project) couldn't be indexed: \(why)")
         }
     }
 
-    /// Refreshes what there's time for, and says what that leaves behind.
-    private func refresh(_ projects: [String], _ setup: Setup) throws -> (index: GraphIndex, notes: [String]) {
+    /// What refreshing several projects left behind.
+    private struct Round {
+        let index: GraphIndex
+        let late: Set<String>, failed: Set<String>
+
+        func notes(searched: Set<String>, unsearched: Set<String>) -> [String] {
+            func note(_ start: String, _ named: Set<String>) -> String? { named.isEmpty ? nil : "\(start): \(Answers.names(named))." }
+            return [
+                note("Not brought up to date in time, so these may be behind", late.intersection(searched)),
+                note("Couldn't be refreshed, so these may be behind", failed.subtracting(late).intersection(searched)),
+                note("No index to read, so not searched", unsearched),
+            ].compactMap { $0 }
+        }
+    }
+
+    /// Refreshes what there's time for.
+    private func refresh(_ projects: [String], _ setup: Setup) throws -> Round {
         let refresher: ProjectRefresher
         do { refresher = try self.refresher(setup) } catch {
             throw PlaybookError(message: "The index of all your projects can't be opened: \(error.localizedDescription) Ask inside a project, or name one.")
@@ -109,13 +150,7 @@ struct Answers {
             case .ready, .noCode, .stillIndexing: break
             }
         })
-        let indexed = Set(try refresher.index.projectStatuses().filter { $0.indexedAt != nil }.map(\.project))
-        func note(_ start: String, _ named: Set<String>) -> String? { named.isEmpty ? nil : "\(start): \(Self.names(named))." }
-        return (refresher.index, [
-            note("Not refreshed in time, so these may be behind", late.intersection(indexed)),
-            note("Couldn't be refreshed, so these may be behind", failed.subtracting(late).intersection(indexed)),
-            note("Not indexed yet, so not searched", late.union(failed).subtracting(indexed)),
-        ].compactMap { $0 })
+        return Round(index: refresher.index, late: late, failed: failed)
     }
 
     // MARK: Asking codegraph
@@ -149,7 +184,7 @@ struct Answers {
     private func uses(of name: String, in project: String, at folder: URL, _ setup: Setup, hiding index: GraphIndex?) throws -> [Found] {
         // It can be in the index all the same, where codegraph couldn't be told.
         let isLeftOut = LeftOut.matcher(setup.leftOut.patterns(for: project))
-        var uses = try ProjectDatabase(folder: folder).usersOf(name, project: project).filter { !isLeftOut($0.item.file) }
+        var uses = try ProjectDatabase(folder: folder).usersOf(Self.plain(name, in: folder), project: project).filter { !isLeftOut($0.item.file) }
         for index in uses.indices { uses[index].users.removeAll { isLeftOut($0.file) } }
         let hidden = try index?.hiddenItems(among: Set(uses.flatMap(\.users).map(\.id))) ?? []
         return uses.map { use in
@@ -157,6 +192,14 @@ struct Answers {
             shown.users.removeAll { hidden.contains($0.id) }
             return Found(project: project, use: shown, hidden: use.users.count - shown.users.count)
         }
+    }
+
+    /// A name as codegraph has it, from one written as a call, `add()`, or a file's path from here or
+    /// in full.
+    private static func plain(_ name: String, in folder: URL) -> String {
+        if name.hasSuffix("()") { return String(name.dropLast(2)) }
+        for start in ["./", folder.path + "/", folder.resolvingSymlinksInPath().path + "/"] where name.hasPrefix(start) { return String(name.dropFirst(start.count)) }
+        return name
     }
 
     private static func places(_ count: Int) -> String { "\(count) place\(count == 1 ? "" : "s")" }

@@ -33,7 +33,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.developer-tools
-        NSDocumentsFolderUsageDescription: Graphitree reads your knowledge graph and checks its source files in Documents.
+        NSDocumentsFolderUsageDescription: Graphitree indexes the code of your projects in Documents, and keeps each index in the project's folder.
         # Updates: the feed is each GitHub release's appcast.xml, made by Scripts/release.sh and
         # signed with the private half of this key, which is in the owner's login Keychain.
         SUFeedURL: https://github.com/MarcusLai07/graphitree/releases/latest/download/appcast.xml
@@ -47,7 +47,7 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.marcuslai.Graphitree
             CFBundleURLSchemes: [graphitree]
-    # Not sandboxed: it reads ~/Documents/GitHub and runs graphify. Its one entitlement is the
+    # Not sandboxed: it reads ~/Documents/GitHub and runs codegraph. Its one entitlement is the
     # folder it shares with the widget.
     entitlements:
       path: App/Graphitree.entitlements

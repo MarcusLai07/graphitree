@@ -208,7 +208,7 @@ struct BuildView: View {
     // MARK: - Left out
 
     private var leftOutList: some View {
-        section("Left out of the index", count: status.leftOut.count, note: (status.leftOut.isEmpty ? "" : "None of this is on the map or in an answer. ") + "What a repo's .gitignore names is always skipped, and isn't listed here.") {
+        section("Left out of the index", count: status.leftOut.count, note: (status.leftOut.isEmpty ? "" : "None of this is on the map or in searches, and codegraph only reads it in a repo that has a codegraph.json of its own. ") + "What a repo's .gitignore names is always skipped, and isn't listed here.") {
             if let putBackProblem {
                 Label("That couldn't be put back. \(putBackProblem)", systemImage: "exclamationmark.triangle")
                     .font(.callout)

@@ -1,9 +1,8 @@
 // Run with Scripts/test.sh, which covers the fixture checks below.
-// `GraphitreeChecks --real <graphify-out>` prints the overview of a real graph as JSON.
 import Foundation
 import GRDB
 
-/// `DispatchQueue.sync` would stay on the main thread and trip the importer's main-thread guard.
+/// `DispatchQueue.sync` would stay on the main thread, which an async call can need.
 func onBackgroundQueue<T>(_ body: @escaping () throws -> T) throws -> T {
     var result: Result<T, Error>?
     let done = DispatchSemaphore(value: 0)
@@ -118,36 +117,11 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workflow-ask
     }
 }
 
-// `--memory <root>` prints where Claude Code's memory would be copied, read-only: nothing is written.
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--memory" {
-    let root = CommandLine.arguments[2]
-    let outDirectory = URL(fileURLWithPath: root).appendingPathComponent("graphify-out")
-    let plan = MemoryCopy.plan(root: root, home: NSHomeDirectory(), map: FolderFile.load(from: outDirectory),
-                               places: MemoryCopy.loadPlaces(from: outDirectory), moves: FolderMoves.load(from: outDirectory))
-    print("can copy: \(MemoryCopy.canCopy(root: root))")
-    print("copied: \(plan.copiedNotes) notes from \(plan.copiedProjects) places")
-    for (project, notes) in Dictionary(grouping: plan.copied, by: \.project).sorted(by: { $0.key < $1.key }) {
-        print("  \(project.isEmpty ? "(the root itself)" : project): \(notes.reduce(0) { $0 + $1.files.count })")
-    }
-    for (title, list) in [("left out", plan.leftOut), ("unmatched", plan.unmatched), ("outside the root", plan.outside)] {
-        print("\(title): \(list.reduce(0) { $0 + $1.files.count }) notes")
-        for notes in list {
-            let name = notes.project.isEmpty ? notes.folderName : notes.project
-            let offered = notes.suggestion.isEmpty ? "" : ", offered: \(notes.suggestion)"
-            print("  \(name): \(notes.files.count)\(offered)")
-        }
-    }
-    for notes in plan.copied where !notes.oldPlace.isEmpty {
-        print("moved: \(notes.oldPlace) -> \(notes.project): \(notes.files.count)")
-    }
-    exit(0)
-}
-
 // `--seeds <root>` prints which repos would be offered a starter and what it would hold, from the
 // saved playbook. Read-only: nothing is written into any repo.
 if (3...4).contains(CommandLine.arguments.count), CommandLine.arguments[1] == "--seeds" {
     let root = CommandLine.arguments[2]
-    let outDirectory = URL(fileURLWithPath: root).appendingPathComponent("graphify-out")
+    let outDirectory = URL(fileURLWithPath: root).appendingPathComponent(DataFolder.name)
     let book = Seeds.load(from: outDirectory)
     let owners = Seeds.Owners.read()
     let survey = Seeds.survey(root: root, map: FolderFile.load(from: outDirectory), book: book, moves: FolderMoves.load(from: outDirectory), owners: owners)
@@ -182,7 +156,7 @@ if (3...4).contains(CommandLine.arguments.count), CommandLine.arguments[1] == "-
     exit(0)
 }
 
-// `--chat-claude <graphify-out> <message>` and `--chat-openai <url> <model> <graphify-out> <message>`
+// `--chat-claude <graphitree-data> <message>` and `--chat-openai <url> <model> <graphitree-data> <message>`
 // send one chat message about a real playbook and print the reply. Nothing is saved.
 if CommandLine.arguments.count >= 4, ["--chat-claude", "--chat-openai"].contains(CommandLine.arguments[1]) {
     let arguments = CommandLine.arguments
@@ -195,7 +169,7 @@ if CommandLine.arguments.count >= 4, ["--chat-claude", "--chat-openai"].contains
         outDirectory = arguments[2]
         message = arguments[3]
     } else {
-        guard arguments.count == 6 else { print("usage: --chat-openai <url> <model> <graphify-out> <message>"); exit(2) }
+        guard arguments.count == 6 else { print("usage: --chat-openai <url> <model> <graphitree-data> <message>"); exit(2) }
         engine = ChatEngine(id: "openai-compatible", name: "Test server", backend: .openAI(url: arguments[2], headers: [:], model: arguments[3]), searchesWeb: false, billing: .thisMac)
         outDirectory = arguments[4]
         message = arguments[5]
@@ -213,7 +187,7 @@ if CommandLine.arguments.count >= 4, ["--chat-claude", "--chat-openai"].contains
     exit(0)
 }
 
-// `--folders <graphify-out>` prints the suggested folder labels and tidy-up tips, read-only.
+// `--folders <graphitree-data>` prints the suggested folder labels and tidy-up tips, read-only.
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--folders" {
     let source = GraphSource(outDirectory: URL(fileURLWithPath: CommandLine.arguments[2]))
     let started = Date()
@@ -232,13 +206,13 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--folders" {
 }
 
 // What the move sheet would say for a real folder. Reads only: git, lsof and files.
-// Usage: GraphitreeChecks --move-check <graphify-out> <item> <new parent, or "" for the top> [new name]
+// Usage: GraphitreeChecks --move-check <graphitree-data> <item> <new parent, or "" for the top> [new name]
 if CommandLine.arguments.count >= 5, CommandLine.arguments[1] == "--move-check" {
     let out = URL(fileURLWithPath: CommandLine.arguments[2])
     let source = GraphSource(outDirectory: out)
     let started = Date()
     let request = MoveRequest(item: CommandLine.arguments[3], newParent: CommandLine.arguments[4], newName: CommandLine.arguments.count >= 6 ? CommandLine.arguments[5] : nil)
-    let arrangement = BackupJob.arrangement(outDirectory: out, graph: nil)
+    let arrangement = BackupJob.arrangement(outDirectory: out)
     let accounts = BackupJob.accounts(for: arrangement, root: source.rootPath, confirmed: BackupJob.confirmedLogins())
     let found = FolderMoves.check(request, root: source.rootPath, outDirectory: out, arrangement: arrangement, rules: accounts.rules, accounts: accounts, busy: nil, playbook: PlaybookFile.load(from: out))
     print("\(request.item) → \(request.target)\(found.canMove ? "" : " (can't move)")")
@@ -251,7 +225,7 @@ if CommandLine.arguments.count >= 5, CommandLine.arguments[1] == "--move-check" 
     exit(0)
 }
 
-// `--sessions <graphify-out> [days]` prints what the last days of Claude Code sessions show,
+// `--sessions <graphitree-data> [days]` prints what the last days of Claude Code sessions show,
 // read-only: counts, graph questions and packages, never the person's messages.
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--sessions" {
     let source = GraphSource(outDirectory: URL(fileURLWithPath: CommandLine.arguments[2]))
@@ -265,22 +239,6 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--sessions" {
     print("projects:", insights.projects.map { "\($0.name) \($0.count)" })
     print("unlisted packages:", insights.unlistedPackages.map { "\($0.name) \($0.count)" })
     print("digest characters:", SessionDigest.make(scan, root: source.rootPath, scheme: source.scheme).count)
-    exit(0)
-}
-
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--real" {
-    let source = GraphSource(outDirectory: URL(fileURLWithPath: CommandLine.arguments[2]))
-    let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: cache) }
-    let started = Date()
-    let overview = try onBackgroundQueue {
-        try GraphIndex.open(source: source, cacheDirectory: cache).overview()
-    }
-    FileHandle.standardError.write(Data("indexed in \(String(format: "%.1f", Date().timeIntervalSince(started)))s\n".utf8))
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-    encoder.dateEncodingStrategy = .iso8601
-    print(String(decoding: try encoder.encode(overview), as: UTF8.self))
     exit(0)
 }
 
@@ -363,10 +321,6 @@ expectEqual(SourcePath.noiseKind(of: "personal/o/js/a.min.js"), .vendored, "mini
 expectEqual(SourcePath.noiseKind(of: "work/a/src/components/ui/button.tsx"), nil, "components/ui is kept")
 expectEqual(SourcePath.noiseKind(of: "work/a/src/generated.ts"), nil, "file merely named generated")
 
-// MARK: - The graph
-
-try graphImportChecks()
-
 // MARK: - Globs
 
 check(PathGlob("**/generated/**").matches("work/a/src/generated/prisma/User.ts"), "glob: double star on both sides")
@@ -377,13 +331,8 @@ check(!PathGlob("a/*.ts").matches("a/b/c.ts"), "glob: single star stays in one s
 check(PathGlob("app/[id]/page.tsx").matches("app/[id]/page.tsx"), "glob: brackets are literal")
 check(!PathGlob("app/[id]/page.tsx").matches("app/i/page.tsx"), "glob: brackets aren't a character class")
 check(PathGlob("app/[id]/page.tsx").isExactPath, "glob: path without stars is exact")
-expectEqual(SourcePath.ignoreLine(for: "work/a/src/generated/"), "/work/a/src/generated/", "ignore line is anchored")
-expectEqual(SourcePath.ignoreLine(for: "app/[id]/x.gen.ts"), "/app/[[]id]/x.gen.ts", "ignore line escapes brackets")
 expectEqual(SourcePath.noiseGroup(of: "work/a/src/generated/prisma/User.ts"), "work/a/src/generated/", "noise group is the folder")
 expectEqual(SourcePath.noiseGroup(of: "work/a/src/routeTree.gen.ts"), "work/a/src/routeTree.gen.ts", "one-off noise groups by file")
-check(SourcePath.isConfigKey(labelKey: "scripts", path: "a/package.json"), "config key inside package.json")
-check(!SourcePath.isConfigKey(labelKey: "package.json", path: "a/package.json"), "the file's own node isn't a config key")
-check(!SourcePath.isConfigKey(labelKey: "main()", path: "a/main.ts"), "code isn't a config key")
 
 try curationChecks()
 try refreshRoundChecks()
@@ -406,36 +355,6 @@ let guide = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, 
 // MARK: - AI tools
 
 try agentChecks()
-
-// The setup wizard's files and choices.
-let existingIgnore = "# mine\nnode_modules/\nvendor/\n"
-let packages = SetupPresets.ignore.first { $0.id == "packages" }!
-check(!IgnoreFile.isApplied(packages, in: existingIgnore), "a preset with lines missing isn't applied")
-expectEqual(IgnoreFile.additions(packages.lines + ["vendor/", "  ", "# note"], to: existingIgnore), ["Pods/", ".venv/"], "only missing lines are added, once, without blanks or comments")
-let withPackages = IgnoreFile.adding(packages.lines, to: existingIgnore, note: "Added by Graphitree")
-check(withPackages.hasPrefix(existingIgnore) && withPackages.contains("# Added by Graphitree\nPods/\n.venv/\n"), "new lines go under one comment after the existing ones")
-check(IgnoreFile.isApplied(packages, in: withPackages), "after adding, the preset is applied")
-expectEqual(IgnoreFile.adding(packages.lines, to: withPackages, note: "x"), withPackages, "adding again changes nothing")
-expectEqual(IgnoreFile.adding(["dist/"], to: "", note: "n"), "# n\ndist/\n", "an empty file gets just the new lines")
-expectEqual(SourcePath.ignoreLine(for: "work/client-a/"), "/work/client-a/", "a left-out project is anchored to the root")
-check(SetupPresets.ignore.filter(\.isOnByDefault).map(\.id).contains("generated") && !SetupPresets.ignore.first { $0.id == "tests" }!.isOnByDefault, "tests stay in unless chosen")
-
-let rc = "# mine\nlanguage.inc=php\nquery_budget = 1500\n"
-expectEqual(RCFile.value("query_budget", in: rc), "1500", "rc values are read with spaces around =")
-expectEqual(RCFile.value("query_depth", in: rc), nil, "a missing rc key reads as nil")
-let rcUpdated = RCFile.setting([("query_budget", "1000"), ("query_depth", "1")], in: rc)
-expectEqual(rcUpdated, "# mine\nlanguage.inc=php\nquery_budget=1000\nquery_depth=1\n", "rc keys are replaced in place or added, and other lines stay")
-expectEqual(RCFile.setting([("query_budget", "2000")], in: ""), "query_budget=2000\n", "an empty rc gets the key")
-expectEqual(AnswerSize.from(budget: 1500), .small, "a saved budget maps to the nearest size")
-expectEqual(AnswerSize.from(budget: nil), .medium, "no saved budget is graphify's default")
-
-expectEqual(BuildChoice.resolve(BuildChoice.automatic, options: ["claude-code", "anthropic"]), "claude-code", "until someone chooses, the first set-up model builds")
-expectEqual(BuildChoice.resolve("", options: ["claude-code"]), "claude-code", "an old empty choice also means automatic")
-expectEqual(BuildChoice.resolve(BuildChoice.automatic, options: []), nil, "with nothing set up, rebuilds read code only")
-expectEqual(BuildChoice.resolve(BuildChoice.codeOnly, options: ["claude-code"]), nil, "choosing code only sticks")
-expectEqual(BuildChoice.resolve("anthropic", options: ["claude-code", "anthropic"]), "anthropic", "a chosen model is used")
-expectEqual(BuildChoice.resolve("anthropic", options: ["claude-code"]), nil, "a chosen model that's gone means code only")
-
 
 // The playbook: pasted libraries, its markdown, the guide link, the stack scan, Claude drafts and backups.
 let pasted = PlaybookImport.libraries(from: """
@@ -719,46 +638,7 @@ let guideWithPicks = try sceneWorkspace.agentGuideText(findings: guideSnapshot.f
 check(guideWithPicks.contains("Use the owner's picks") && guideWithPicks.contains("- Toasts: Sonner"), "the guide carries the playbook's picks")
 for name in [PlaybookFile.markdownName, PlaybookFile.jsonName] { try? FileManager.default.removeItem(at: sceneOut.appendingPathComponent(name)) }
 
-let copyRoot = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-copy-\(UUID().uuidString)").path
-try FileManager.default.createDirectory(atPath: copyRoot, withIntermediateDirectories: true)
-check(PlaybookFile.addsToGraphByDefault(root: copyRoot), "a folder of repos gets the graph copy by default")
-let copyWritten = try PlaybookFile.writeGraphCopy(book, root: copyRoot)
-check(copyWritten, "the graph copy is written")
-let copyAgain = try PlaybookFile.writeGraphCopy(book, root: copyRoot)
-check(!copyAgain, "an unchanged playbook leaves the copy and its date alone")
-let copyText = try String(contentsOf: PlaybookFile.graphCopyURL(root: copyRoot), encoding: .utf8)
-check(copyText.hasPrefix("<!-- A copy of graphify-out/PLAYBOOK.md") && copyText.contains("# Playbook") && copyText.contains("**Sonner**"), "the copy says what it is and holds the playbook")
-check(PlaybookFile.graphCopyIsNewer(than: .distantPast, root: copyRoot) && !PlaybookFile.graphCopyIsNewer(than: .distantFuture, root: copyRoot), "the copy's date is compared with the build")
-PlaybookFile.removeGraphCopy(root: copyRoot)
-check(!FileManager.default.fileExists(atPath: (copyRoot as NSString).appendingPathComponent(PlaybookFile.graphFolder)), "removing the copy removes its empty folder")
-try FileManager.default.createDirectory(at: PlaybookFile.graphCopyURL(root: copyRoot).deletingLastPathComponent(), withIntermediateDirectories: true)
-try "# My own plays\n".write(to: PlaybookFile.graphCopyURL(root: copyRoot), atomically: true, encoding: .utf8)
-PlaybookFile.removeGraphCopy(root: copyRoot)
-check(FileManager.default.fileExists(atPath: PlaybookFile.graphCopyURL(root: copyRoot).path), "a file of the same name that isn't Graphitree's copy stays")
-try FileManager.default.createDirectory(atPath: (copyRoot as NSString).appendingPathComponent(".git"), withIntermediateDirectories: true)
-check(!PlaybookFile.addsToGraphByDefault(root: copyRoot), "a single repo doesn't get a playbook folder unless asked")
 let checkDefaults = checkSuite("checks")
-checkDefaults.set(true, forKey: PlaybookFile.graphCopyDefaultsKey)
-check(PlaybookFile.addsToGraph(root: copyRoot, defaults: checkDefaults), "the person's choice beats the default")
-
-// MARK: - Saved setup and what shapes the graph
-
-let record = SetupRecord(defaults: checkDefaults)
-check(!record.isSetUp(root: copyRoot), "a graph starts without a saved setup")
-record.markApplied(root: copyRoot + "/", at: Date(timeIntervalSince1970: 1_800_000_000))
-expectEqual(record.appliedAt(root: copyRoot), Date(timeIntervalSince1970: 1_800_000_000), "a saved setup is found by its folder, with or without a trailing slash")
-check(record.isSetUp(root: copyRoot), "after saving, the graph is set up")
-let rcOnly = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-rc-\(UUID().uuidString)").path
-try FileManager.default.createDirectory(atPath: rcOnly, withIntermediateDirectories: true)
-check(GraphSettings.read(root: rcOnly).answersSummary == "graphify's defaults", "no .graphifyrc means graphify's defaults")
-try "query_budget=3900\nquery_depth=1\n".write(toFile: (rcOnly as NSString).appendingPathComponent(".graphifyrc"), atomically: true, encoding: .utf8)
-try "# comment\nnode_modules/\n\ndist/\n*.min.js\n".write(toFile: (rcOnly as NSString).appendingPathComponent(".graphifyignore"), atomically: true, encoding: .utf8)
-check(record.isSetUp(root: rcOnly), "a .graphifyrc from an earlier setup counts as set up")
-let readSettings = GraphSettings.read(root: rcOnly)
-expectEqual(readSettings.ignorePatterns, 3, "comments and blank lines aren't patterns")
-check(readSettings.ignoreChangedAt != nil, "the ignore file's date is read")
-expectEqual(readSettings.answersSummary, "Long answers, close reach", "answer settings are read from .graphifyrc")
-for folder in [copyRoot, rcOnly] { try? FileManager.default.removeItem(atPath: folder) }
 
 // MARK: - Playbook chat
 
@@ -878,16 +758,13 @@ if case .success(let engine) = ChatEngine.engine(for: "openai-compatible", home:
 } else {
     check(false, "an OpenAI-compatible server has a chat engine")
 }
-let bedrock = AICatalog.providers.first { $0.id == "bedrock" }!
-try chatStore.save(["AWS_PROFILE": "default", "AWS_REGION": "us-east-1"], for: bedrock)
-check((try? ChatEngine.engine(for: "bedrock", home: chatHome, store: chatStore).get()) == nil, "Bedrock says chat isn't available rather than failing later")
 if case .success(let engine) = ChatEngine.resolve(stored: "ollama", home: chatHome, store: chatStore) {
-    expectEqual(engine.id, "ollama", "the chat uses the model Build uses")
+    expectEqual(engine.id, "ollama", "the chat uses the model you picked")
 } else {
-    check(false, "the build model resolves for chat")
+    check(false, "the model you picked resolves for chat")
 }
-check((try? ChatEngine.resolve(stored: BuildChoice.codeOnly, home: chatHome, store: chatStore).get()) != nil, "code only still chats with the first model that's set up")
-check((try? ChatEngine.resolve(stored: BuildChoice.automatic, home: chatHome, store: AIProviderStore(defaults: checkSuite("empty"), keychain: chatStore.keychain)).get()) == nil || ToolLocator.command(["claude"], home: chatHome) != nil, "with no model set up, chat asks for one")
+check((try? ChatEngine.resolve(stored: ChatChoice.codeOnly, home: chatHome, store: chatStore).get()) != nil, "code only still chats with the first model that's set up")
+check((try? ChatEngine.resolve(stored: ChatChoice.automatic, home: chatHome, store: AIProviderStore(defaults: checkSuite("empty"), keychain: chatStore.keychain)).get()) == nil || ToolLocator.command(["claude"], home: chatHome) != nil, "with no model set up, chat asks for one")
 try? FileManager.default.removeItem(atPath: chatHome)
 
 // MARK: - Folders
@@ -951,7 +828,7 @@ expectEqual(suggested.map(\.path), ["personal", "work", "AI-Interview", "demo"],
 let workLabel = suggested.first { $0.path == "work" }
 check(workLabel?.purpose == .work && workLabel?.holdsProjects == true && workLabel?.isIncluded == true, "work/ is suggested as a Work group")
 let demoLabel = suggested.first { $0.path == "demo" }
-check(demoLabel?.purpose == .reference && demoLabel?.isIncluded == false, "someone else's repo is suggested as Reference, left out")
+check(demoLabel?.purpose == .reference && demoLabel?.isIncluded == true, "someone else's repo is suggested as Reference, and stays in until you leave it out")
 var savedFolders = FolderMap(folders: suggested)
 savedFolders.folders[savedFolders.folders.firstIndex { $0.path == "AI-Interview" }!].note = "HR interviews for work"
 expectEqual(FolderScan.labels(saved: savedFolders, scan: folderScan).first { $0.path == "AI-Interview" }?.note, "HR interviews for work", "saved labels win over suggestions")
@@ -963,7 +840,6 @@ check(folderTips.contains { $0.id == "loose:personal/shop-oms" && $0.action == .
 try "copy".write(toFile: (folderRoot as NSString).appendingPathComponent("personal/shop-oms/oms-sketch.pdf"), atomically: true, encoding: .utf8)
 check(TidyTips.tips(scan: folderScan, labels: suggested, root: folderRoot).first { $0.id == "copies:personal/shop-oms" }?.action == .reveal(paths: ["oms-sketch.pdf"]), "a loose file that's already in its project is shown as a copy, never moved or deleted")
 try FileManager.default.removeItem(atPath: (folderRoot as NSString).appendingPathComponent("personal/shop-oms/oms-sketch.pdf"))
-expectEqual(FolderScan.suggestedLabel(for: FolderInfo(path: "playbook", repo: nil, children: [], lastActive: nil)).name, "Playbook", "Graphitree's playbook copy is recognised")
 check(folderTips.contains { $0.id == "others:demo" && $0.action == .label(path: "demo", purpose: .reference) }, "someone else's repo gets a Reference tip")
 check(folderTips.contains { $0.id == "stale-in:personal" && $0.action == .leaveOut(paths: ["personal/old-game"]) }, "a project untouched for a year can be left out")
 check(folderTips.contains { $0.id.hasPrefix("twice:") && $0.action == .leaveOut(paths: ["work/shop-copy"]) }, "the same repo cloned twice is noticed")
@@ -989,16 +865,6 @@ let labelledSource = GraphSource(outDirectory: folderOut)
 expectEqual(labelledSource.scheme.groups, ["personal", "work"], "saved labels decide the groups")
 expectEqual(labelledSource.scheme.area(ofProject: "demo")?.purpose, .reference, "saved labels decide the areas")
 
-let sliceGraph = folderOut.appendingPathComponent("graph.json")
-try #"{"directed":false,"nodes":[{"id":"a","source_file":"work/shop/a.ts"},{"id":"b","source_file":"work/shop/b.ts"},{"id":"c","source_file":"personal/shop-oms/c.ts"},{"id":"d","source_file":"workshop/d.ts"}],"links":[{"source":"a","target":"b"},{"source":"a","target":"c"}],"hyperedges":[{"nodes":["a","b","c"]},{"nodes":["a","c"]}]}"#.write(to: sliceGraph, atomically: true, encoding: .utf8)
-try FileManager.default.createDirectory(at: folderOut.appendingPathComponent(FolderSlices.folderName), withIntermediateDirectories: true)
-try "{}".write(to: folderOut.appendingPathComponent("folders/old-folder.json"), atomically: true, encoding: .utf8)
-let sliceCounts = try FolderSlices.write(graph: sliceGraph, outDirectory: folderOut, folders: ["work", "personal"])
-expectEqual(sliceCounts, ["work": 2, "personal": 1], "each folder's slice holds only its own nodes, not a lookalike folder's")
-let workSlice = try JSONSerialization.jsonObject(with: Data(contentsOf: FolderSlices.url(for: "work", outDirectory: folderOut))) as? [String: Any]
-expectEqual((workSlice?["links"] as? [[String: Any]])?.count, 1, "links leaving the folder are dropped")
-expectEqual((workSlice?["hyperedges"] as? [[String: Any]])?.count, 1, "groups keep only members inside the folder")
-check(!FileManager.default.fileExists(atPath: folderOut.appendingPathComponent("folders/old-folder.json").path), "slices for folders no longer kept are removed")
 check(GraphCatalog.mapped([folderRoot], excluding: []).first?.name == (folderRoot as NSString).lastPathComponent, "a mapped folder shows in the graph list by its name")
 check(GraphCatalog.mapped([folderRoot], excluding: [folderOut.standardizedFileURL.path]).isEmpty, "a graph already listed isn't listed twice")
 try? FileManager.default.removeItem(atPath: folderRoot)
@@ -1014,166 +880,31 @@ check(guideWithFolders.contains("## Folders"), "labelled folders get a section i
 check(guideWithFolders.contains("- `work/` (Work): Client work for a shop. Each subfolder is a project."), "a folder's note and what's in it are in the guide")
 check(guideWithFolders.contains("- `demo/` (Reference): Someone else's code. Read it for reference only") && guideWithFolders.contains("Left out of the index."), "reference folders are explained and marked left out")
 for name in [FolderFile.fileName] { try? FileManager.default.removeItem(at: guideOut.appendingPathComponent(name)) }
-// MARK: - Keeping fresh
 
-let pendingDocs = DocsEstimate(files: [
-    PendingDoc(path: "/r/personal/a/README.md", kind: "document", tokens: 30_000),
-    PendingDoc(path: "/r/personal/a/docs/b.md", kind: "document", tokens: 10_000),
-    PendingDoc(path: "/r/work/c/spec.pdf", kind: "paper", tokens: 20_000),
-], cached: 2, code: 40, chunks: 2)
-expectEqual(pendingDocs.contentTokens, 60_000, "an estimate adds up graphify's own per-file counts")
-expectEqual(pendingDocs.byProject(root: "/r", scheme: ProjectScheme(singleRepoName: nil)).map(\.project), ["personal/a", "work/c"], "the most expensive projects come first")
-let plainCost = DocsCost.estimate(pendingDocs, backend: "claude-cli")
-expectEqual(plainCost.inputTokens, 60_000 + 2 * 45_000, "Claude Code's own context is counted once per call")
-check(DocsCost.estimate(pendingDocs, backend: "openai").inputTokens < plainCost.inputTokens, "API backends cost less per call")
-expectEqual(DocsCost.estimate(DocsEstimate(), backend: "claude-cli"), DocsCost(inputTokens: 0, outputTokens: 0, minutes: 0), "nothing to read costs nothing")
-let pastRun = DocsRun(date: .now, backend: "claude-cli", files: 3, estimatedInput: 100_000, actualInput: 200_000, actualOutput: 50_000, seconds: 600)
-expectEqual(DocsCost.estimate(pendingDocs, backend: "claude-cli", history: [pastRun]).inputTokens, 2 * plainCost.inputTokens, "past passes that cost double make the next estimate double")
-expectEqual(DocsCost.estimate(pendingDocs, backend: "openai", history: [pastRun]).inputTokens, DocsCost.estimate(pendingDocs, backend: "openai").inputTokens, "another backend's history doesn't count")
-expectEqual(plainCost.minutes, 2 * 8 + 3, "Claude Code's calls run one after another")
-expectEqual(DocsCost.estimate(pendingDocs, backend: "openai").minutes, 1 * 3 + 3, "API calls run up to four at once")
-expectEqual(DocsCost.estimate(pendingDocs, backend: "claude-cli", history: [pastRun]).minutes, 10, "a finished pass's pace per file sets the time: 200 s a file, 3 files")
-let cancelledRun = DocsRun(date: .now, backend: "claude-cli", files: 300, estimatedInput: 100_000, actualInput: nil, actualOutput: nil, seconds: 60)
-expectEqual(DocsCost.estimate(pendingDocs, backend: "claude-cli", history: [cancelledRun]).minutes, plainCost.minutes, "a pass that never finished doesn't set the pace")
-expectEqual(DocsCost(inputTokens: 0, outputTokens: 0, minutes: 75).duration, "75 minutes", "under an hour and a half reads in minutes")
-expectEqual(DocsCost(inputTokens: 0, outputTokens: 0, minutes: 436).duration, "7.5 hours", "longer reads in half hours")
-expectEqual(DocsCost(inputTokens: 0, outputTokens: 0, minutes: 400).duration, "6.5 hours", "400 minutes rounds to the nearest half hour")
-expectEqual(DocsCost(inputTokens: 0, outputTokens: 0, minutes: 120).duration, "2 hours", "whole hours drop the decimal")
-let quietStart = Date(timeIntervalSince1970: 0)
-let quiet = GraphRebuilder.QuietClock(start: quietStart)
-check(quiet.minutesToReport(at: quietStart.addingTimeInterval(150)) == nil, "two quiet minutes say nothing")
-expectEqual(quiet.minutesToReport(at: quietStart.addingTimeInterval(190)), 3, "three quiet minutes are reported")
-check(quiet.minutesToReport(at: quietStart.addingTimeInterval(250)) == nil, "the same quiet stretch isn't reported every minute")
-expectEqual(quiet.minutesToReport(at: quietStart.addingTimeInterval(370)), 6, "it reports again three minutes later")
-quiet.heard(at: quietStart.addingTimeInterval(400))
-check(quiet.minutesToReport(at: quietStart.addingTimeInterval(500)) == nil, "graphify's output starts the clock again")
-expectEqual(BuildChoice.environment(forCodingBackend: "claude-cli")["GRAPHIFY_API_TIMEOUT"], "1800", "Claude Code calls get 30 minutes before graphify gives up on them")
-check(BuildChoice.environment(forCodingBackend: "codex").isEmpty, "other coding tools keep graphify's defaults")
-check(DocsRunLog.reportedTokens(in: "chunk 4/4 done\n[graphify extract] tokens: 917,683 in / 256,092 out, est. cost") ?? (0, 0) == (917_683, 256_092), "graphify's reported tokens are read from its log")
-check(DocsRunLog.reportedTokens(in: "no tokens here") == nil, "a log without a count has none")
-let runLogURL = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-runs-\(UUID().uuidString).json")
-for _ in 0..<55 { DocsRunLog.append(pastRun, to: runLogURL) }
-expectEqual(DocsRunLog.load(from: runLogURL).count, 50, "the run log keeps the last fifty passes")
-try? FileManager.default.removeItem(at: runLogURL)
+// MARK: - What runs on its own
 
 var gmt = Calendar(identifier: .gregorian)
 gmt.timeZone = TimeZone(identifier: "UTC")!
 func utc(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
-var nightly = FreshnessSettings(docs: .nightly, hour: 2)
-check(nightly.isDocsPassDue(now: utc("2026-11-13T10:00:00Z"), calendar: gmt), "a nightly pass that never ran is due")
-nightly.lastDocsPass = utc("2026-11-13T02:05:00Z")
-check(!nightly.isDocsPassDue(now: utc("2026-11-13T10:00:00Z"), calendar: gmt), "after tonight's pass, nothing is due until tomorrow")
-check(nightly.isDocsPassDue(now: utc("2026-11-14T02:00:30Z"), calendar: gmt), "the next night's slot makes it due again")
-nightly.lastDocsPass = utc("2026-11-10T02:00:00Z")
-expectEqual(nightly.lastSlot(before: utc("2026-11-13T01:00:00Z"), calendar: gmt), utc("2026-11-12T02:00:00Z"), "a slot missed while the Mac slept is caught up")
-let weekly = FreshnessSettings(docs: .weekly, hour: 9, weekday: 2, lastDocsPass: utc("2026-11-09T09:30:00Z"))
-check(!weekly.isDocsPassDue(now: utc("2026-11-13T10:00:00Z"), calendar: gmt), "a weekly pass waits a week")
-check(weekly.isDocsPassDue(now: utc("2026-11-16T09:01:00Z"), calendar: gmt), "the next Monday it's due")
-check(!FreshnessSettings().isDocsPassDue(now: .now), "with no schedule, nothing is ever due")
 let freshDefaults = checkSuite("fresh")
-var savedFreshness = FreshnessSettings(updatesCodeOnChange: true, docs: .weekly, askAboveTokens: 500_000)
+let savedFreshness = FreshnessSettings(checksLibrariesMonthly: true, lastLibraryCheck: utc("2026-11-01T09:00:00Z"))
 savedFreshness.save(freshDefaults)
-expectEqual(FreshnessSettings.load(freshDefaults), savedFreshness, "freshness settings save and reload")
+expectEqual(FreshnessSettings.load(freshDefaults), savedFreshness, "the library check's settings save and reload")
+freshDefaults.set(Data(#"{"updatesCodeOnChange":true,"quietInterval":5,"docs":"weekly","hour":2,"weekday":1,"askAboveTokens":150000,"updatesWhenClosed":true,"checksLibrariesMonthly":true}"#.utf8), forKey: FreshnessSettings.defaultsKey)
+let olderFreshness = FreshnessSettings.load(freshDefaults)
+check(olderFreshness.checksLibrariesMonthly && olderFreshness.lastLibraryCheck == nil, "settings from 0.11 keep the library check, and their update schedule is ignored")
 
-check(ChangeFilter.matters("/r/personal/a/src/x.ts", root: "/r"), "a code change matters")
-check(!ChangeFilter.matters("/r/graphify-out/graph.json", root: "/r"), "graphify's own output doesn't")
-check(!ChangeFilter.matters("/r/personal/a/node_modules/y/index.js", root: "/r"), "installed packages don't")
-check(!ChangeFilter.matters("/r/personal/a/.git/index", root: "/r") && !ChangeFilter.matters("/r/.DS_Store", root: "/r"), "git and hidden files don't")
-check(!ChangeFilter.matters("/elsewhere/a.ts", root: "/r"), "changes outside the root don't")
-expectEqual(QuietUpdateInterval.allCases.map(\.seconds), [3600, 6 * 3600, 12 * 3600, 24 * 3600], "quiet updates can be an hour, 6, 12 or 24 hours apart")
-expectEqual(FreshnessSettings().quietInterval, .hourly, "an hour apart unless chosen otherwise")
-let olderFreshness = try JSONDecoder().decode(FreshnessSettings.self, from: Data(#"{"updatesCodeOnChange":true}"#.utf8))
-check(olderFreshness.quietInterval == .hourly && olderFreshness.lastQuietStart == nil, "settings saved before the choice existed take the hour")
-let unknownInterval = try JSONDecoder().decode(FreshnessSettings.self, from: Data(#"{"updatesCodeOnChange":true,"quietInterval":5}"#.utf8))
-check(unknownInterval.updatesCodeOnChange && unknownInterval.quietInterval == .hourly, "an interval this version doesn't know falls back to the hour and keeps the rest")
-var dailyFreshness = FreshnessSettings(updatesCodeOnChange: true)
-dailyFreshness.quietInterval = .daily
-dailyFreshness.lastQuietStart = utc("2026-11-30T09:00:00Z")
-dailyFreshness.save(freshDefaults)
-expectEqual(FreshnessSettings.load(freshDefaults), dailyFreshness, "the chosen interval and the last quiet start survive a relaunch")
-
-let paceNow = utc("2026-11-30T12:00:00Z")
-func paceDue(changed: TimeInterval?, interval: QuietUpdateInterval = .hourly, lastStart: TimeInterval? = nil, graphWritten: TimeInterval? = nil,
-             lowPower: Bool = false, thermal: ProcessInfo.ThermalState = .nominal) -> Bool {
-    QuietUpdatePace.isDue(now: paceNow, changedAt: changed.map { paceNow.addingTimeInterval(-$0) }, interval: interval,
-                          lastStart: lastStart.map { paceNow.addingTimeInterval(-$0) }, graphWritten: graphWritten.map { paceNow.addingTimeInterval(-$0) },
-                          lowPowerMode: lowPower, thermalState: thermal)
-}
-check(!paceDue(changed: nil, graphWritten: 5 * 3600), "with no change, no quiet update")
-check(!paceDue(changed: 30, graphWritten: 5 * 3600), "a change waits a minute and a half for the edits to settle")
-check(paceDue(changed: 120, graphWritten: 5 * 3600), "then runs when the interval has passed")
-check(!paceDue(changed: 120, graphWritten: 30 * 60), "a graph written half an hour ago holds an hourly update")
-check(!paceDue(changed: 120, interval: .sixHours, lastStart: 5 * 3600, graphWritten: 8 * 3600), "a quiet update five hours ago holds a six-hourly one, though the graph is older")
-check(paceDue(changed: 120, interval: .sixHours, lastStart: 7 * 3600, graphWritten: 8 * 3600), "seven hours on, it runs")
-check(!paceDue(changed: 120, interval: .daily, lastStart: 30 * 3600, graphWritten: 2 * 3600), "a rebuild by hand two hours ago holds a daily update")
-check(!paceDue(changed: 120, graphWritten: 5 * 3600, lowPower: true), "Low Power Mode holds them")
-check(!paceDue(changed: 120, graphWritten: 5 * 3600, thermal: .serious), "so does a hot Mac")
-check(paceDue(changed: 120, thermal: .fair), "a graph never written, with no quiet update yet, doesn't hold one")
-expectEqual(QuietUpdatePace.nextAllowed(interval: .twelveHours, lastStart: utc("2026-11-30T01:00:00Z"), graphWritten: utc("2026-11-30T03:00:00Z")),
-            utc("2026-11-30T15:00:00Z"), "the next one is a full interval after the later of the two")
-expectEqual(QuietUpdatePace.sentence(next: paceNow.addingTimeInterval(-60), now: paceNow, calendar: gmt), "Next one when code changes",
-            "an interval that's passed waits only for a change")
-let laterToday = QuietUpdatePace.sentence(next: paceNow.addingTimeInterval(3600), now: paceNow, calendar: gmt)
-let tomorrow = QuietUpdatePace.sentence(next: paceNow.addingTimeInterval(20 * 3600), now: paceNow, calendar: gmt)
-check(laterToday.hasPrefix("Next one after ") && laterToday.hasSuffix(", if code changed") && laterToday.contains("1"), "a later time today names the time: \(laterToday)")
-check(tomorrow.contains("Tue") && !laterToday.contains("Mon"), "a time on another day names the day too: \(tomorrow)")
-
-let agentArguments = UpdateAgent.arguments(cli: "/Applications/Graphitree.app/Contents/MacOS/graphitree-cli", graphify: "/Users/a b/.local/bin/graphify", root: "/Users/a b/Documents/GitHub")!
+let agentArguments = UpdateAgent.arguments(cli: "/Applications/Graphitree.app/Contents/MacOS/graphitree-cli")
 let agentText = UpdateAgent.plist(arguments: agentArguments, home: "/Users/a b")
 let agentPlist = try PropertyListSerialization.propertyList(from: Data(agentText.utf8), format: nil) as? [String: Any]
 expectEqual(agentPlist?["Label"] as? String, UpdateAgent.label, "the background job is a valid property list")
-expectEqual(agentPlist?["ProgramArguments"] as? [String], ["/Applications/Graphitree.app/Contents/MacOS/graphitree-cli", "background", "--update", "/Users/a b/Documents/GitHub"], "the job runs Graphitree's command itself, so macOS asks about Documents for it and not for the shell")
-expectEqual(UpdateAgent.arguments(cli: "/x/graphitree-cli", graphify: nil, root: nil), ["/x/graphitree-cli", "background"], "backups alone run without an update")
-let shellOnly = UpdateAgent.arguments(cli: nil, graphify: "/Users/a b/.local/bin/graphify", root: "/Users/a b/Documents/GitHub")
-check(shellOnly?.last?.hasPrefix("pgrep -f 'graphify (update|extract|label)' >/dev/null ||") == true && shellOnly?.last?.hasSuffix("update '/Users/a b/Documents/GitHub'") == true, "without the command line, the job updates through the shell, waiting for a busy graphify and quoting paths with spaces")
-check(UpdateAgent.arguments(cli: nil, graphify: nil, root: nil) == nil, "with nothing to do there's no job")
+expectEqual(agentPlist?["ProgramArguments"] as? [String], ["/Applications/Graphitree.app/Contents/MacOS/graphitree-cli", "background"], "the job runs Graphitree's command itself, so macOS asks about Documents for it and not for the shell")
 expectEqual(agentPlist?["StartInterval"] as? Int, UpdateAgent.interval, "the job runs every few hours")
 let jobHome = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-agent-\(UUID().uuidString)").path
 try FileManager.default.createDirectory(atPath: jobHome + "/Library/LaunchAgents", withIntermediateDirectories: true)
 try agentText.write(to: UpdateAgent.plistURL(home: jobHome), atomically: true, encoding: .utf8)
 expectEqual(UpdateAgent.installedArguments(home: jobHome), agentArguments, "the installed job's arguments read back")
-expectEqual(UpdateAgent.installedRoot(home: jobHome), "/Users/a b/Documents/GitHub", "and so does the root it updates")
-try UpdateAgent.plist(arguments: shellOnly!, home: jobHome).write(to: UpdateAgent.plistURL(home: jobHome), atomically: true, encoding: .utf8)
-expectEqual(UpdateAgent.installedRoot(home: jobHome), "/Users/a b/Documents/GitHub", "an older shell job's root reads back from its command")
 try? FileManager.default.removeItem(atPath: jobHome)
-
-// The watcher reports real file changes.
-let watchedRoot = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-watch-\(UUID().uuidString)")
-try FileManager.default.createDirectory(at: watchedRoot.appendingPathComponent("personal/app"), withIntermediateDirectories: true)
-let sawChange = DispatchSemaphore(value: 0)
-let changeLock = NSLock()
-var changedPaths: [String] = []
-let watcher = FolderWatcher(root: watchedRoot.path, latency: 0.5) { paths in
-    changeLock.lock()
-    changedPaths += paths
-    changeLock.unlock()
-    if paths.contains(where: { ChangeFilter.matters($0, root: watchedRoot.path) }) { sawChange.signal() }
-}
-Thread.sleep(forTimeInterval: 1)
-try "export const b = 2\n".write(to: watchedRoot.appendingPathComponent("personal/app/b.ts"), atomically: true, encoding: .utf8)
-let watchResult = sawChange.wait(timeout: .now() + 15)
-if watchResult != .success { changeLock.lock(); print("watcher saw:", changedPaths.prefix(5), "root:", watchedRoot.path); changeLock.unlock() }
-check(watchResult == .success, "the watcher notices a code change")
-watcher.stop()
-try? FileManager.default.removeItem(at: watchedRoot)
-
-// The probe runs graphify's own code, so it's checked against the installed graphify.
-let graphifyLauncher = FileManager.default.homeDirectoryForCurrentUser.path + "/.local/bin/graphify"
-if let head = try? String(contentsOfFile: graphifyLauncher, encoding: .utf8).split(separator: "\n").first, head.hasPrefix("#!") {
-    let python = String(head.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-    let probeRoot = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-probe-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: probeRoot.appendingPathComponent("notes"), withIntermediateDirectories: true)
-    try String(repeating: "A design note about toasts and drawers. ", count: 200).write(to: probeRoot.appendingPathComponent("notes/design.md"), atomically: true, encoding: .utf8)
-    try "export const a = 1\n".write(to: probeRoot.appendingPathComponent("notes/a.ts"), atomically: true, encoding: .utf8)
-    do {
-        let probed = try DocsEstimator.run(python: python, root: probeRoot.path, outDirectory: probeRoot.appendingPathComponent("graphify-out"))
-        expectEqual(probed.files.map { ($0.path as NSString).lastPathComponent }, ["design.md"], "graphify's own rules pick the doc, not the code")
-        check(probed.code == 1 && probed.chunks == 1 && probed.contentTokens > 1_000, "the probe counts code, chunks and tokens")
-    } catch {
-        check(false, "the docs probe runs on the installed graphify: \(error.localizedDescription)")
-    }
-    try? FileManager.default.removeItem(at: probeRoot)
-}
 
 // MARK: - Picks, the command line and MCP
 
@@ -1283,7 +1014,7 @@ let sessionLines: [[String: Any]] = [
     ["type": "user", "timestamp": "2026-11-10T10:01:00.000Z", "cwd": "/r/personal/shop", "message": ["role": "user", "content": "<task-notification>done</task-notification>"]],
     ["type": "user", "timestamp": "2026-11-10T10:02:00.000Z", "cwd": "/r/work/portal", "message": ["role": "user", "content": [["type": "text", "text": "Use Supabase for this one."]]]],
     ["type": "assistant", "timestamp": "2026-11-10T10:03:00.000Z", "cwd": "/r/work/portal", "message": ["role": "assistant", "content": [
-        ["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "cd /r && graphify query \"where are payments handled\" --graph graphify-out/graph.json"]],
+        ["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "cd /r && graphitree ask \"where are payments handled\" --graph work"]],
     ]]],
     ["type": "user", "timestamp": "2026-11-10T10:03:05.000Z", "cwd": "/r/work/portal", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t1", "content": "Graph: x (10 nodes) | 0 nodes found"]]]],
     ["type": "assistant", "timestamp": "2026-11-10T10:04:00.000Z", "cwd": "/r/personal/shop", "message": ["role": "assistant", "content": [
@@ -1298,13 +1029,13 @@ let sessionText = try sessionLines.map { String(decoding: try JSONSerialization.
 try sessionText.write(to: sessionFolder.appendingPathComponent("-Users-a-GitHub/s1.jsonl"), atomically: true, encoding: .utf8)
 let sessions = SessionReader.scan(folder: sessionFolder, since: utc("2026-11-01T00:00:00Z"))
 expectEqual(sessions.messages.map(\.text).sorted(), ["Please explain changes in plain language, not jargon.", "Use Supabase for this one."], "only the person's own typed messages are kept, in range")
-expectEqual(sessions.questions.map(\.kind), ["pick", "query"], "graph questions from graphify and graphitree are found, newest first")
-expectEqual(sessions.questions.first { $0.kind == "query" }?.found, 0, "an empty graph answer is noticed")
+expectEqual(sessions.questions.map(\.kind), ["pick", "ask"], "graph questions are found, newest first")
+expectEqual(sessions.questions.first { $0.kind == "ask" }?.found, 0, "an empty graph answer is noticed")
 expectEqual(sessions.questions.first { $0.kind == "pick" }?.found, 0, "a missing pick is noticed")
 expectEqual(Set(sessions.installs.map(\.name)), ["sonner", "zod", "@types/node"], "packages are read without versions, flags, the next line or global installs")
 expectEqual(SessionReader.question(in: "graphitree ask \"render a map\" --all")?.question, "render a map", "a graphitree question drops its options")
 expectEqual(SessionReader.packages(in: "uv add httpx[http2] 'pydantic>=2'"), ["httpx", "pydantic"], "Python extras and versions are dropped")
-expectEqual(SessionReader.foundCount(in: "Graph: x | 191 nodes found"), 191, "graphify's node count is read")
+expectEqual(SessionReader.foundCount(in: "Graph: x | 191 nodes found"), 191, "the number of nodes in an older answer is read")
 
 let usageURL = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-usage-\(UUID().uuidString).jsonl")
 var loggingTools = GraphitreeTools(source: sceneWorkspace.source, cwd: "/r/personal/shop")
@@ -1361,10 +1092,6 @@ try FileManager.default.createDirectory(at: oldPlaybookFolder, withIntermediateD
 try #"{"version":1,"libraries":[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","name":"Sonner","url":"","task":"","purpose":"","useWhen":"","avoidWhen":"","install":"","platforms":"","health":"","verified":false,"drafted":false,"notes":""}],"stack":{},"habits":{}}"#.write(to: oldPlaybookFolder.appendingPathComponent(PlaybookFile.jsonName), atomically: true, encoding: .utf8)
 expectEqual(PlaybookFile.load(from: oldPlaybookFolder).libraries.map(\.name), ["Sonner"], "a playbook saved before folder stacks still loads")
 try? FileManager.default.removeItem(at: oldPlaybookFolder)
-let oldFreshness = checkSuite("oldfresh")
-oldFreshness.set(Data(#"{"docs":"nightly","hour":3}"#.utf8), forKey: FreshnessSettings.defaultsKey)
-let loadedFreshness = FreshnessSettings.load(oldFreshness)
-check(loadedFreshness.docs == .nightly && loadedFreshness.hour == 3 && !loadedFreshness.checksLibrariesMonthly && loadedFreshness.askAboveTokens == 150_000, "settings saved by an older version keep their values and gain defaults")
 check(FreshnessSettings(checksLibrariesMonthly: true).isLibraryCheckDue(now: .now) && !FreshnessSettings(checksLibrariesMonthly: true, lastLibraryCheck: .now).isLibraryCheckDue(now: .now), "the library check is due a month after the last one")
 
 // MARK: - Orphaned rules and single repos
@@ -1375,7 +1102,7 @@ try singleRepoGraphChecks()
 // MARK: - Application Support
 
 let supportFolder = AppSupport.root.appendingPathComponent(AppSupport.folderName).path + "/"
-let keptInSupport = [UsageLog.url, DocsRunLog.url, PlaybookBackup.mirrorFolder(for: "https://github.com/me/graphitree-playbook.git"), ChatStore.url(for: URL(fileURLWithPath: "/g/graphify-out")), try GraphIndex.defaultCacheDirectory()]
+let keptInSupport = [UsageLog.url, PlaybookBackup.mirrorFolder(for: "https://github.com/me/graphitree-playbook.git"), ChatStore.url(for: URL(fileURLWithPath: "/g/graphify-out")), AppSupport.indexes]
 check(keptInSupport.allSatisfy { $0.path.hasPrefix(supportFolder) }, "everything the app keeps in Application Support is in Graphitree's folder there")
 
 // MARK: - Arrange and back up
@@ -1384,8 +1111,6 @@ try arrangeChecks()
 try backupContentsChecks()
 try backgroundAndRestoreChecks()
 try moveChecks()
-try memoryChecks()
-try memoryMoveChecks()
 try seedChecks()
 
 // MARK: - Workflow
@@ -1434,10 +1159,7 @@ try toolChangeChecks()
 // MARK: - Uninstall
 
 try uninstallChecks()
-
-// MARK: - Getting graphify
-
-try graphifySetupChecks()
+try graphifyMentionChecks()
 
 // MARK: - Playbook lab
 

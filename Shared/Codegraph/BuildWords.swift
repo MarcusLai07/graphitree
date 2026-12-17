@@ -130,6 +130,27 @@ enum BuildWords {
     }
 }
 
+extension BuildWords {
+    /// What the map says while it's empty and nothing is being indexed, and whether a refresh could help.
+    static func emptyMap(_ projects: [ProjectStatus], hiddenItems: Int, root: String) -> (title: String, detail: String, canRefresh: Bool) {
+        let failed = projects.filter { $0.state == .failed }.count
+        if projects.isEmpty { return ("Nothing is indexed yet", "A refresh looks for your projects in \(root).", true) }
+        if failed > 0 { return ("Your projects couldn't be indexed", "\(failed) of \(projects.count) went wrong. Build says why for each.", true) }
+        if projects.allSatisfy({ $0.state == .noCode }) { return ("No code found", "codegraph found nothing it can read in \(root). Build lists each project.", false) }
+        if hiddenItems > 0 { return ("Nothing to show", "Your projects are indexed, and everything in them is hidden by your cleanup. Build lists each project.", false) }
+        return ("Nothing to show", "Your projects are indexed, and codegraph found nothing in them to draw. Build lists each project.", false)
+    }
+
+    static let itemGone = "That isn't in the index any more. Its code has changed, or its project was left out."
+
+    /// When every project was last up to date: the date of the one that's furthest behind. One that
+    /// can't be refreshed says so in Build, and isn't counted here.
+    static func refreshedAt(_ projects: [ProjectStatus]) -> Date? {
+        let ready = projects.filter { $0.state == .ready }.compactMap(\.indexedAt)
+        return (ready.isEmpty ? projects.compactMap(\.indexedAt) : ready).min()
+    }
+}
+
 /// What the move screen says: its steps, what it did, and what's left for the person to do.
 enum MoveWords {
     struct StepLine: Equatable {
@@ -170,10 +191,21 @@ enum MoveWords {
     // MARK: What it did
 
     struct Part: Equatable {
-        enum Kind { case moved, lost, notNeeded, leftBehind, problems }
+        enum Kind { case moved, lost, waiting, notNeeded, leftBehind, problems }
         struct Line: Equatable { var what: String; var detail: String? }
         var kind: Kind
         var lines: [Line]
+    }
+
+    static func title(of kind: Part.Kind) -> String {
+        switch kind {
+        case .moved: "What moved"
+        case .lost: "Couldn't be carried over"
+        case .waiting: "Waiting for a project"
+        case .notNeeded: "No longer needed"
+        case .leftBehind: "Stayed behind in \(DataFolder.oldName)"
+        case .problems: "To look at"
+        }
     }
 
     /// The report in parts, without the empty ones.
@@ -190,9 +222,10 @@ enum MoveWords {
         return [
             Part(kind: .moved, lines: moved),
             Part(kind: .lost, lines: lines(report.lost)),
+            Part(kind: .waiting, lines: lines(report.waiting.map(\.inWords))),
             Part(kind: .notNeeded, lines: lines(report.notNeeded)),
             Part(kind: .leftBehind, lines: lines(report.leftBehind)),
-            Part(kind: .problems, lines: lines(report.problems)),
+            Part(kind: .problems, lines: lines(report.problems + report.unfinished)),
         ].filter { !$0.lines.isEmpty }
     }
 
@@ -213,6 +246,15 @@ enum MoveWords {
         let made = max(0, count - problems)
         if made == 0 { return "No change was made." }
         return made == count ? "\(count) change\(count == 1 ? "" : "s") made." : "\(made) of \(count) changes made."
+    }
+
+    // MARK: After the move
+
+    /// Says what was changed in the old folder since the move, and how to have it here.
+    static func changedInOldFolder(_ what: [String], old: String, new: String) -> String {
+        let name = (new as NSString).lastPathComponent
+        return "Since Graphitree's files moved out of \(old), these changed there: \(what.joined(separator: ", ")). Graphitree uses \(new), so it doesn't have those changes.\n\n"
+            + "To have them here, quit Graphitree, rename \(name), and open Graphitree again. It then moves the old files once more. What you changed since the move stays in the folder you renamed."
     }
 
     // MARK: Removing graphify

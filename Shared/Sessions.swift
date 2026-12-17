@@ -12,11 +12,11 @@ struct SessionMessage: Equatable, Sendable {
     let text: String
 }
 
-/// A question an AI tool asked the graph, from `graphify query` or `graphitree` in a session.
+/// A question an AI tool asked the graph, from the `graphitree` command in a session.
 struct GraphQuestion: Equatable, Sendable {
     let date: Date
     let cwd: String
-    /// `query`, `pick`, `ask` or `affected`.
+    /// `pick`, `ask` or `affected`.
     let kind: String
     let question: String
     /// Nodes or picks that came back. Nil when the answer wasn't found in the transcript.
@@ -67,7 +67,7 @@ enum SessionReader {
         ClaudeTranscripts.forEachLine(of: file) { buffer, length in
             let isUser = has("\"type\":\"user\"", buffer, length)
             let isTool = !isUser && has("\"tool_use\"", buffer, length) && has("\"Bash\"", buffer, length)
-                && (has("graphify", buffer, length) || has(CommandLineTool.commandName, buffer, length) || has("install", buffer, length) || has(" add ", buffer, length))
+                && (has(CommandLineTool.commandName, buffer, length) || has("install", buffer, length) || has(" add ", buffer, length))
             guard isUser || isTool else { return true }
             if isUser, has("\"tool_result\"", buffer, length) {
                 // A tool's answer only matters when it answers a pending graph question.
@@ -124,24 +124,21 @@ enum SessionReader {
         return (content as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
     }
 
-    /// What an answer says it found: `graphify query` in older sessions, or the `graphitree` command.
+    /// How much an answer says it found. Before 0.12 it was a number of nodes.
     static func foundCount(in output: String) -> Int {
-        if let range = output.range(of: #"(\d+) nodes? found"#, options: .regularExpression) {
-            return Int(output[range].split(separator: " ").first ?? "") ?? 0
+        var answer = Substring(output.trimmingCharacters(in: .whitespacesAndNewlines))
+        if answer.hasPrefix(Answers.oldIndex), let gap = answer.range(of: "\n\n") { answer = answer[gap.upperBound...] }
+        // Only its first line says how it went. The rest can be code, with any words in it.
+        let start = answer.prefix { !$0.isNewline }
+        if let range = start.range(of: #"(\d+) nodes? found"#, options: .regularExpression) {
+            return Int(start[range].split(separator: " ").first ?? "") ?? 0
         }
         let empty = ["no pick for", "Nothing matched", "No matching", "No relevant code found", "Nothing called ", "has a name or a path like that"]
-        if empty.contains(where: output.contains) { return 0 }
-        return output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 1
+        return start.isEmpty || empty.contains(where: start.contains) ? 0 : 1
     }
 
-    /// The question in a `graphify query "…"` or `graphitree pick|ask|affected …` command.
+    /// The question in a `graphitree pick|ask|affected …` command.
     static func question(in command: String) -> (kind: String, question: String)? {
-        if let range = command.range(of: #"graphify query\s+"([^"]+)""#, options: .regularExpression) {
-            let part = command[range]
-            if let open = part.firstIndex(of: "\"") {
-                return ("query", String(part[part.index(after: open)...].dropLast()))
-            }
-        }
         if let range = command.range(of: #"\#(CommandLineTool.commandName)\s+(pick|ask|affected)\s+[^|;&\n]+"#, options: .regularExpression) {
             let words = command[range].split(separator: " ", maxSplits: 2).map(String.init)
             guard words.count == 3 else { return nil }
@@ -284,7 +281,7 @@ struct UsageInsights: Equatable, Sendable {
         }
 
         let graphEvents = events.filter { $0.tool == "ask" || $0.tool == "affected" }
-        let graphFromSessions = sessions.questions.filter { $0.kind == "query" || $0.kind == "ask" || $0.kind == "affected" }
+        let graphFromSessions = sessions.questions.filter { $0.kind == "ask" || $0.kind == "affected" }
         insights.questions = graphEvents.count + graphFromSessions.count
 
         var empty: [(Date, String)] = graphEvents.filter { $0.found == 0 }.map { ($0.date, $0.query) }

@@ -14,7 +14,7 @@ func movedProjectChecks() throws {
     let root = made.root.path, out = made.out
     bench.standIn.code[made.at("work/shop")]?.items.append(("function", "legacyTotal", "src/cart/cart.ts", 30))
     let round = RefreshRound(source: made.source, program: bench.standIn.program, cacheDirectory: bench.cache, locks: bench.locks)
-    func arrangement() -> Arrangement { BackupJob.arrangement(outDirectory: out, graph: nil) }
+    func arrangement() -> Arrangement { BackupJob.arrangement(outDirectory: out) }
     func projects() -> [String] { (try? bench.combined().projectStatuses().map(\.project)) ?? [] }
     func leftOut() -> LeftOut { (try? LeftOut.now(for: made.source)) ?? LeftOut(lines: []) }
 
@@ -48,7 +48,16 @@ func movedProjectChecks() throws {
     // MARK: Moving it
 
     bench.standIn.code[made.at("home/shop")] = bench.standIn.code[made.at("work/shop")]
+    // Two decisions from before 0.12 wait for a project, one of them for this one.
+    func report(_ name: String, _ path: String) -> DataMove.Report {
+        var report = DataMove.Report()
+        report.waiting = [.init(entry: "r90", project: name, decision: "Hide \"a\" in \(name)/src/a.ts"), .init(entry: "r91", project: "work/shopping", decision: "Hide \"b\" in work/shopping/b.ts")]
+        report.waitingItems = ["a": OldItem(path: "\(path)/src/a.ts", label: "a()"), "b": OldItem(path: "work/shopping/b.ts", label: "b()"), "top": OldItem(path: "\(root)/\(path)/c.ts", label: "c()")]
+        return report
+    }
+    try JSONEncoder().encode(report("work/shop", "work/shop")).write(to: out.appendingPathComponent(DataMove.reportName))
     let move = try FolderMoves.perform(request, root: root, outDirectory: out, arrangement: arrangement())
+    expectEqual(DataMove.savedReport(in: out), report("home/shop", "home/shop"), "a decision that waits for a project follows it too")
     let after = try decisions(in: out)
     func has(_ test: (CurationEntry) -> Bool) -> Bool { after.active.contains(where: test) }
     check(has { $0.node == "home/shop|src/cart/cart.ts|function|legacyTotal" && $0.note == "legacyTotal" }, "decisions follow a project that moves")
@@ -120,7 +129,7 @@ func leavingProjectsOutChecks() throws {
     defer { try? FileManager.default.removeItem(at: base) }
     let bench = try AnswerBench(base), made = bench.made
     let round = RefreshRound(source: made.source, program: bench.standIn.program, cacheDirectory: bench.cache, locks: bench.locks)
-    func arrangement() -> Arrangement { BackupJob.arrangement(outDirectory: made.out, graph: nil) }
+    func arrangement() -> Arrangement { BackupJob.arrangement(outDirectory: made.out) }
     func projects() -> [String] { (try? bench.combined().projectStatuses().map(\.project)) ?? [] }
     func hasIndex(_ project: String) -> Bool { FileManager.default.fileExists(atPath: made.at(project) + "/.graphitree") }
     /// Changes something in Arrange, from how it opened, and saves it.
@@ -214,8 +223,8 @@ func leavingProjectsOutChecks() throws {
     try made.worktree("work/shop-fix", of: "work/shop")
     let withWorktree = arrangement()
     check(withWorktree.placement(of: "work/shop-fix").isLeftOut, "a worktree is left out by itself")
-    let workLeftOut = ProjectPlaces(source: made.source, leftOut: LeftOut(lines: [LeftOut.whole("work")])).leftOutProjects()
-    check(workLeftOut.contains("work/till") && !workLeftOut.contains("work/shop-fix"), "and keeps its index, which answers inside it, when its folder is left out")
+    let bothLeftOut = ProjectPlaces(source: made.source, leftOut: LeftOut(lines: [LeftOut.whole("work/till"), LeftOut.whole("work/shop-fix")])).leftOutProjects()
+    check(bothLeftOut.contains("work/till") && !bothLeftOut.contains("work/shop-fix"), "and keeps its index, which answers inside it, while its repo's own project isn't left out")
     check(!withWorktree.leftOutChanges.add.contains { $0.project == "work/shop-fix" }, "so it isn't on the list, where Put Back would do nothing")
 
     // MARK: The starters and skills that go by the labels

@@ -3,7 +3,6 @@ import Foundation
 struct GraphEntry: Identifiable, Hashable, Sendable {
     let name: String
     let outDirectory: URL
-    let modifiedAt: Date
 
     var id: String { outDirectory.path }
 }
@@ -14,7 +13,7 @@ enum GraphCatalog {
     static func mapped(_ roots: [String], excluding known: Set<String>) -> [GraphEntry] {
         roots.compactMap { root in
             guard let out = DataFolder.inside(URL(fileURLWithPath: root, isDirectory: true)), !known.contains(out.standardizedFileURL.path) else { return nil }
-            return entry((root as NSString).lastPathComponent, out)
+            return GraphEntry(name: (root as NSString).lastPathComponent, outDirectory: out)
         }
     }
 
@@ -27,7 +26,7 @@ enum GraphCatalog {
             guard depth <= maxDepth else { return }
             if let out = DataFolder.inside(directory) {
                 let path = directory.standardizedFileURL.path
-                found.append(entry(path == rootPath ? "Machine-wide" : String(path.dropFirst(rootPath.count + 1)), out))
+                found.append(GraphEntry(name: path == rootPath ? "Machine-wide" : String(path.dropFirst(rootPath.count + 1)), outDirectory: out))
             }
             let children = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
             for child in children {
@@ -43,13 +42,5 @@ enum GraphCatalog {
             if ($0.name == "Machine-wide") != ($1.name == "Machine-wide") { return $0.name == "Machine-wide" }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
-    }
-
-    private static func entry(_ name: String, _ out: URL) -> GraphEntry {
-        // The graph's own date while there is one.
-        let dates = ["graph.json", ""].lazy.compactMap { file in
-            (try? FileManager.default.attributesOfItem(atPath: out.appendingPathComponent(file).path))?[.modificationDate] as? Date
-        }
-        return GraphEntry(name: name, outDirectory: out, modifiedAt: dates.first ?? .distantPast)
     }
 }

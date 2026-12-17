@@ -109,28 +109,13 @@ enum BackupJob {
         defaults?.dictionary(forKey: confirmedLoginsKey) as? [String: String] ?? [:]
     }
 
-    /// Nodes per project, counted from graph.json.
-    static func nodeCounts(_ graph: [String: Any], labels: [FolderLabel]) -> [String: Int] {
-        let groups = Set(labels.filter(\.holdsProjects).map(\.path))
-        var sizes: [String: Int] = [:]
-        for node in graph["nodes"] as? [[String: Any]] ?? [] {
-            guard let file = node["source_file"] as? String, !file.isEmpty else { continue }
-            sizes[SourcePath.project(of: file, groups: groups), default: 0] += 1
-        }
-        return sizes
-    }
-
     /// The arrangement as saved, with the projects on disk now. Reads no index, so it works while
-    /// Graphitree is closed. `graph` is only there for the graphs that are still cut from
-    /// graph.json, which count nodes.
-    static func arrangement(outDirectory: URL, graph: [String: Any]?, scan givenScan: FolderScanResult? = nil, nodes givenNodes: [String: Int]? = nil) -> Arrangement {
+    /// Graphitree is closed. `nodes` is how many items each project has, where that's shown.
+    static func arrangement(outDirectory: URL, scan givenScan: FolderScanResult? = nil, nodes: [String: Int] = [:]) -> Arrangement {
         let source = GraphSource(outDirectory: outDirectory)
-        var scan = givenScan ?? FolderScan.scan(root: source.rootPath)
-        // What Graphitree and graphify made isn't a project. graphify read it as one, so its graphs have it.
-        if graph == nil { scan.folders.removeAll { DataFolder.isOwnName($0.path) || [MemoryCopy.graphFolder, PlaybookFile.graphFolder].contains($0.path) } }
+        let scan = givenScan ?? FolderScan.scan(root: source.rootPath)
         let map = FolderFile.load(from: outDirectory)
         let labels = FolderScan.labels(saved: map, scan: scan)
-        let nodes = givenNodes ?? graph.map { nodeCounts($0, labels: labels) } ?? [:]
         let projects = ArrangeProjects.list(root: source.rootPath, scan: scan, labels: labels, nodes: nodes)
         let graphs = GraphPlans.load(from: outDirectory).map { GraphPlans.following(labels, $0) }
         return Arrangement(map: map ?? FolderMap(folders: labels), labels: labels, graphs: graphs, projects: projects, leftOut: (try? LeftOut.now(for: source)) ?? LeftOut(lines: []))
@@ -205,7 +190,7 @@ enum BackupJob {
             return plans.filter { !options.ifDue || $0.backup.when != .manual }.map { Line(graph: $0.name, message: "Skipped. \(BackupContents.notMoved(outDirectory)) Move them in Graphitree, and backups go on from there.") }
         }
 
-        lazy var arrangement = arrangement(outDirectory: outDirectory, graph: nil)
+        lazy var arrangement = arrangement(outDirectory: outDirectory)
         if options.ifDue {
             let records = BackupStore.records(in: store)
             plans = plans.filter { plan in
@@ -256,7 +241,9 @@ enum BackupJob {
                     message: BackupMessages.defaultMessage(graph: current, decisions: bundle.decisions, now: now),
                     store: store, createRepo: !options.ifDue, ranFrom: options.ranFrom, log: { log("  " + $0) }
                 )
-                lines.append(Line(graph: current.name, message: outcome.message))
+                // One can drop out of a backup by itself, as when the only folder of its name has gone.
+                let untold = bundle.untold.isEmpty ? "" : " \(BackupMessages.untold(bundle.untold.count))."
+                lines.append(Line(graph: current.name, message: outcome.message + untold))
             } catch is BackupBusy {
                 lines.append(Line(graph: current.name, message: "Skipped: another backup is running."))
             } catch {
@@ -348,8 +335,12 @@ enum BackupRestore {
     struct Decisions: Sendable {
         var rules: [Rule] = []
         var leftOut: [LeftOut.Line] = []
+        /// What Arrange had left out in a backup from before 0.12, which had that only with the labels.
+        var leftOutByLabels: [LeftOut.Line] = []
         var map: FolderMap?
         var graphs: [GraphPlan] = []
+        /// Only a home graph's backup from before 0.12 has one.
+        var playbook: Playbook?
         /// Whether the folder it's from had more graphs than this one.
         var isOneOfSeveral = false
         /// What can't come back, in words.
@@ -358,7 +349,7 @@ enum BackupRestore {
         var notNeeded: [String] = []
     }
 
-    /// Reads a fetched backup. One from before 0.12 names items by graphify's ids, which the graph in
+    /// Reads a fetched backup. One from before 0.12 names items by the old graph's ids, which the graph in
     /// it can still turn into the new ones. `index` is only opened for those.
     static func decisions(from folder: URL, index: @autoclosure () throws -> GraphIndex) throws -> Decisions {
         var found = Decisions()
@@ -372,7 +363,11 @@ enum BackupRestore {
         }
         found.map = read(FolderFile.fileName) { _ in FolderFile.load(from: folder) }
         found.graphs = read(GraphPlans.fileName) { _ in GraphPlans.load(from: folder) } ?? []
+        found.playbook = read(PlaybookFile.jsonName) { _ in PlaybookFile.isUnreadable(in: folder) ? nil : PlaybookFile.load(from: folder) }
         found.leftOut = read(LeftOut.fileName) { try JSONDecoder().decode(LeftOut.self, from: Data(contentsOf: $0)).lines } ?? []
+        if !FileManager.default.fileExists(atPath: url(LeftOut.fileName).path), let map = found.map {
+            found.leftOutByLabels = (map.folders.filter { !$0.isIncluded }.map(\.path) + map.placement.filter(\.value.isLeftOut).keys).sorted().map(LeftOut.whole)
+        }
         found.isOneOfSeveral = read(BackupContents.readmeName) { try String(contentsOf: $0, encoding: .utf8) }?.contains(BackupContents.severalMark) == true
 
         guard let log = read(BackupContents.rulesName, { try CurationLog(url: $0) }) else { return found }
@@ -381,7 +376,7 @@ enum BackupRestore {
         if isOld {
             let carried = try CarriedDecisions.carry(log, old: oldItems(in: url("graph")), index: index(), now: .now)
             entries += carried.add
-            found.lost += carried.lost
+            found.lost += carried.lost + carried.waiting.map(\.inWords)
             found.notNeeded += carried.notNeeded
         }
         for entry in RuleSet(entries: entries).active {
@@ -390,10 +385,7 @@ enum BackupRestore {
                 found.rules.append(Rule(action: action, at: entry.at))
             } else if !isOld {
                 // The move couldn't match these either, so there's no graph left to ask.
-                switch action {
-                case .hideNode, .rejectLink: found.lost.append("\(entry.inWords): only the old graph knew where it was")
-                default: found.notNeeded.append("\(entry.inWords): the new index has nothing like it")
-                }
+                found.lost.append("\(entry.inWords): only the old graph knew where it was")
             }
         }
         let undone = Set(entries.compactMap { $0.op == CurationEntry.Op.revoke ? $0.rule : nil })
@@ -402,7 +394,7 @@ enum BackupRestore {
         return found
     }
 
-    /// What graphify knew, from the parts an old backup has its graph in.
+    /// What the old graph knew, from the parts an old backup has it in.
     private static func oldItems(in folder: URL) -> [String: OldItem] {
         var items: [String: OldItem] = [:]
         let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)
@@ -430,6 +422,7 @@ enum BackupRestore {
         var leftOut = 0
         var labels = Setting.none
         var graphs = Setting.none
+        var playbook = Setting.none
         /// Whether some folders can be in no restored graph.
         var hasRest = false
         var lost: [String] = []
@@ -441,12 +434,13 @@ enum BackupRestore {
             let counts = [(rules, "cleanup decision"), (leftOut, "left-out path")].filter { $0.0 > 0 }.map { counted($0.0, $0.1) }
             if !counts.isEmpty {
                 lines.append("Added \(counts.joined(separator: " and ")).")
-            } else if labels != .taken, graphs != .taken {
+            } else if labels != .taken, graphs != .taken, playbook != .taken {
                 lines.append(lost.isEmpty ? "Everything in it was here already." : "Nothing was added.")
             }
             for (name, setting) in [("Folder labels", labels), ("Separate graphs", graphs)] where setting != .none {
                 lines.append("\(name): \(setting == .taken ? "taken from the backup" : "yours stay as they were").")
             }
+            if playbook != .none { lines.append("Your Playbook: \(playbook == .taken ? "taken from the backup." : "yours stays as it was. The backup's isn't restored.")") }
             if hasRest { lines.append("Folders that aren't in the backup go in a graph called \(restName), which isn't backed up.") }
             return lines
         }
@@ -484,10 +478,17 @@ enum BackupRestore {
             }
         }
 
+        if let playbook = backups.compactMap(\.playbook).first(where: { !$0.isEmpty }) {
+            added.playbook = !PlaybookFile.isUnreadable(in: folder) && PlaybookFile.load(from: folder).isEmpty ? .taken : .kept
+            if added.playbook == .taken { try PlaybookFile.save(playbook, to: folder, now: now) }
+        }
+
         // Asked again, because the labels say which folders hold projects.
         let source = GraphSource(outDirectory: folder)
         let here = try LeftOut.now(for: source).lines
-        let lines = unique(backups.flatMap(\.leftOut)).filter { !here.contains($0) }
+        // Where your labels stay, so does what they leave in.
+        let byLabels = added.labels == .taken ? backups.flatMap(\.leftOutByLabels) : []
+        let lines = unique(backups.flatMap(\.leftOut) + byLabels).filter { !here.contains($0) }
         _ = try LeftOut.change(in: source, adding: lines)
         added.leftOut = lines.count
 
@@ -531,7 +532,7 @@ enum BackupRestore {
 }
 
 private extension CurationEntry.Op {
-    static let known: Set<String> = [hidePath, hideNode, hideConfigLabel, rejectEdges, rejectEdge, keep, revoke]
+    static let known: Set<String> = old.union([hidePath, hideNode, rejectEdge, keep, revoke])
 }
 
 extension CurationAction {
@@ -545,12 +546,6 @@ extension CurationAction {
         case CurationEntry.Op.hideNode:
             guard let node = entry.node else { return nil }
             self = .hideNode(id: node, label: note)
-        case CurationEntry.Op.hideConfigLabel:
-            guard let label = entry.label else { return nil }
-            self = .hideConfigLabel(key: label)
-        case CurationEntry.Op.rejectEdges:
-            guard let target = entry.target else { return nil }
-            self = .rejectCrossLinks(node: target, label: note)
         case CurationEntry.Op.rejectEdge:
             guard let source = entry.source, let target = entry.target, let relation = entry.relation else { return nil }
             self = .rejectLink(source: source, target: target, relation: relation, note: note)
@@ -567,22 +562,19 @@ extension CurationAction {
         switch self {
         case .hidePath(let glob, _): return .hidePath(glob: glob, note: "")
         case .hideNode(let id, _): return .hideNode(id: id, label: "")
-        case .hideConfigLabel: return self
-        case .rejectCrossLinks(let node, _): return .rejectCrossLinks(node: node, label: "")
         case .rejectLink(let source, let target, let relation, _): return .rejectLink(source: min(source, target), target: max(source, target), relation: relation, note: "")
         case .keep(let finding, _): return .keep(findingID: finding, note: "")
         }
     }
 
-    /// Whether it's about something the new index can have. Its ids are made of parts, and graphify's
-    /// aren't.
+    /// Whether it's about something the index can have. Its ids are made of parts, and the ones from
+    /// before 0.12 aren't.
     var fitsNewIndex: Bool {
         switch self {
         case .hidePath: return true
         case .hideNode(let id, _): return id.contains("|")
         case .rejectLink(let source, let target, _, _): return source.contains("|") && target.contains("|")
         case .keep(let finding, _): return ["generated:", "duplicate:"].contains(where: finding.hasPrefix)
-        case .hideConfigLabel, .rejectCrossLinks: return false
         }
     }
 }

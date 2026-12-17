@@ -21,7 +21,7 @@ enum UninstallCommand {
         alert.alertStyle = .warning
         alert.messageText = "Uninstall Graphitree?"
         alert.informativeText = plan.summary.map { "• " + $0 }.joined(separator: "\n")
-            + "\n\nIt keeps:\n" + plan.kept.map { "• " + $0 }.joined(separator: "\n")
+            + (plan.kept.isEmpty ? "" : "\n\nIt keeps:\n" + plan.kept.map { "• " + $0 }.joined(separator: "\n"))
             + "\n\n" + Uninstaller.trashNote
         let uninstall = alert.addButton(withTitle: "Uninstall")
         let cancel = alert.addButton(withTitle: "Cancel")

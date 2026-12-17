@@ -65,7 +65,7 @@ enum AgentGuide {
         lines.append("<!-- Written by Graphitree on \(date.string(from: inputs.generatedAt)). Graphitree rewrites this file, so edits here won't last. -->")
         lines.append("# Code knowledge base")
         lines.append("")
-        lines.append("Graphitree keeps an index of the code under `\(root)`: \(inputs.projects.count + inputs.otherProjects) projects, with \(inputs.visibleItems.formatted()) functions, classes and files. Use it to find the code that matters before you read any. Each question brings the index up to date first, and an answer from an older one says so.")
+        lines.append("Graphitree keeps an index of the code under `\(root)`: \(inputs.projects.count + inputs.otherProjects) projects, with \(inputs.visibleItems.formatted()) functions, classes and files. Use it to find the code that matters before you read any. A question in a project brings its index up to date first, and an answer from an older one says so. Across projects, one that was refreshed in the last 10 minutes isn't refreshed again.")
         lines.append("")
         lines.append("## Before you read or change code")
         lines.append("")
@@ -204,30 +204,22 @@ enum AgentGuide {
 
 extension GraphIndex {
     /// Projects by size, each with the files most of its own code connects to.
-    /// Noise, config keys, missing files, suspect hubs and names shared by many repos are left out.
+    /// Generated code and names shared by many repos are left out.
     func guideProjects(limit: Int = AgentGuide.projectLimit) throws -> (projects: [GuideProject], others: Int) {
         try queue.read { db in
             let sizes = try Row.fetchAll(db, sql: """
-                SELECT project, COUNT(*) FROM nodes WHERE hidden = 0 AND project != ? GROUP BY project ORDER BY 2 DESC, 1
-                """, arguments: [SourcePath.noProject])
+                SELECT project, COUNT(*) FROM nodes WHERE hidden = 0 GROUP BY project ORDER BY 2 DESC, 1
+                """)
             // A name defined in many repos, such as `main()`, says nothing about any one of them.
             let common = Set(try String.fetchAll(db, sql: """
                 SELECT label_key FROM nodes WHERE hidden = 0 GROUP BY label_key HAVING COUNT(DISTINCT project) >= 4
                 """))
-            // Loose files at the top of the root, such as a PDF, aren't projects.
-            let real = sizes.filter { row in
-                let name: String = row[0]
-                return name.contains("/") || (name as NSString).pathExtension.isEmpty
-            }
             var projects: [GuideProject] = []
-            for row in real.prefix(limit) {
+            for row in sizes.prefix(limit) {
                 let project: String = row[0]
                 let candidates = try Row.fetchAll(db, sql: """
-                    SELECT n.id, n.source_file, n.label, n.label_key, n.degree FROM nodes n
-                    LEFT JOIN files f ON f.path = n.source_file
-                    WHERE n.project = ? AND n.hidden = 0 AND n.noise_kind IS NULL AND n.config_key = 0
-                    AND n.source_file != '' AND COALESCE(f.is_missing, 0) = 0
-                    ORDER BY n.degree DESC LIMIT 600
+                    SELECT id, source_file, label, label_key, degree FROM nodes
+                    WHERE project = ? AND hidden = 0 AND noise_kind IS NULL ORDER BY degree DESC LIMIT 600
                     """, arguments: [project])
                 var scoreByFile: [String: Int] = [:]
                 var symbolsByFile: [String: [String]] = [:]
@@ -238,7 +230,7 @@ extension GraphIndex {
                     let degree: Int = candidate[4]
                     guard !common.contains(key) else { continue }
                     scoreByFile[path, default: 0] += degree
-                    // graphify names a file's own node by its path, so it repeats the file.
+                    // A file's own item has the file's name.
                     let isFileNode = path.hasSuffix(label) || label.hasSuffix((path as NSString).lastPathComponent)
                     let bare = label.replacingOccurrences(of: "()", with: "")
                     if !isFileNode, bare.count > 2, (symbolsByFile[path]?.count ?? 0) < AgentGuide.symbolsPerFile {
@@ -251,7 +243,7 @@ extension GraphIndex {
                     .map { GuideProject.EntryFile(path: $0.key, symbols: symbolsByFile[$0.key] ?? []) }
                 projects.append(GuideProject(name: project, nodes: row[1], purpose: nil, entryFiles: files))
             }
-            return (projects, max(0, real.count - projects.count))
+            return (projects, max(0, sizes.count - projects.count))
         }
     }
 }

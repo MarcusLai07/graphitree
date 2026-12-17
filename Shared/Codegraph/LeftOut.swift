@@ -134,37 +134,38 @@ extension LeftOut {
     }
 
     private static func reading(graphifyIgnore text: String, in source: GraphSource) -> (list: LeftOut, dropped: [String]) {
-        guard let repo = source.scheme.singleRepoName else { return sorting(graphifyIgnore: text, projects: ProjectPlaces.list(in: source)) }
+        guard let repo = source.scheme.singleRepoName else { return sorting(graphifyIgnore: text, projects: ProjectPlaces.list(in: source), groups: source.scheme.groups) }
         // There the paths are from the repo, with no project in front.
-        let found = sorting(graphifyIgnore: text, projects: [""])
+        let found = sorting(graphifyIgnore: text, projects: [""], groups: [])
         return (LeftOut(lines: found.list.lines.map { Line(project: $0.project.isEmpty ? repo : $0.project, pattern: $0.pattern) }), found.dropped)
     }
 
     /// The lines of a `.graphifyignore`, which are from the graph's root, as ones about a project.
     /// A line that starts with `!` takes back an earlier one that says the same. Any other `!` line
     /// is dropped, because a `PathGlob` can't say it, so a little more is left out than before.
-    static func reading(graphifyIgnore text: String, projects: [String]) -> LeftOut {
-        sorting(graphifyIgnore: text, projects: projects).list
+    /// `groups` are the main folders that hold projects.
+    static func reading(graphifyIgnore text: String, projects: [String], groups: Set<String> = []) -> LeftOut {
+        sorting(graphifyIgnore: text, projects: projects, groups: groups).list
     }
 
-    private static func sorting(graphifyIgnore text: String, projects: [String]) -> (list: LeftOut, dropped: [String]) {
+    private static func sorting(graphifyIgnore text: String, projects: [String], groups: Set<String>) -> (list: LeftOut, dropped: [String]) {
         var lines: [Line] = []
         var dropped: [String] = []
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty, !line.hasPrefix("#") else { continue }
             if line.hasPrefix("!") {
-                let back = Self.lines(for: String(line.dropFirst()), projects: projects)
+                let back = Self.lines(for: String(line.dropFirst()), projects: projects, groups: groups)
                 if !lines.contains(where: back.contains) { dropped.append(line) }
                 lines.removeAll { back.contains($0) }
             } else {
-                for new in Self.lines(for: line, projects: projects) where !lines.contains(new) { lines.append(new) }
+                for new in Self.lines(for: line, projects: projects, groups: groups) where !lines.contains(new) { lines.append(new) }
             }
         }
         return (LeftOut(lines: lines), dropped)
     }
 
-    private static func lines(for ignored: String, projects: [String]) -> [Line] {
+    private static func lines(for ignored: String, projects: [String], groups: Set<String>) -> [Line] {
         // graphify needed `[` escaped. A PathGlob takes it as it is.
         let path = ignored.replacingOccurrences(of: "[[]", with: "[")
         var parts = path.split(separator: "/").map(String.init)
@@ -192,8 +193,12 @@ extension LeftOut {
         }
         let found = unique(projects.compactMap { line(for: parts, end: end, in: $0) })
         if !found.isEmpty { return found }
-        // graphify's own presets have `static/lib/`, meant for any project.
-        return path.hasPrefix("/") ? [Line(project: parts.joined(separator: "/"), pattern: "")] : [anywhere]
+        // It's in no project that's here. Where it starts says which one it was about, unless it's
+        // one of graphify's own presets, such as `static/lib/`, which is meant for any project.
+        let isInGroup = groups.contains(parts[0])
+        guard path.hasPrefix("/") || isInGroup else { return [anywhere] }
+        let project = parts.prefix(isInGroup ? 2 : 1), inside = parts.dropFirst(project.count)
+        return [Line(project: project.joined(separator: "/"), pattern: inside.isEmpty ? "" : "/" + inside.joined(separator: "/") + end)]
     }
 
     /// What a path from the graph's root leaves out of one project, or nil when it isn't about it.

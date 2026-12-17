@@ -9,7 +9,7 @@ enum SceneLevel: Hashable, Sendable {
     case symbols(project: String, folder: String, path: String)
 }
 
-struct SceneNode: Codable, Sendable {
+struct SceneNode: Codable, Equatable, Sendable {
     let id: String
     let label: String
     let value: Int
@@ -27,7 +27,7 @@ struct SceneNode: Codable, Sendable {
     var unit: String? = nil
 }
 
-struct SceneEdge: Codable, Sendable {
+struct SceneEdge: Codable, Equatable, Sendable {
     let source: String
     let target: String
     let weight: Int
@@ -49,14 +49,14 @@ struct MapPlace: Equatable, Sendable {
 }
 
 /// A legend entry. `slot` is a colour position, or -1 for the neutral colour.
-struct SceneGroup: Codable, Identifiable, Sendable {
+struct SceneGroup: Codable, Equatable, Identifiable, Sendable {
     let id: Int
     let label: String
     let count: Int
     let slot: Int
 }
 
-struct GraphScene: Codable, Sendable {
+struct GraphScene: Codable, Equatable, Sendable {
     /// Point marks stay colour-blind safe with three hues, so everything else is neutral.
     static let colourSlots = 3
     static let legendLimit = 12
@@ -73,6 +73,12 @@ struct GraphScene: Codable, Sendable {
     var omittedNodes: Int
     /// What the colours stand for, for the legend. Nil for a finding or an answer.
     var colouredBy: String? = nil
+
+    /// The group that had this id in an earlier scene of the same place. Ids go by size, so a refresh
+    /// can give a group another one.
+    func group(_ id: Int?, from before: GraphScene?) -> Int? {
+        before?.groups.first { $0.id == id }.flatMap { old in groups.first { $0.label == old.label }?.id }
+    }
 
     /// What the map is showing, in words.
     func summary(at level: SceneLevel) -> String {
@@ -252,7 +258,8 @@ extension GraphIndex {
         }
         return GraphScene(
             nodes: nodes,
-            edges: merged.values.map { SceneEdge(source: $0.0, target: $0.1, weight: $0.2) },
+            // Always in the same order, so that two scenes of the same thing are equal.
+            edges: merged.sorted { $0.key < $1.key }.map { SceneEdge(source: $1.0, target: $1.1, weight: $1.2) },
             groups: groups,
             omittedNodes: max(0, entries.count - nodes.count),
             colouredBy: "Coloured by \(colouredBy)"
@@ -356,7 +363,7 @@ extension GraphIndex {
 
     private static func symbolScene(_ db: Database, project: String, path: String, showHidden: Bool, nodeLimit: Int) throws -> GraphScene {
         let entries = try Row.fetchAll(db, sql: """
-            SELECT id, label, degree, hidden, file_type, noise_kind FROM nodes
+            SELECT id, label, degree, hidden, kind, noise_kind FROM nodes
             WHERE project = :project AND source_file = :path AND (hidden = 0 OR :all)
             """, arguments: ["project": project, "path": path, "all": showHidden]).map { row -> Entry in
             let kind = kindName(row[4])

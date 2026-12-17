@@ -19,7 +19,9 @@ struct MapStatusView: View {
                 words("Your projects can't be read", problem)
                 Button("Try Again") { model.refreshAll() }.buttonStyle(SoftButtonStyle())
             } else {
-                words("No code found", "codegraph found nothing it can read in \(AgentGuide.abbreviate(model.graphRoot)). Build lists each project.")
+                let empty = BuildWords.emptyMap(model.projects, hiddenItems: model.snapshot?.overview.hiddenNodes ?? 0, root: AgentGuide.abbreviate(model.graphRoot))
+                words(empty.title, empty.detail)
+                if empty.canRefresh { Button("Refresh All") { model.refreshAll() }.buttonStyle(SoftButtonStyle()) }
             }
         }
         .padding(24)

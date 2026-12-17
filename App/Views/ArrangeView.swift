@@ -478,8 +478,8 @@ struct ArrangeView: View {
                         if changes.count > 8 { Text("and \(changes.count - 8) more").font(.caption).foregroundStyle(.tertiary) }
                     }
                     Text(arrangement.graphs.count > 1
-                         ? "Separate graphs keep AI tools from following links between them. Every project is indexed once either way, so splitting costs nothing."
-                         : "One graph lets AI tools follow links across all your projects. Areas still colour the map.")
+                         ? "A question an AI tool asks about everything stays in one graph, and each graph has its own backup. Every project is indexed once either way, so splitting costs nothing."
+                         : "With one graph, an AI tool can ask about everything at once. Areas still colour the map.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -499,6 +499,7 @@ struct ArrangeView: View {
                     .buttonStyle(SoftButtonStyle())
                     .disabled(!isDirty)
                 Spacer(minLength: 4)
+                if isDirty, model.moveBusyReason != nil { Text("Save once the refresh is done").font(.caption).foregroundStyle(.secondary) }
                 if isSaving { ProgressView().controlSize(.small) }
                 Button("Save Arrangement") { Task { await save() } }
                     .buttonStyle(GoldButtonStyle())

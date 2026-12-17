@@ -21,23 +21,13 @@ struct GraphSource: Sendable {
         }
     }
 
-    var graphURL: URL { outDirectory.appendingPathComponent("graph.json") }
-    var labelsURL: URL { outDirectory.appendingPathComponent(".graphify_labels.json") }
+    /// The same one as it is now: the files can have moved since, and the labels can have changed.
+    var current: GraphSource { GraphSource(outDirectory: DataFolder.named(outDirectory.path) ?? outDirectory) }
 
-    /// Where a source file is on disk, or nil if it's gone. A per-repo graph can hold paths
-    /// written from a parent folder, like `personal/depot/docs/a.md`, so those check upward too.
+    /// Where a source file is on disk, or nil if it's gone.
     func existingPath(for path: String) -> String? {
-        let fileManager = FileManager.default
-        let direct = SourcePath.absolute(path, root: rootPath)
-        if fileManager.fileExists(atPath: direct) { return direct }
-        guard scheme.singleRepoName != nil, !path.hasPrefix("/") else { return nil }
-        var ancestor = rootPath as NSString
-        for _ in 0..<3 {
-            ancestor = ancestor.deletingLastPathComponent as NSString
-            let candidate = ancestor.appendingPathComponent(path)
-            if fileManager.fileExists(atPath: candidate) { return candidate }
-        }
-        return nil
+        let full = SourcePath.absolute(path, root: rootPath)
+        return FileManager.default.fileExists(atPath: full) ? full : nil
     }
 }
 
@@ -65,53 +55,6 @@ struct ProjectScheme: Sendable, Equatable {
         guard areas.isEmpty, groups.contains(top), project.contains("/") else { return nil }
         return FolderArea(name: top.capitalized, purpose: FolderPurpose.defaults.first { $0.id == top.lowercased() } ?? .other)
     }
-}
-
-/// The parts of `graph.json` the index needs. Everything else in the file is ignored.
-struct RawGraph: Decodable {
-    let nodes: [RawNode]
-    let edges: [RawEdge]
-
-    private enum CodingKeys: String, CodingKey {
-        case nodes, links, edges
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        nodes = try container.decode([RawNode].self, forKey: .nodes)
-        // NetworkX writes "links"; some graphify versions write "edges".
-        edges = try container.decodeIfPresent([RawEdge].self, forKey: .links)
-            ?? container.decodeIfPresent([RawEdge].self, forKey: .edges)
-            ?? []
-    }
-}
-
-struct RawNode: Decodable {
-    let id: String
-    let label: String
-    let normLabel: String?
-    let fileType: String?
-    let sourceFile: String?
-    let sourceLocation: String?
-    let community: Int?
-    /// graphify's name for the node's community: a chosen one, or a stand-in named after its busiest symbol.
-    let communityName: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case id, label, community
-        case communityName = "community_name"
-        case normLabel = "norm_label"
-        case fileType = "file_type"
-        case sourceFile = "source_file"
-        case sourceLocation = "source_location"
-    }
-}
-
-struct RawEdge: Decodable {
-    let source: String
-    let target: String
-    let relation: String?
-    let confidence: String?
 }
 
 enum NoiseKind: String, Sendable {
@@ -165,40 +108,5 @@ enum SourcePath {
         let earliest = folders.compactMap { rooted.range(of: $0) }.min { $0.lowerBound < $1.lowerBound }
         guard let earliest else { return path }
         return String(rooted[rooted.index(after: rooted.startIndex)..<earliest.upperBound])
-    }
-
-    /// A key inside a config file, such as `scripts` in `package.json`. The file's own node doesn't count.
-    static func isConfigKey(labelKey: String, path: String) -> Bool {
-        let name = (path as NSString).lastPathComponent.lowercased()
-        guard name.hasSuffix(".json") || name.hasSuffix(".toml") || name.hasSuffix(".yaml") || name.hasSuffix(".yml") else {
-            return false
-        }
-        return labelKey.lowercased() != name
-    }
-
-    /// A line for `.graphifyignore`. The leading slash anchors it to the graph root, and
-    /// `[` is escaped because graphify matches these with `fnmatch`.
-    static func ignoreLine(for group: String) -> String {
-        "/" + group.replacingOccurrences(of: "[", with: "[[]")
-    }
-}
-
-enum EdgeKind {
-    /// Relations that come from resolving code symbols, where a name can match the wrong project.
-    static let codeRelations: Set<String> = [
-        "calls", "indirect_call", "references", "imports", "imports_from",
-        "implements", "inherits", "method", "contains", "re_exports",
-    ]
-
-    /// Likely a false match: code resolved to code in a different project.
-    static func isSuspect(relation: String?, sourceProject: String?, targetProject: String?, bothCode: Bool) -> Bool {
-        guard bothCode, let relation, codeRelations.contains(relation) else { return false }
-        return isCrossProject(sourceProject, targetProject)
-    }
-
-    static func isCrossProject(_ source: String?, _ target: String?) -> Bool {
-        guard let source, let target,
-              source != SourcePath.noProject, target != SourcePath.noProject else { return false }
-        return source != target
     }
 }

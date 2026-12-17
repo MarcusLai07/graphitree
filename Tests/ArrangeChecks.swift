@@ -20,24 +20,7 @@ func abWrite(_ text: String, _ url: URL) throws {
 }
 
 /// A small graph of two projects, with links between them and a library.
-let abGraphJSON = #"""
-{"directed":false,"multigraph":false,"built_at_commit":"abc",
- "graph":{"schema_version":2,"hyperedges":[{"id":"h1","nodes":["a1","a2","x1"]},{"id":"h2","nodes":["a1","x1"]}]},
- "hyperedges":[{"id":"h1","nodes":["a1","a2","x1"]},{"id":"h2","nodes":["a1","x1"]}],
- "nodes":[
-  {"id":"a1","label":"A one","source_file":"personal/a/one.ts","community":1,"weight":0.1},
-  {"id":"a2","label":"A two","source_file":"personal/a/two.ts","community":1},
-  {"id":"x1","label":"X one","source_file":"work/x/one.ts","community":2},
-  {"id":"lib","label":"react","source_file":"","community":3},
-  {"id":"far","label":"unlinked lib","community":3}
- ],
- "links":[
-  {"source":"a1","target":"a2","relation":"calls"},
-  {"source":"a1","target":"x1","relation":"references"},
-  {"source":"a2","target":"lib","relation":"imports"},
-  {"source":"x1","target":"x1","relation":"calls","source_file":"personal/a/one.ts"}
- ]}
-"""#
+let abGraphJSON = #"{"nodes":[{"id":"a1","label":"A one","source_file":"personal/a/one.ts"}],"links":[]}"#
 
 private func abFixtureLabels() -> [FolderLabel] {
     [
@@ -222,42 +205,6 @@ func arrangeChecks() throws {
     expectEqual(workGraph?.backup.login, "work-me", "the new graph backs up to its account")
     check(byAccount.graph(ofProject: "playbook")?.id == workGraph?.id, "a whole area of one account moves as one")
 
-    // MARK: The graph split
-
-    let root = try JSONSerialization.jsonObject(with: Data(abGraphJSON.utf8)) as! [String: Any]
-    let groups: Set<String> = ["personal", "work"]
-    let parts = try GraphPartition.split(root) { SourcePath.project(of: $0, groups: groups) }
-    expectEqual(Set(parts.keys), ["personal/a.json", "work/x.json", "_links.json", "_unattributed.json", "_index.json"], "the graph splits into a file per project plus links, libraries and the rest")
-    let summary = try GraphPartition.verify(parts)
-    expectEqual(summary, try GraphPartition.summary(of: root), "the parts join back into exactly the graph")
-    let joined = try GraphPartition.join(parts)
-    expectEqual((joined["hyperedges"] as? [[String: Any]])?.count, 2, "hyperedges are kept")
-    expectEqual(((joined["graph"] as? [String: Any])?["hyperedges"] as? [[String: Any]])?.count, 2, "hyperedges inside graph are kept too")
-    expectEqual(joined["built_at_commit"] as? String, "abc", "graph-level fields are kept")
-    let linksText = String(decoding: parts["_links.json"]!, as: UTF8.self)
-    check(linksText.contains("\"target\":\"x1\"") && linksText.contains("\"target\":\"lib\""), "links between projects and to libraries go in _links.json")
-    check(String(decoding: parts["work/x.json"]!, as: UTF8.self).contains("\"source\":\"x1\",\"source_file\":\"personal/a/one.ts\""), "an edge goes by its nodes, not its source_file")
-    let again = try GraphPartition.split(root) { SourcePath.project(of: $0, groups: groups) }
-    check(again == parts, "splitting twice gives byte-identical files")
-    var tampered = parts
-    tampered["work/x.json"] = Data(#"{"nodes":[],"links":[]}"#.utf8)
-    check((try? GraphPartition.verify(tampered)) == nil, "a part that lost a node fails the check")
-    check(GraphPartition.fileName(for: "../../etc") == "etc.json", "a part's name can't climb out of graph/")
-
-    let personalCut = BackupContents.cut(root) { $0.hasPrefix("personal/") }
-    let cutIDs = Set((personalCut["nodes"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
-    expectEqual(cutIDs, ["a1", "a2", "lib"], "a cut keeps its projects and the libraries they link to")
-    expectEqual((personalCut["hyperedges"] as? [[String: Any]])?.count, 1, "a cut trims top-level hyperedges")
-    expectEqual(((personalCut["graph"] as? [String: Any])?["hyperedges"] as? [[String: Any]])?.count, 1, "a cut trims hyperedges inside graph too")
-
-    // The existing folder slices trim both copies of hyperedges now.
-    let sliceOut = abTemp("slices")
-    try abWrite(abGraphJSON, sliceOut.appendingPathComponent("graph.json"))
-    try FolderSlices.write(graph: sliceOut.appendingPathComponent("graph.json"), outDirectory: sliceOut, folders: ["work"])
-    let workSlice = try JSONSerialization.jsonObject(with: Data(contentsOf: FolderSlices.url(for: "work", outDirectory: sliceOut))) as? [String: Any]
-    expectEqual(((workSlice?["graph"] as? [String: Any])?["hyperedges"] as? [[String: Any]])?.count, 0, "a folder slice no longer carries other folders' hyperedges")
-    try? FileManager.default.removeItem(at: sliceOut)
-
     // MARK: Git rules
 
     let home = abTemp("home")
@@ -281,7 +228,7 @@ func arrangeChecks() throws {
     try? FileManager.default.removeItem(at: home)
 
     expectEqual(GitAccounts.owner(ofRemote: "git@github-personal:MarcusLai07/lumen.git"), "MarcusLai07", "the owner is read through an SSH alias")
-    expectEqual(GitAccounts.owner(ofRemote: "https://github.com/CTG-Business/project-scm.git"), "CTG-Business", "the owner is read from HTTPS")
+    expectEqual(GitAccounts.owner(ofRemote: "https://github.com/Acme-Works/stock-room.git"), "Acme-Works", "the owner is read from HTTPS")
     expectEqual(GitAccounts.owner(ofRemote: "ssh://git@github.com/a/b.git"), "a", "the owner is read from an ssh:// URL")
     let fakeRules = GitRules(global: GitIdentity(name: "Work Me", email: "work@example.com"), rules: [GitRule(folder: "/r/personal/", configFile: "/h/.gitconfig-home", identity: GitIdentity(name: "Home Me", email: "home@example.com"))])
     let remotes = ["/r/personal/a": "git@github-personal:home-me/a.git", "/r/personal/b": "https://github.com/home-me/b.git", "/r/work/x": "git@github-work:some-org/x.git", "/r/work/y": "https://github.com/work-me/y.git"]

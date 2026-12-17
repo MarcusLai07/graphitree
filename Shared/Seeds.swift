@@ -6,7 +6,7 @@ import Foundation
 /// keeps a copy of what it wrote, so it can tell later what the repo added.
 enum Seeds {
     static let recordName = "seeds.json"
-    /// Under graphify-out, which graphify skips: `seeds/<project>/<file>`.
+    /// Inside Graphitree's folder: `seeds/<project>/<file>`.
     static let copiesFolder = "seeds"
     static let agentsFile = "AGENTS.md"
     static let claudeFile = "CLAUDE.md"
@@ -468,8 +468,6 @@ extension Seeds {
         var added: [String] = []
         /// How many of the starter's lines aren't there any more.
         var removed = 0
-        /// 1-based line ranges still exactly as written, in the file as it is now.
-        var unchangedLines: [ClosedRange<Int>] = []
         var id: String { path }
     }
 
@@ -501,10 +499,7 @@ extension Seeds {
     }
 
     static func compare(_ file: String, now: String, then: String) -> FileStatus {
-        if now == then {
-            let count = now.components(separatedBy: "\n").count - (now.hasSuffix("\n") ? 1 : 0)
-            return FileStatus(path: file, state: .unchanged, isLink: false, unchangedLines: count > 0 ? [1...count] : [])
-        }
+        guard now != then else { return FileStatus(path: file, state: .unchanged, isLink: false) }
         var pool: [String: Int] = [:]
         for line in then.components(separatedBy: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
             pool[line, default: 0] += 1
@@ -513,121 +508,9 @@ extension Seeds {
         for line in now.components(separatedBy: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
             if let left = pool[line], left > 0 { pool[line] = left - 1 } else { added.append(line) }
         }
-        let kept = Set(sections(of: then).map(\.text))
-        let unchanged = sections(of: now).filter { kept.contains($0.text) }.map { $0.start...$0.end }
-        return FileStatus(path: file, state: .changed, isLink: false, added: added, removed: pool.values.reduce(0, +), unchangedLines: unchanged)
+        return FileStatus(path: file, state: .changed, isLink: false, added: added, removed: pool.values.reduce(0, +))
     }
 
-    /// A markdown file in parts, the way graphify gives it nodes: what comes before the first
-    /// heading, then each heading with the text under it up to the next heading of any level.
-    /// Headings inside fenced code don't count. Lines are 1-based.
-    struct Section: Equatable, Sendable {
-        let start: Int
-        let end: Int
-        /// The part's lines with trailing spaces and blank lines at the end taken off, so moving it whole still matches.
-        let text: String
-    }
-
-    static func sections(of text: String) -> [Section] {
-        var lines = text.components(separatedBy: "\n")
-        if text.hasSuffix("\n") { lines.removeLast() }
-        guard !lines.isEmpty else { return [] }
-        var starts = [0]
-        var fence: String?
-        for (index, line) in lines.enumerated() {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if let open = fence {
-                if trimmed.hasPrefix(open) { fence = nil }
-                continue
-            }
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                fence = String(trimmed.prefix(3))
-                continue
-            }
-            if index > 0, isHeading(line) { starts.append(index) }
-        }
-        return starts.enumerated().compactMap { offset, start in
-            let end = offset + 1 < starts.count ? starts[offset + 1] - 1 : lines.count - 1
-            var body = lines[start...end].map { String($0.reversed().drop { $0 == " " || $0 == "\t" }.reversed()) }
-            while body.last?.isEmpty == true { body.removeLast() }
-            guard !body.isEmpty else { return nil }
-            return Section(start: start + 1, end: end + 1, text: body.joined(separator: "\n"))
-        }
-    }
-
-    /// An ATX heading: up to three spaces, one to six `#`, then a space or the end of the line.
-    static func isHeading(_ line: String) -> Bool {
-        let indent = line.prefix { $0 == " " }.count
-        guard indent <= 3 else { return false }
-        let rest = line.dropFirst(indent)
-        let hashes = rest.prefix { $0 == "#" }.count
-        guard (1...6).contains(hashes) else { return false }
-        let after = rest.dropFirst(hashes)
-        return after.isEmpty || after.first == " " || after.first == "\t"
-    }
-
-    // MARK: Hiding it in the graph
-
-    /// Starter text that a seeded repo hasn't changed, by its path in the graph (relative to the
-    /// root). The playbook already says it, so ten repos with the same starter would only repeat it.
-    struct Unchanged: Equatable, Sendable {
-        /// The whole file is as Graphitree wrote it.
-        var whole: Bool
-        /// Otherwise, the line ranges still as written.
-        var lines: [ClosedRange<Int>]
-
-        /// Whether a node starting at this line is starter text. The file's own node, and
-        /// anything at line 1, stay while the file has anything of the repo's own.
-        func covers(line: Int?) -> Bool {
-            if whole { return true }
-            guard let line, line > 1 else { return false }
-            return lines.contains { $0.contains(line) }
-        }
-    }
-
-    static func unchangedText(root: String, outDirectory: URL) -> [String: Unchanged] {
-        let book = load(from: outDirectory)
-        guard !book.repos.isEmpty else { return [:] }
-        let moves = FolderMoves.load(from: outDirectory)
-        var result: [String: Unchanged] = [:]
-        for (key, record) in book.repos {
-            let project = following(key, through: moves) ?? key
-            let statuses = status(of: project, key: key, record: record, root: root, outDirectory: outDirectory)
-            // graphify files a linked skill's nodes under the link's path, so both paths count.
-            let linked = Set(statuses.filter { $0.isLink && $0.state == .unchanged }.map { ($0.path as NSString).lastPathComponent })
-            for file in statuses where !file.isLink && file.state != .gone {
-                let unchanged = Unchanged(whole: file.state == .unchanged, lines: file.unchangedLines)
-                guard unchanged.whole || !unchanged.lines.isEmpty else { continue }
-                result[project + "/" + file.path] = unchanged
-                if file.path.hasPrefix(skillsFolder + "/") {
-                    let name = (file.path as NSString).pathComponents[2]
-                    if linked.contains(name) {
-                        result[project + "/" + claudeSkillsFolder + file.path.dropFirst(skillsFolder.count)] = unchanged
-                    }
-                }
-            }
-        }
-        return result
-    }
-
-    /// The nodes to hide, from each node's file and the line it starts at (`L12`).
-    static func hiddenNodes(_ nodes: [(id: String, path: String, location: String?)], unchanged: [String: Unchanged], root: String) -> Set<String> {
-        guard !unchanged.isEmpty else { return [] }
-        let prefix = root.hasSuffix("/") ? root : root + "/"
-        var hidden = Set<String>()
-        for node in nodes {
-            let path = node.path.hasPrefix(prefix) ? String(node.path.dropFirst(prefix.count)) : node.path
-            guard let text = unchanged[path] else { continue }
-            if text.covers(line: line(of: node.location)) { hidden.insert(node.id) }
-        }
-        return hidden
-    }
-
-    /// `L12` or `L12-L20` as 12.
-    static func line(of location: String?) -> Int? {
-        guard let location, location.hasPrefix("L") else { return nil }
-        return Int(location.dropFirst().prefix { $0.isNumber })
-    }
 }
 
 // MARK: - Skills the repos already have

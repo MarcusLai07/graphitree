@@ -10,8 +10,7 @@ struct NavigationRail: View {
 
     @ObservedObject private var usage = UsageRefresher.shared
 
-    /// When the projects were last brought up to date, going by the latest one.
-    private var refreshedAt: Date? { model.projects.compactMap(\.indexedAt).max() }
+    private var refreshedAt: Date? { BuildWords.refreshedAt(model.projects) }
 
     private var freshness: String {
         if let project = model.refreshing { return "Refreshing \(project)" }
@@ -141,7 +140,7 @@ struct HealthBar: View {
 
     private func count(for detector: Detector) -> Int {
         switch detector {
-        case .generated: return data.generatedOrVendoredNodes
+        case .generated: return data.noiseNodes
         case .duplicates: return snapshot.count(.duplicates)
         }
     }

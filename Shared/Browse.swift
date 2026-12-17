@@ -71,8 +71,7 @@ struct NodeDetail: Sendable {
     let path: String
     let location: String?
     let project: String
-    let fileType: String?
-    let communityLabel: String?
+    let kind: String
     let isHidden: Bool
     let hidingRuleID: String?
     let hidingRuleSummary: String?
@@ -219,15 +218,11 @@ extension GraphIndex {
 
     // MARK: - Node detail
 
-    func nodeRow(id: String) throws -> (facts: NodeFacts, label: String, location: String?, communityLabel: String?, hidden: Bool)? {
+    func nodeRow(id: String) throws -> (path: String, project: String, kind: String, label: String, location: String?, hidden: Bool)? {
         try queue.read { db in
-            guard let row = try Row.fetchOne(db, sql: """
-                SELECT n.id, n.source_file, n.project, n.label_key, n.file_type, n.label, n.source_location,
-                       COALESCE(c.label, 'Community ' || n.community), n.hidden
-                FROM nodes n LEFT JOIN communities c ON c.id = n.community WHERE n.id = ?
-                """, arguments: [id]) else { return nil }
-            let facts = NodeFacts(id: row[0], path: row[1], project: row[2], labelKey: row[3], fileType: row[4])
-            return (facts, row[5], row[6], row[7], (row[8] as Int) != 0)
+            try Row.fetchOne(db, sql: "SELECT source_file, project, kind, label, source_location, hidden FROM nodes WHERE id = ?", arguments: [id]).map { row in
+                (path: row[0], project: row[1], kind: row[2], label: row[3], location: row[4], hidden: row[5])
+            }
         }
     }
 
@@ -247,7 +242,7 @@ extension GraphIndex {
                     nodeID: row[0],
                     label: row[1],
                     project: row[2],
-                    relation: row[3] ?? "",
+                    relation: row[3],
                     isRemoved: (row[4] as Int) != 0
                 )
             }

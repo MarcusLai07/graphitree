@@ -30,9 +30,6 @@ func agentChecks() throws {
     expectEqual(AgentSetup.applying(pointer, to: connected), connected, "connecting twice changes nothing")
     expectEqual(AgentSetup.removing(from: connected), "# My notes\nKeep this.\n", "disconnecting restores the original text")
     expectEqual(AgentSetup.applying(pointer, to: ""), pointer + "\n", "an empty file gets only the pointer")
-    let claudeLine = "run `graphify query \"<question>\"` from `~/Documents/GitHub`."
-    expectEqual(AgentSetup.pointingQueriesAtCleanGraph(claudeLine, cleanGraph: "graphify-out/graph.clean.json"), "run `graphify query \"<question>\" --graph graphify-out/graph.clean.json` from `~/Documents/GitHub`.", "Claude Code's query line can point at the clean graph")
-    expectEqual(AgentSetup.pointingQueriesAtCleanGraph("nothing here", cleanGraph: "x"), nil, "no query line, no change")
     let customFolder = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-custom-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: customFolder, withIntermediateDirectories: true)
     expectEqual((AgentSetup.customTarget(path: customFolder.path).file as NSString).lastPathComponent, "AGENTS.md", "picking a folder means its AGENTS.md")
@@ -69,7 +66,7 @@ func agentChecks() throws {
     expectEqual(Set(AICatalog.codingTools.map(\.skillPath)).count, AICatalog.codingTools.count, "no two coding tools share an earlier version's skill")
     expectEqual(Set(AICatalog.chatApps.map(\.configPath)).count, AICatalog.chatApps.count, "no two chat apps share an MCP settings file")
     expectEqual(Set(AICatalog.providers.map(\.id)).count, AICatalog.providers.count, "provider ids are unique")
-    expectEqual(AICatalog.codingTools.filter { $0.graphitreeBackend != nil }.map(\.id), ["claude-code"], "only Claude Code's sign-in can answer the chats")
+    expectEqual(AICatalog.codingTools.filter { $0.answersChats }.map(\.id), ["claude-code"], "only Claude Code's sign-in can answer the chats")
     // Where each tool's own docs say it reads instructions for every project.
     let documented = ["amp": ".config/amp/AGENTS.md", "droid": ".factory/AGENTS.md", "kiro": ".kiro/steering/AGENTS.md", "kilo": ".config/kilo/AGENTS.md",
                       "pi": ".pi/agent/AGENTS.md", "codebuddy": ".codebuddy/CODEBUDDY.md", "devin-cli": ".config/devin/AGENTS.md"]
@@ -99,7 +96,7 @@ func agentChecks() throws {
     let connects = tool("codex").changeSummary(connect: true, home: fakeHome), disconnects = tool("codex").changeSummary(connect: false, home: fakeHome)
     check(connects.contains("/.codex/AGENTS.md") && connects.contains("adds these lines"), "connecting says which file gets the lines shown")
     check(disconnects.contains("/.codex/AGENTS.md") && disconnects.contains("Everything else"), "disconnecting says which file loses them, and that the rest stays")
-    let missing = CodingToolState(isInstalled: false, isConnected: false, hasGraphifySkill: false)
+    let missing = CodingToolState(isInstalled: false, isConnected: false, hasOldSkill: false)
     check(tool("copilot").detail(state("copilot")).hasPrefix("Connect it") && !tool("codex").detail(state("codex")).hasPrefix("Connect it"), "only a tool that isn't connected is asked to be")
     check(tool("antigravity").detail(missing).contains("agy command or Antigravity.app"), "a tool that isn't on this Mac says what Graphitree looks for")
     expectEqual(AICatalog.codingTools.filter { $0.neededByChats != nil }.map(\.id), ["claude-code"], "Claude Code is the one tool that's also offered as a model")
@@ -127,12 +124,9 @@ func agentChecks() throws {
     try store.save(["OPENAI_BASE_URL": "http://localhost:1234/v1", "model": "qwen3-8b"], for: lmStudio)
     try store.save([:], for: ollama)
     check(store.isConfigured(ollama), "Ollama needs nothing filled in once it's saved")
-    let bedrock = AICatalog.providers.first { $0.id == "bedrock" }!
-    try store.save(["AWS_PROFILE": "default", "AWS_REGION": "us-east-1"], for: bedrock)
-    expectEqual(BuildChoice.options(home: fakeHome, store: store).map(\.id), ["anthropic", "ollama", "openai-compatible"], "only set-up models the chats can talk to can be chosen, which leaves Bedrock out")
-    store.remove(bedrock)
+    expectEqual(ChatChoice.options(home: fakeHome, store: store).map(\.id), ["anthropic", "ollama", "openai-compatible"], "only models that are set up can be chosen")
     install("claude")
-    expectEqual(BuildChoice.options(home: fakeHome, store: store).first?.id, "claude-code", "Claude Code can be chosen once its command is there, and comes first")
+    expectEqual(ChatChoice.options(home: fakeHome, store: store).first?.id, "claude-code", "Claude Code can be chosen once its command is there, and comes first")
     store.remove(anthropic)
     check(!store.isConfigured(anthropic) && testKeychain.read("anthropic.ANTHROPIC_API_KEY") == nil, "removing a provider deletes its key")
     store.remove(lmStudio)

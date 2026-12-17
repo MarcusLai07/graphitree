@@ -13,7 +13,7 @@ import SwiftUI
 /// claude.com/icon.svg; chatgpt.com's favicon, which OpenAI's Codex page uses too;
 /// geminicli.com/icon.png; GitHub's Octicons copilot-24.svg; opencode.ai, anthropic.com,
 /// kimi.com, ollama.com and lmstudio.ai touch icons; gemini.google.com's sparkle; the
-/// deepseek-ai GitHub avatar; ai.azure.com's favicon; and aws.amazon.com's touch icon for Bedrock.
+/// deepseek-ai GitHub avatar; and ai.azure.com's favicon.
 /// They're used unmodified, only to say which service a connection is.
 struct ModelBrand {
     let monogram: String
@@ -54,7 +54,6 @@ struct ModelBrand {
         case "kimi": return ModelBrand(monogram: "K", background: [Color(hex: 0x16191D)], foreground: .white, apps: [], logo: "kimi")
         case "deepseek": return ModelBrand(monogram: "D", background: [Color(hex: 0x4D6BFE)], foreground: .white, apps: [], logo: "deepseek")
         case "azure": return ModelBrand(monogram: "Az", background: [Color(hex: 0x0078D4)], foreground: .white, apps: [], logo: "azure", logoTile: .white, logoInset: 0.16)
-        case "bedrock": return ModelBrand(monogram: "B", background: [Color(hex: 0x232F3E)], foreground: Color(hex: 0xFF9900), apps: [], logo: "bedrock")
         case "ollama": return ModelBrand(monogram: "Ol", background: [.white], foreground: Color(hex: 0x111111), apps: ["Ollama.app"], logo: "ollama", logoTile: .white, logoInset: 0.02)
         case "openai-compatible": return ModelBrand(monogram: "LM", background: [Color(hex: 0x4F3FD1)], foreground: .white, apps: ["LM Studio.app"], logo: "lmstudio")
         default: return ModelBrand(monogram: "{ }", background: [Color.white.opacity(0.06)], foreground: .secondary, apps: [])
@@ -217,10 +216,9 @@ extension AppModel {
     func fixTitle(_ id: String, _ health: ConnectionHealth) -> String {
         switch health.fix {
         case .signIn: return "Sign In Again"
-        case .replaceKey: return id == "bedrock" ? "Change Profile" : (id == "azure" ? "Check Key and Endpoint" : "Paste a New Key")
+        case .replaceKey: return id == "azure" ? "Check Key and Endpoint" : "Paste a New Key"
         case .startServer: return ModelBrand.of(id).appPath != nil ? "Open \(id == "ollama" ? "Ollama" : "LM Studio")" : "Show in AI Models"
         case .pickModel: return "Pick a Model"
-        case .signInToAWS: return "Sign In to AWS"
         case nil: return "Open AI Models"
         }
     }
@@ -231,9 +229,6 @@ extension AppModel {
         switch health.fix {
         case .signIn:
             signInToClaudeCode()
-            return true
-        case .signInToAWS(let profile):
-            runInTerminal("aws sso login --profile '\(profile)'")
             return true
         case .startServer:
             guard let path = ModelBrand.of(id).appPath else { break }
@@ -347,7 +342,6 @@ struct ProviderConnectForm: View {
     private var intro: String {
         switch provider.access {
         case .local: return "Graphitree looks for the server and lists the models it has."
-        case .apiKey where provider.id == "bedrock": return "Signs in with a profile from ~/.aws, so there's no key to paste here."
         case .apiKey: return "Graphitree checks the key with \(provider.name) before saving it. Nothing is generated, so it costs nothing."
         }
     }
@@ -448,7 +442,7 @@ struct ConnectionBanner: View {
         HStack(spacing: 10) {
             ModelLogo(id: id, size: 24, level: health.level)
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(BuildChoice.name(of: id)): \(health.status.lowercased())").font(.callout.weight(.semibold))
+                Text("\(ChatChoice.name(of: id)): \(health.status.lowercased())").font(.callout.weight(.semibold))
                 Text(consequence(isInUse: isInUse))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -461,7 +455,7 @@ struct ConnectionBanner: View {
             }
             .buttonStyle(GoldButtonStyle())
             if let alternative {
-                Button("Use \(BuildChoice.name(of: alternative))") { model.useForChat(alternative) }
+                Button("Use \(ChatChoice.name(of: alternative))") { model.useForChat(alternative) }
                     .buttonStyle(SoftButtonStyle())
             }
             Button("Dismiss", systemImage: "xmark") { model.dismissProblem(id) }
