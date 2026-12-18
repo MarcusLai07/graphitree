@@ -240,7 +240,9 @@ private struct ItemFinder {
         let source = index.source.current
         if GraphCopies.isOne(URL(fileURLWithPath: source.rootPath).appendingPathComponent(project)) { return .copy(item) }
         if ProjectPlaces.canCome(project, in: source) { return .notIndexed(item, project) }
-        return .never(item, "\(project) isn't \(source.existingPath(for: project) == nil ? "there any more" : "one of your projects")")
+        let why = source.existingPath(for: project) == nil ? "isn't there any more"
+            : ProjectPlaces.isWorktree(project, in: source) ? "is a worktree, not a project of its own" : "isn't one of your projects"
+        return .never(item, "\(project) \(why)")
     }
 
     /// The project an old item was in, or nil for one with no file.

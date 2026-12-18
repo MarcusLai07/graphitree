@@ -44,7 +44,7 @@ struct ProjectPlaces: Sendable {
 
     /// The ones there are, less the ones left out. A worktree isn't one of them.
     func projects() -> [String] {
-        folders.filter { !isLeftOut($0) && WorkflowServing.mainCheckout(of: folder(of: $0).path) == nil }
+        folders.filter { !isLeftOut($0) && !Self.isWorktree($0, in: source) }
     }
 
     func folder(of project: String) -> URL {
@@ -74,7 +74,7 @@ struct ProjectPlaces: Sendable {
 
     /// The projects that are left out but still there. A worktree isn't one of them.
     func leftOutProjects() -> [String] {
-        folders.filter { isLeftOut($0) && WorkflowServing.mainCheckout(of: folder(of: $0).path) == nil }
+        folders.filter { isLeftOut($0) && !Self.isWorktree($0, in: source) }
     }
 
     /// The projects and worktrees under a root, less the ones left out. For starters and skills in
@@ -90,10 +90,20 @@ struct ProjectPlaces: Sendable {
         source.scheme.singleRepoName.map { [$0] } ?? list(root: source.rootPath, groups: source.scheme.groups)
     }
 
-    /// Whether a project that isn't indexed can still be: it's in that list, or it's a link to a disk
-    /// that isn't attached now.
+    /// Whether a project that isn't indexed can still be: it's in that list and isn't a worktree, or
+    /// it's on a disk that isn't attached now, by a link in its own place or its main folder's.
     static func canCome(_ project: String, in source: GraphSource) -> Bool {
-        list(in: source).contains(project) || (source.existingPath(for: project) == nil && WorkflowServing.exists(SourcePath.absolute(project, root: source.rootPath)))
+        if list(in: source).contains(project) { return !isWorktree(project, in: source) }
+        guard source.existingPath(for: project) == nil else { return false }
+        let main = SourcePath.absolute(mainFolder(of: project), root: source.rootPath)
+        return WorkflowServing.exists(SourcePath.absolute(project, root: source.rootPath))
+            || (WorkflowServing.exists(main) && (try? FileManager.default.contentsOfDirectory(atPath: main)) == nil)
+    }
+
+    /// Whether a folder among the projects is a worktree, which is never indexed as a project. The repo
+    /// of a map of a single one always is the project.
+    static func isWorktree(_ project: String, in source: GraphSource) -> Bool {
+        source.scheme.singleRepoName == nil && WorkflowServing.mainCheckout(of: SourcePath.absolute(project, root: source.rootPath)) != nil
     }
 
     /// Each folder inside one that holds projects, and each other main folder, less Graphitree's own

@@ -222,7 +222,7 @@ func backupContentsChecks() throws {
 
     // MARK: Whose a decision is
 
-    let arranged = decided.arrangement
+    var arranged = decided.arrangement
     let kept = try Data(contentsOf: decided.logURL)
     /// The graphs whose backup has a decision that's made on its own.
     func graphs(_ action: CurationAction) throws -> [String] {
@@ -250,6 +250,12 @@ func backupContentsChecks() throws {
         ("**/design/**", ["w", "h"], "one that both have is for every project"), ("**/coverage/**", ["w", "h"], "and so is one that any project can have"),
     ] { expectEqual(try graphs(.hidePath(glob: glob, note: "")), expected, why) }
     for folder in ["work/shop/acme-invoices", "work/shop/a", "work/shop/notes", "work/shop/apps", "work/shop/coverage", "work/shop/design", "home/notes/design", "home/notes/node_modules"] { try manager.removeItem(atPath: decided.made.at(folder)) }
+    for ending in ["d", "gen", "generated", "g", "pb", "test", "spec"] { expectEqual(try graphs(.hidePath(glob: "*.\(ending).ts", note: "")), ["w", "h"], "a kind of file can have two endings: .\(ending)") }
+    try decided.made.repo("home/build")
+    arranged = decided.arrangement
+    expectEqual(try graphs(.hidePath(glob: "**/build/**", note: "")), ["h"], "a project that's called what a tool calls its folder is still that graph's")
+    try manager.removeItem(atPath: decided.made.at("home/build"))
+    arranged = decided.arrangement
     expectEqual(try graphs(.rejectLink(source: "home/notes|a.ts|function|a", target: "work/shop|b.ts|function|b", relation: "calls", note: "")), [], "a link between two graphs is about both, so it's in neither")
     try kept.write(to: decided.logURL)
 

@@ -404,6 +404,29 @@ func wholeMoveChecks() throws {
     let unplugged = try opened.carryWaiting(now: anOldDate)
     check(there == nil && unplugged == nil, "a decision goes on waiting while its project is there, also on a disk that isn't attached now")
     try manager.removeItem(at: lamp)
+    // The link can be a level up, at the main folder.
+    func wait(for project: String, _ path: String) {
+        DataMove.change(in: new) {
+            ($0.waiting, $0.waitingItems) = ([.init(entry: entry, project: project, decision: "")], ["lamp_on": OldItem(path: path, label: "on()")])
+        }
+    }
+    let attic = bench.made.root.appendingPathComponent("attic")
+    let labels = FolderFile.load(from: new) ?? FolderMap()
+    var labelled = labels
+    labelled.folders.append(FolderLabel(path: "attic", purpose: .personal, holdsProjects: true))
+    try FolderFile.save(labelled, to: new)
+    wait(for: "attic/lamp", "attic/lamp/src/a.ts")
+    try manager.createSymbolicLink(atPath: attic.path, withDestinationPath: "/Volumes/no-such-disk/attic")
+    _ = try Workspace(source: GraphSource(outDirectory: new), cacheDirectory: bench.cache).carryWaiting(now: anOldDate)
+    expectEqual(DataMove.savedReport(in: new)?.waiting.map(\.project), ["attic/lamp"], "also when it's the main folder that is on it")
+    try manager.removeItem(at: attic)
+    try FolderFile.save(labels, to: new)
+    // Its project can have another name by now, as when a main folder no longer holds projects.
+    try manager.createDirectory(at: lamp, withIntermediateDirectories: true)
+    wait(for: "work/lamp/src", "work/lamp/src/a.ts")
+    _ = try opened.carryWaiting(now: anOldDate)
+    expectEqual(DataMove.savedReport(in: new)?.waiting.map(\.project), ["work/lamp"], "one whose project has another name now waits for that")
+    try manager.removeItem(at: lamp)
     _ = try opened.carryWaiting(now: anOldDate)
     expectEqual(DataMove.savedReport(in: new)?.waiting, [], "and no longer once the project has gone")
     expectEqual(resume()?.lost.last, "Hide \"on\" in work/lamp/src/a.ts: work/lamp isn't there any more", "which is said on the last screen, opened again")

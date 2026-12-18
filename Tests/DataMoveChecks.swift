@@ -314,12 +314,19 @@ func carriedDecisionChecks() throws {
     let copies = made.root.appendingPathComponent(GraphCopies.notes, isDirectory: true)
     try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: true)
     try (GraphCopies.marks[GraphCopies.notes]! + " -->\n").write(to: copies.appendingPathComponent("shop.md"), atomically: true, encoding: .utf8)
-    let never = ["loose": OldItem(path: "work/tool.ts", label: "run()"), "note": OldItem(path: "ai-memory/shop.md", label: "Shop")]
-    let noWait = try CarriedDecisions.carry(log([.hideNode(id: "loose", label: "run()"), .hideNode(id: "note", label: "Shop")]), old: never, index: index, now: now)
-    expectEqual(noWait.waiting, [], "nothing waits for what will never be indexed")
-    expectEqual(noWait.lost, ["Hide \"run\" in work/tool.ts: work isn't one of your projects"], "a file beside the projects is named")
+    let worktree = made.root.appendingPathComponent("work/shop-fix", isDirectory: true), away = made.root.appendingPathComponent("work/away")
+    try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+    try "gitdir: \(made.at("work/shop"))/.git/worktrees/shop-fix\n".write(to: worktree.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+    try FileManager.default.createSymbolicLink(atPath: away.path, withDestinationPath: "/Volumes/no-such-disk/away")
+    let never = [
+        "loose": OldItem(path: "work/tool.ts", label: "run()"), "note": OldItem(path: "ai-memory/shop.md", label: "Shop"),
+        "fix": OldItem(path: "work/shop-fix/src/a.ts", label: "fix()"), "far": OldItem(path: "work/away/src/a.ts", label: "far()"),
+    ]
+    let noWait = try CarriedDecisions.carry(log(["loose": "run()", "note": "Shop", "fix": "fix()", "far": "far()"].sorted { $0.key > $1.key }.map { .hideNode(id: $0.key, label: $0.value) }), old: never, index: index, now: now)
+    expectEqual(noWait.waiting.map(\.project), ["work/away"], "nothing waits for what will never be indexed, and a project on a disk that isn't attached can be")
+    expectEqual(noWait.lost, ["Hide \"run\" in work/tool.ts: work isn't one of your projects", "Hide \"fix\" in work/shop-fix/src/a.ts: work/shop-fix is a worktree, not a project of its own"], "a file beside the projects is named, and so is a worktree's")
     expectEqual(noWait.notNeeded, ["Hide \"Shop\" in ai-memory/shop.md: it's in a copy Graphitree made for graphify, which isn't needed any more"], "and a copy Graphitree made is no longer needed")
-    try FileManager.default.removeItem(at: copies)
+    for made in [copies, worktree, away] { try FileManager.default.removeItem(at: made) }
     expectEqual(try carry([.hideNode(id: "unheard_of", label: "mystery()")]).lost, ["Hide \"mystery\": the old graph doesn't have it, so there's no file to find it by"], "so is an item the old graph no longer has")
     expectEqual(try carry([.hideNode(id: "string", label: "String")]).notNeeded, ["Hide \"String\": things without a file aren't in the new index"], "and things that had no file are no longer there to hide")
 

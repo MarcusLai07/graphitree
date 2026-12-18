@@ -351,6 +351,8 @@ enum FolderMoves {
             throw PlaybookError(message: "Couldn't move \(old): \(reason).")
         }
         FolderScan.forgetDetectedGroups(root: root)
+        // First, because a refresh that has just ended can look for the project these wait for.
+        DataMove.follow(from: old, to: new, in: outDirectory)
 
         // Worktree links, in both directions.
         let git = PlaybookBackup.git()
@@ -427,7 +429,6 @@ enum FolderMoves {
                 fixups.problems.append("The cleanup decisions about it couldn't be changed, so what you hid there shows again: \(error.localizedDescription)")
             }
         }
-        DataMove.follow(from: old, to: new, in: outDirectory)
 
         // Repos inside that follow the workflow keep their place in Workflow › Repos.
         do {

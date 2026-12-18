@@ -168,7 +168,10 @@ func projectPlacesChecks() throws {
     try FolderFile.save(map, to: made.out)
     expectEqual(made.places.projects(), ["work/shop", "work/till"], "a main folder that's switched off leaves out what's in it")
     check(refusal("/", .init(folder: "home")) == "home is left out of the index in Graphitree, so there's nothing to ask.", "and says so")
-    map.folders[1].isIncluded = true
+    (map.folders[0].isIncluded, map.folders[1].isIncluded) = (false, true)
+    try FolderFile.save(map, to: made.out)
+    expectEqual(made.places.leftOutProjects().filter { $0.hasPrefix("work/") }, ["work/shop", "work/till"], "the ones that are left out are projects too, so a worktree isn't one of them")
+    map.folders[0].isIncluded = true
     map.placement["work/till"] = .leftOut(reason: "Reference")
     try FolderFile.save(map, to: made.out)
     expectEqual(made.places.projects(), ["home/notes", "home/shop", "work/shop"], "so does leaving out one project in Arrange")
@@ -194,6 +197,10 @@ func projectPlacesChecks() throws {
     try FileManager.default.createDirectory(at: alone.appendingPathComponent("src/deep"), withIntermediateDirectories: true)
     let single = ProjectPlaces(source: GraphSource(outDirectory: alone.appendingPathComponent("graphitree-data")), leftOut: LeftOut(lines: []))
     expectEqual(single.projects(), ["alone"], "a map of a single repo has one project, the repo")
+    let fix = base.appendingPathComponent("alone-fix", isDirectory: true), ofWorktree = fix.appendingPathComponent(DataFolder.name)
+    try FileManager.default.createDirectory(at: ofWorktree, withIntermediateDirectories: true)
+    try "gitdir: /repos/alone/.git/worktrees/alone-fix\n".write(to: fix.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+    expectEqual(ProjectPlaces(source: GraphSource(outDirectory: ofWorktree), leftOut: LeftOut(lines: [])).projects(), ["alone-fix"], "also when that's a worktree with a map of its own")
     expectEqual(try single.scope(from: alone.path + "/src/deep", .init()), .one(project: "alone", folder: alone, isWorktree: false), "which is what's asked inside it")
     expectEqual(try single.scope(from: "/", .init(everywhere: true)), .one(project: "alone", folder: alone, isWorktree: false), "and from anywhere else")
 }
