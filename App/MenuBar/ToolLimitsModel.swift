@@ -21,7 +21,7 @@ final class ToolLimitsModel: ObservableObject {
         }
     }
 
-    /// The screenshot tool turns this off: it never asks the network.
+    /// The screenshot tool turns this off: it never asks the network or a running tool.
     static var readsLimits = true
 
     let provider: UsageProvider
@@ -77,11 +77,7 @@ final class ToolLimitsModel: ObservableObject {
             problem = nil
         case .failure(let failure):
             problem = failure
-            // Signed out, or a plan without limits: an older reading no longer stands for anything.
-            switch failure {
-            case .notSignedIn, .noLimits: reading = nil
-            case .expired, .notRunning, .offline, .http, .unreadable: break
-            }
+            if failure.clearsReading { reading = nil }
         }
         return true
     }

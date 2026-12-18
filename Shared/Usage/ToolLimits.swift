@@ -31,6 +31,15 @@ enum LimitProblem: Error, Equatable, Sendable {
         }
     }
 
+    /// Whether an older reading goes with it. Signed out, or on a plan without limits, an older
+    /// reading no longer stands for anything; after any other failure it stays, marked old.
+    var clearsReading: Bool {
+        switch self {
+        case .notSignedIn, .noLimits: return true
+        case .expired, .notRunning, .offline, .http, .unreadable: return false
+        }
+    }
+
     /// A connection failure as one of these.
     static func from(_ error: Error) -> LimitProblem {
         if let problem = error as? LimitProblem { return problem }

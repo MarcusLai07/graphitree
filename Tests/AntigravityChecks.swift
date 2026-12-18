@@ -29,7 +29,7 @@ func antigravityChecks() throws {
       "description":"Within each group, models share a weekly limit."
     },"fromBusinessAiCode":false}}
     """#.utf8)
-    let reading = try AntigravityUsage.reading(summary: answer, plan: "Starter Sample", at: now).get()
+    let reading = try AntigravityUsage.reading(summary: answer, at: now).get()
     expectEqual(reading.windows.map(\.id), ["gemini-weekly", "claude-weekly"],
                 "a bar per bucket, groups in agy's order; a disabled bucket and a group's bucket repeated outside it are left out")
     expectEqual(reading.windows.first, LimitWindow(id: "gemini-weekly", title: "Gemini Models · weekly", utilization: 75,
@@ -37,13 +37,12 @@ func antigravityChecks() throws {
                 "titled from its group and window, a quarter left is 75% used, resetting weekly")
     expectEqual(reading.windows.last?.utilization, 0, "all of it left is 0% used")
     expectEqual(reading.windows.last?.resetsAt, reset, "a reset time with nanoseconds is read to the second")
-    expectEqual(reading.plan, "Starter Sample", "the plan's name is the one given")
     expectEqual(reading.fetchedAt, now, "as of now")
 
     func one(_ bucket: String, group: String? = "Gemini Models") throws -> LimitWindow? {
         let body = group.map { #"{"summary":{"response":{"groups":[{"displayName":"\#($0)","buckets":[\#(bucket)]}]}}}"# }
             ?? #"{"summary":{"response":{"buckets":[\#(bucket)]}}}"#
-        return try AntigravityUsage.reading(summary: Data(body.utf8), plan: nil, at: now).get().windows.first
+        return try AntigravityUsage.reading(summary: Data(body.utf8), at: now).get().windows.first
     }
     expectEqual(try one(#"{"bucketId":"b","window":"weekly","remainingFraction":0}"#)?.utilization, 100,
                 "none left is 100% used: a figure inside a oneof is written even when it's 0")
@@ -61,48 +60,47 @@ func antigravityChecks() throws {
                 "with no group, name or window, it's simply Antigravity's")
     expectEqual(try one(#"{"bucketId":"b","remainingFraction":1.5}"#)?.utilization, 0, "more than all left still reads 0% used")
 
-    expectEqual(AntigravityUsage.reading(summary: Data(#"{"summary":{"response":{}}}"#.utf8), plan: nil, at: now),
+    expectEqual(AntigravityUsage.reading(summary: Data(#"{"summary":{"response":{}}}"#.utf8), at: now),
                 .failure(.noLimits(AntigravityUsage.Says.noBuckets)), "an answer with no buckets has no limits to show")
-    expectEqual(AntigravityUsage.reading(summary: Data(#"{"summary":{}}"#.utf8), plan: nil, at: now),
-                .failure(.noLimits(AntigravityUsage.Says.noBuckets)), "nor does an empty summary")
-    expectEqual(AntigravityUsage.reading(summary: Data(#"{"summary":{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"b","disabled":true,"remainingFraction":1}]}]}}}"#.utf8), plan: nil, at: now),
-                .failure(.noLimits(AntigravityUsage.Says.noBuckets)), "or one whose only bucket is disabled")
-    expectEqual(AntigravityUsage.reading(summary: Data("{}".utf8), plan: nil, at: now), .failure(.unreadable),
+    expectEqual(AntigravityUsage.reading(summary: Data(#"{"summary":{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"b","disabled":true,"remainingFraction":1}]}]}}}"#.utf8), at: now),
+                .failure(.noLimits(AntigravityUsage.Says.noBuckets)), "nor does one whose only bucket is disabled")
+    expectEqual(AntigravityUsage.reading(summary: Data(#"{"summary":{}}"#.utf8), at: now), .failure(.unreadable),
+                "a summary without its response is a shape Graphitree doesn't know, not a plan without limits, so the older reading stays")
+    expectEqual(AntigravityUsage.reading(summary: Data(#"{"summary":{"answer":{"buckets":[]}}}"#.utf8), at: now), .failure(.unreadable),
+                "and so is a response under another name")
+    expectEqual(AntigravityUsage.reading(summary: Data("{}".utf8), at: now), .failure(.unreadable),
                 "an answer without a summary is in a shape Graphitree doesn't know, so the older reading stays")
-    expectEqual(AntigravityUsage.reading(summary: Data("[1]".utf8), plan: nil, at: now), .failure(.unreadable), "nor is a list")
-    expectEqual(AntigravityUsage.reading(summary: Data("not json".utf8), plan: nil, at: now), .failure(.unreadable), "nor text")
+    expectEqual(AntigravityUsage.reading(summary: Data("[1]".utf8), at: now), .failure(.unreadable), "nor is a list")
+    expectEqual(AntigravityUsage.reading(summary: Data("not json".utf8), at: now), .failure(.unreadable), "nor text")
 
     // MARK: Windows
 
-    func window(_ text: String?) -> String {
-        let found = AntigravityUsage.window(text)
-        return "\(found.label ?? "-") \(found.span.map { String(Int($0)) } ?? "-")"
+    /// A bucket's title and length, from its window as agy writes it.
+    func window(_ text: String?) throws -> String {
+        let field = text.map { #","window":"\#($0)""# } ?? ""
+        let found = try one(#"{"bucketId":"b","remainingFraction":0.5\#(field)}"#)
+        return "\(found?.title ?? "-") \(found?.span.map { String(Int($0)) } ?? "-")"
     }
     for text in ["weekly", "WEEKLY", "QUOTA_WINDOW_WEEKLY", "week", "7d", "168h", "604800s", "1w"] {
-        expectEqual(window(text), "weekly 604800", "\(text) is a week")
+        expectEqual(try window(text), "Gemini Models · weekly 604800", "\(text) is a week")
     }
     for text in ["daily", "DAY", "24h", "86400s", "1d"] {
-        expectEqual(window(text), "daily 86400", "\(text) is a day")
+        expectEqual(try window(text), "Gemini Models · daily 86400", "\(text) is a day")
     }
-    expectEqual(window("5h"), "5-hour 18000", "5h is five hours")
-    expectEqual(window("18000s"), "5-hour 18000", "and so are 18000 seconds")
-    expectEqual(window("3d"), "3-day 259200", "a number of days is that many days")
-    expectEqual(window("monthly"), "monthly -", "a month has no fixed length, so no pace")
-    expectEqual(window("rolling"), "rolling -", "a window Graphitree doesn't know keeps its own word")
-    expectEqual(window(""), "- -", "an empty window is no window")
-    expectEqual(window(nil), "- -", "and so is none")
-
-    // MARK: The plan's name
+    expectEqual(try window("5h"), "Gemini Models · 5-hour 18000", "5h is five hours")
+    expectEqual(try window("18000s"), "Gemini Models · 5-hour 18000", "and so are 18000 seconds")
+    expectEqual(try window("3d"), "Gemini Models · 3-day 259200", "a number of days is that many days")
+    expectEqual(try window("monthly"), "Gemini Models · monthly -", "a month has no fixed length, so no pace")
+    expectEqual(try window("rolling"), "Gemini Models · rolling -", "a window Graphitree doesn't know keeps its own word")
+    expectEqual(try window("infs"), "Gemini Models · infs -", "and odd text never becomes a length")
+    expectEqual(try window(""), "Gemini Models -", "an empty window is no window")
+    expectEqual(try window(nil), "Gemini Models -", "and so is none")
 
     let status = Data(#"""
     {"userStatus":{"name":"Sample Person","email":"someone@example.com",
       "userTier":{"id":"sample-tier","name":"Starter Sample","description":"A made-up tier."},
       "planStatus":{"planInfo":{"planName":"Other Sample"}}}}
     """#.utf8)
-    expectEqual(AntigravityUsage.planName(userStatus: status), "Starter Sample", "the plan is the user tier's name, as agy's /models shows it")
-    expectEqual(AntigravityUsage.planName(userStatus: Data(#"{"userStatus":{"userTier":{"name":"  "}}}"#.utf8)), nil, "a blank name is none")
-    expectEqual(AntigravityUsage.planName(userStatus: Data(#"{"userStatus":{}}"#.utf8)), nil, "no tier, no plan's name")
-    expectEqual(AntigravityUsage.planName(userStatus: Data("[1]".utf8)), nil, "nor from another shape")
 
     // MARK: Finding agy
 
@@ -113,6 +111,7 @@ func antigravityChecks() throws {
                 [home.path + "/.gemini/antigravity-cli/daemon", home.path + "/.gemini/antigravity/daemon"],
                 "agy's daemon folder first, then the Antigravity app's")
     check(AntigravityUsage.processIsAlive(getpid()), "this process is alive")
+    check(!AntigravityUsage.processIsAlive(1), "another user's process isn't taken as agy, which runs as you: launchd is root's")
     check(!AntigravityUsage.processIsAlive(0) && !AntigravityUsage.processIsAlive(-1),
           "pid 0 and below name no one process, so they're never taken as agy")
 
@@ -183,9 +182,21 @@ func antigravityChecks() throws {
     let noStatus = limits([(answer, 200), (Data(), 500)])
     expectEqual(noStatus.0.map(\.plan), .success(nil), "without the user status, the bars still show, without a plan's name")
     expectEqual(noStatus.0.map(\.windows.count), .success(2), "with both bars")
-    let empty = limits([(Data(#"{"summary":{}}"#.utf8), 200)])
+    let empty = limits([(Data(#"{"summary":{"response":{}}}"#.utf8), 200)])
     expectEqual(empty.0, .failure(.noLimits(AntigravityUsage.Says.noBuckets)), "no buckets, no limits")
     expectEqual(empty.1, 1, "and no second question")
+
+    // MARK: The plan's name
+
+    func plan(_ tier: String) -> String? {
+        try? limits([(answer, 200), (Data(tier.utf8), 200)]).0.get().plan
+    }
+    expectEqual(plan(#"{"userStatus":{"userTier":{"name":"Antigravity Starter Sample"}}}"#), "Starter Sample",
+                "the tool's own name is left off the plan's, which shows beside it")
+    expectEqual(plan(#"{"userStatus":{"userTier":{"name":"Antigravity"}}}"#), "Antigravity", "unless it's all the name there is")
+    expectEqual(plan(#"{"userStatus":{"userTier":{"name":"  "}}}"#), nil, "a blank name is none")
+    expectEqual(plan(#"{"userStatus":{}}"#), nil, "no tier, no plan's name")
+    expectEqual(plan("[1]"), nil, "nor from another shape")
 
     // MARK: The problem says what to do
 
@@ -193,6 +204,12 @@ func antigravityChecks() throws {
                 "a tool that isn't running says how to start it")
     check(!AntigravityUsage.Says.notRunning.isEmpty && AntigravityUsage.Says.notRunning.contains("agy"),
           "and names agy")
+    check(!LimitProblem.notRunning(AntigravityUsage.Says.notRunning).clearsReading,
+          "the last reading stays while agy is closed, marked old")
+    check(!LimitProblem.unreadable.clearsReading && !LimitProblem.offline.clearsReading && !LimitProblem.http(500).clearsReading,
+          "and through a failure that says nothing of the plan")
+    check(LimitProblem.notSignedIn("x").clearsReading && LimitProblem.noLimits("x").clearsReading,
+          "signed out, or a plan without limits, the older reading no longer stands for anything")
 }
 
 /// Stands in for agy's server: records each request and gives the next answer, or fails.

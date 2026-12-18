@@ -319,6 +319,7 @@ MainActor.assumeIsolated {
     UsageFeed.isEnabled = false
     CodexLimits.readsLogs = false
     UsageRefresher.readsLimits = false
+    ToolLimitsModel.readsLimits = false
 }
 
 // Read Graphitree's own settings, such as which graph is open. Writes stay in this tool's domain.

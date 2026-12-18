@@ -117,7 +117,6 @@ func menuBarAndWidgetChecks() throws {
     expectEqual(UsageProvider.gemini.brandID, "tool:gemini", "Gemini CLI wears its own brand, not the Gemini API's")
     expectEqual(UsageProvider.allCases.map(\.logoName), ["claude-code", "codex", "gemini-cli", nil, "copilot", "opencode"],
                 "each tool's logo has a file the widget bundles, but Antigravity's, which AI Models draws as a monogram too")
-    expectEqual(UsageProvider.antigravity.monogram, "Ag", "so the widget draws Antigravity's monogram, as AI Models does")
     expectEqual(UsageProvider.antigravity.connectionID, "antigravity", "Antigravity is AI Models' tool of that id")
     check(!UsageProvider.antigravity.readsSnapshot, "and reports its limits as a LimitReading")
     expectEqual(UsageProvider.allCases.filter { !$0.hasCalls }, [.antigravity],

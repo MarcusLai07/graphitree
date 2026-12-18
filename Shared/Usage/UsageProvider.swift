@@ -80,9 +80,6 @@ enum UsageProvider: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The letters on its tile when it has no logo, as AI Models draws them.
-    var monogram: String { self == .antigravity ? "Ag" : String(name.prefix(2)) }
-
     /// Whether Graphitree reads the tool's calls. agy keeps no call log it can read, so
     /// Antigravity shows only its limits.
     var hasCalls: Bool { self != .antigravity }

@@ -55,12 +55,13 @@ func shootWidgets(folder: URL) async throws {
 @MainActor
 func shootToolCard(folder: URL) async throws {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    ToolLimitsModel.readsLimits = false
     let now = Date()
     let reset = now.addingTimeInterval(3 * 86400 + 7 * 3600)
     let reading = LimitReading(fetchedAt: now.addingTimeInterval(-120), windows: [
         LimitWindow(id: "gemini-weekly", title: "Gemini Models · weekly", utilization: 40, resetsAt: reset, span: 7 * 86400),
         LimitWindow(id: "claude-weekly", title: "Claude Models · weekly", utilization: 10, resetsAt: reset, span: 7 * 86400),
+        LimitWindow(id: "image-daily", title: "Image Models · daily", utilization: nil, resetsAt: now.addingTimeInterval(5 * 3600),
+                    span: 86400, detail: "12 left"),
     ], plan: "Starter Quota")
     let model = ToolLimitsModel.antigravity
     for (name, shown, problem) in [("read", Optional(reading), LimitProblem?.none),
@@ -126,6 +127,8 @@ private func sampleFeed(now: Date, showLeft: Bool) -> WidgetFeed {
     let antigravity = WidgetFeed.Plan(limits: LimitReading(fetchedAt: now.addingTimeInterval(-60), windows: [
         LimitWindow(id: "gemini-weekly", title: "Gemini Models · weekly", utilization: 40, resetsAt: antigravityReset, span: 7 * 86400),
         LimitWindow(id: "claude-weekly", title: "Claude Models · weekly", utilization: 10, resetsAt: antigravityReset, span: 7 * 86400),
+        LimitWindow(id: "image-daily", title: "Image Models · daily", utilization: nil, resetsAt: now.addingTimeInterval(5 * 3600),
+                    span: 86400, detail: "12 left"),
     ], plan: "Starter Quota"), name: "Starter Quota")
     return WidgetFeed(written: now, showLeft: showLeft, metrics: [.session, .weekly, .weeklyFable],
                       plans: [.claude: claude, .codex: codex, .copilot: copilot, .gemini: gemini, .antigravity: antigravity])

@@ -333,7 +333,7 @@ struct UsageView: View {
                 if let model = toolLimits, let fetchedAt = model.reading?.fetchedAt {
                     AgeIndicator(since: fetchedAt, stale: model.isStale)
                 }
-                RefreshButton(isRefreshing: analytics.isLoading || (toolLimits?.isReading ?? false), help: "Read the limits and logs again") {
+                RefreshButton(isRefreshing: analytics.isLoading || (toolLimits?.isReading ?? false), help: provider.hasCalls ? "Read the limits and logs again" : "Read the limits again") {
                     await toolLimits?.refresh(force: true)
                     await analytics.reload()
                 }
@@ -393,7 +393,7 @@ struct UsageView: View {
                         allowances
                         if !provider.hasCalls {
                             EmptyStateView(icon: "gauge.with.dots.needle.33percent", title: "Limits only, for now",
-                                           message: "agy keeps no record of its calls that Graphitree can read, so only Antigravity's limits show. They're read from agy while it runs, every five minutes.")
+                                           message: "agy keeps no record of its calls that Graphitree can read, so only Antigravity's limits show. They're read from agy while it runs.")
                                 .designCard()
                         } else if provider.readsSnapshot || analytics.hasLogs {
                             ClaudeCodeSection(analytics: analytics, period: period)

@@ -145,8 +145,8 @@ extension UsageEntry {
 
 // MARK: - Shared pieces
 
-/// The provider's logo on its tile, as AI Models draws it. Antigravity has no logo file, so its tile
-/// carries its monogram in AI Models' colours.
+/// The provider's logo on its tile, as AI Models draws it. Antigravity, the one tool without a logo
+/// file, carries its monogram "Ag" in AI Models' colours.
 struct ProviderMark: View {
     let provider: UsageProvider
     var size: CGFloat = 14
@@ -160,7 +160,7 @@ struct ProviderMark: View {
             .fill(provider == .claude ? Color(hex: 0xF0EEE6) : provider.logoName == nil ? Color(hex: 0x1A1C20) : Color.white)
             .overlay {
                 if provider.logoName == nil {
-                    Text(provider.monogram)
+                    Text("Ag")
                         .font(.system(size: size * 0.46, weight: .bold, design: .rounded))
                         .foregroundStyle(Color(hex: 0x8AB4F8))
                         .minimumScaleFactor(0.5)
@@ -383,14 +383,16 @@ struct BarsWidgetView: View {
                     AgeBadge(since: fetchedAt, stale: entry.isStale)
                 }
             }
-            (Text("\(Int(hero.shownPercent))")
-                .font(.system(size: 40, weight: .medium).monospacedDigit())
-                .foregroundStyle(hero.percent >= 70 ? hero.color : Color.primary)
-             + Text("%")
-                .font(.system(size: 20, weight: .medium))
-             + Text(hero.unitText.map { " \($0)" } ?? "")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary))
+            (hero.isKnown
+                ? Text("\(Int(hero.shownPercent))")
+                    .font(.system(size: 40, weight: .medium).monospacedDigit())
+                    .foregroundStyle(hero.percent >= 70 ? hero.color : Color.primary)
+                  + Text("%")
+                    .font(.system(size: 20, weight: .medium))
+                  + Text(hero.unitText.map { " \($0)" } ?? "")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                : Text(hero.valueText).font(.system(size: 28, weight: .medium).monospacedDigit()))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .padding(.top, 4)

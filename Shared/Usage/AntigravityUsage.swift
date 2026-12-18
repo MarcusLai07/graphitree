@@ -33,7 +33,7 @@ enum AntigravityUsage {
         do {
             let (data, status) = try await send(request("GetUserQuotaSummary", to: daemon))
             if let problem = problem(status: status) { return .failure(problem) }
-            let result = Self.reading(summary: data, plan: nil, at: now)
+            let result = Self.reading(summary: data, at: now)
             guard case .success(var fresh) = result else { return result }
             // The plan's name is a nicety: without it, the bars still stand.
             if let status = try? await send(request("GetUserStatus", to: daemon)), (200..<300).contains(status.1) {
@@ -94,10 +94,11 @@ enum AntigravityUsage {
         return found.max { $0.modified < $1.modified }
     }
 
-    /// Whether a process is running. A process of another user's that's alive answers EPERM.
+    /// Whether a process of this user's is running. agy runs as you, so another user's process,
+    /// which answers EPERM, is never taken as agy.
     static func processIsAlive(_ pid: Int32) -> Bool {
         guard pid > 0 else { return false }
-        return kill(pid, 0) == 0 || errno == EPERM
+        return kill(pid, 0) == 0
     }
 
     // MARK: Asking agy
@@ -106,7 +107,8 @@ enum AntigravityUsage {
 
     /// A Connect call to one of the language server's methods, with an empty request.
     static func request(_ method: String, to daemon: Daemon) -> URLRequest {
-        // `localhost`, as Graphitree reaches Ollama: this Mac only, and plain HTTP is allowed there.
+        // `localhost`, as Graphitree reaches Ollama: this Mac only. App Transport Security turns
+        // down plain HTTP to an address such as 127.0.0.1 since macOS 14, but not to localhost.
         var request = URLRequest(url: URL(string: "http://localhost:\(daemon.port)/\(service)/\(method)")!, timeoutInterval: 5)
         request.httpMethod = "POST"
         request.httpBody = Data("{}".utf8)
@@ -190,15 +192,15 @@ enum AntigravityUsage {
 
     /// The buckets as windows: each group's in agy's order, then any outside a group that no group
     /// already had. Disabled buckets are left out.
-    static func reading(summary data: Data, plan: String?, at now: Date) -> Result<LimitReading, LimitProblem> {
-        guard let answer = try? JSONDecoder().decode(Answer.self, from: data), let summary = answer.summary else {
+    /// A summary without its response is a shape Graphitree doesn't know, not a plan without limits.
+    static func reading(summary data: Data, at now: Date) -> Result<LimitReading, LimitProblem> {
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: data), let quota = answer.summary?.response else {
             return .failure(.unreadable)
         }
-        let quota = summary.response
         var windows: [LimitWindow] = []
         var seen = Set<String>()
-        let grouped = (quota?.groups ?? []).flatMap { group in (group.buckets ?? []).map { (group.displayName, $0) } }
-        let loose = (quota?.buckets ?? []).map { (String?.none, $0) }
+        let grouped = (quota.groups ?? []).flatMap { group in (group.buckets ?? []).map { (group.displayName, $0) } }
+        let loose = (quota.buckets ?? []).map { (String?.none, $0) }
         for (group, bucket) in grouped + loose where bucket.disabled != true {
             let found = window(bucket.window)
             let name = clean(group) ?? clean(bucket.displayName)
@@ -215,7 +217,7 @@ enum AntigravityUsage {
             ))
         }
         guard !windows.isEmpty else { return .failure(.noLimits(Says.noBuckets)) }
-        return .success(LimitReading(fetchedAt: now, windows: windows, plan: plan))
+        return .success(LimitReading(fetchedAt: now, windows: windows))
     }
 
     private static func clean(_ text: String?) -> String? {
@@ -226,7 +228,7 @@ enum AntigravityUsage {
     /// A bucket's window, which agy writes as free text, as a word for its title and its length for
     /// the pace: "weekly" or "604800s" is a week, "5h" five hours. A word Graphitree doesn't know
     /// keeps its own text and has no length.
-    static func window(_ text: String?) -> (label: String?, span: TimeInterval?) {
+    private static func window(_ text: String?) -> (label: String?, span: TimeInterval?) {
         guard let raw = clean(text) else { return (nil, nil) }
         let word = raw.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
             .replacingOccurrences(of: " ", with: "")
@@ -276,10 +278,11 @@ enum AntigravityUsage {
         let userStatus: User?
     }
 
-    /// The user tier's name in `GetUserStatus`'s answer ("Antigravity Starter Quota"), as agy's
-    /// `/models` shows it. Only that is decoded: the answer also holds the account's name and
-    /// email, which are never read.
-    static func planName(userStatus data: Data) -> String? {
-        clean((try? JSONDecoder().decode(Status.self, from: data))?.userStatus?.userTier?.name)
+    /// The user tier's name in `GetUserStatus`'s answer, as agy's `/models` shows it, without the
+    /// tool's own name, which shows beside it: "Antigravity Starter Quota" is "Starter Quota". Only
+    /// that is decoded: the answer also holds the account's name and email, which are never read.
+    private static func planName(userStatus data: Data) -> String? {
+        guard let name = clean((try? JSONDecoder().decode(Status.self, from: data))?.userStatus?.userTier?.name) else { return nil }
+        return clean(name.hasPrefix("Antigravity ") ? String(name.dropFirst("Antigravity ".count)) : name)
     }
 }
