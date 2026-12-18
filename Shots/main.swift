@@ -48,7 +48,7 @@ struct ShotError: LocalizedError {
 func shoot() async throws {
     let arguments = CommandLine.arguments
     guard arguments.count >= 3 else {
-        throw ShotError(message: "usage: GraphitreeShots <window|firstrun|build|folders|playbook|agents|browse> <out.png> [-key value …]")
+        throw ShotError(message: "usage: GraphitreeShots <window|firstrun|build|folders|playbook|agents|browse|usage|widgets|toolcard> <out.png> [-key value …]")
     }
     let panel: ShellPanel
     if arguments[1] == "move" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" || arguments[1] == "commit" || arguments[1] == "serverepos" || arguments[1] == "setup" || arguments[1] == "skillimport" {

@@ -133,7 +133,7 @@ struct MenuBarView: View {
     }
 }
 
-/// Gemini CLI's, Copilot's or OpenCode's plan in the popover, from its `LimitReading`.
+/// Gemini CLI's, Antigravity's, Copilot's or OpenCode's plan in the popover, from its `LimitReading`.
 private struct ToolPlanSection: View {
     @ObservedObject var model: ToolLimitsModel
     let showLeft: Bool

@@ -121,7 +121,12 @@ enum AntigravityUsage {
     }
 
     /// Nothing from these requests is kept: no cookies, no cache.
-    private static let network = URLSession(configuration: .ephemeral)
+    private static let network: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        // Straight to agy on this Mac, never through a proxy, which would see the pass.
+        configuration.connectionProxyDictionary = [:]
+        return URLSession(configuration: configuration)
+    }()
 
     @Sendable static func post(_ request: URLRequest) async throws -> (Data, Int) {
         let (data, response) = try await network.data(for: request)
@@ -203,20 +208,26 @@ enum AntigravityUsage {
         let loose = (quota.buckets ?? []).map { (String?.none, $0) }
         for (group, bucket) in grouped + loose where bucket.disabled != true {
             let found = window(bucket.window)
-            let name = clean(group) ?? clean(bucket.displayName)
-            let id = clean(bucket.bucketId) ?? [name ?? "", found.label ?? clean(bucket.displayName) ?? ""].joined(separator: "/")
+            let groupName = clean(group)
+            let name = groupName ?? clean(bucket.displayName)
+            // In a group, a bucket without a window is told apart by its own name.
+            let label = found.label ?? (groupName == nil ? nil : clean(bucket.displayName))
+            let id = clean(bucket.bucketId) ?? [name ?? "", label ?? ""].joined(separator: "/")
             guard seen.insert(id).inserted else { continue }
-            let title = [name, found.label].compactMap { $0 }.joined(separator: " · ")
+            let title = [name, label].compactMap { $0 }.joined(separator: " · ")
             windows.append(LimitWindow(
                 id: id,
                 title: title.isEmpty ? "Antigravity" : title,
-                utilization: bucket.remainingFraction.map { min(100, max(0, (1 - $0) * 100)) },
+                // Rounded to a millionth of a point, so 0.8 left is 20% used, not 19.999…, which shows as 19%.
+                utilization: bucket.remainingFraction.map { min(100, max(0, ((1 - $0) * 100 * 1e6).rounded() / 1e6)) },
                 resetsAt: bucket.resetTime.flatMap(date),
                 span: found.span,
                 detail: bucket.remainingFraction == nil ? bucket.remainingAmount.map { "\($0) left" } : nil
             ))
         }
         guard !windows.isEmpty else { return .failure(.noLimits(Says.noBuckets)) }
+        // No bucket with a figure: the figure has moved to a name Graphitree doesn't know.
+        guard windows.contains(where: { $0.utilization != nil || $0.detail != nil }) else { return .failure(.unreadable) }
         return .success(LimitReading(fetchedAt: now, windows: windows))
     }
 

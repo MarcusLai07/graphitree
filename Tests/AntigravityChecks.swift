@@ -46,12 +46,23 @@ func antigravityChecks() throws {
     }
     expectEqual(try one(#"{"bucketId":"b","window":"weekly","remainingFraction":0}"#)?.utilization, 100,
                 "none left is 100% used: a figure inside a oneof is written even when it's 0")
-    let unknown = try one(#"{"bucketId":"b","window":"weekly","resetTime":"2026-12-22T00:00:00Z"}"#)
+    let known = #"{"bucketId":"k","window":"daily","remainingFraction":0.5}"#
+    let unknown = try one(#"{"bucketId":"b","window":"weekly","resetTime":"2026-12-22T00:00:00Z"},"# + known)
     check(unknown != nil && unknown?.utilization == nil,
-          "a bucket with no remaining figure gets a bar with no percent, neither 0% nor 100%")
+          "a bucket with no remaining figure, beside one with a figure, gets a bar with no percent, neither 0% nor 100%")
     let amount = try one(#"{"bucketId":"b","window":"weekly","remainingAmount":"12"}"#)
     check(amount?.utilization == nil && amount?.detail == "12 left",
           "a count left with no fraction says how many are left, without a percent")
+    expectEqual(AntigravityUsage.reading(summary: Data(#"{"summary":{"response":{"buckets":[{"bucketId":"a","window":"weekly","remaining":0.5},{"bucketId":"b","window":"daily","left":"3"}]}}}"#.utf8), at: now),
+                .failure(.unreadable),
+                "when no bucket has a figure, the figure has moved to a name Graphitree doesn't know: the older reading stays, rather than bars that say nothing")
+    for (left, used) in [(0.8, 20.0), (0.34, 66), (0.55, 45), (0.67, 33), (0.93, 7), (0.999, 0.1)] {
+        expectEqual(try one(#"{"bucketId":"b","window":"weekly","remainingFraction":\#(left)}"#)?.utilization, used,
+                    "\(left) left is \(used)% used, not a hair under it")
+    }
+    let unnamed = try AntigravityUsage.reading(summary: Data(#"{"summary":{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"w","displayName":"Weekly Limit","remainingFraction":0.5},{"bucketId":"f","displayName":"Five-hour Limit","remainingFraction":0.5}]}]}}}"#.utf8), at: now).get()
+    expectEqual(unnamed.windows.map(\.title), ["Gemini Models · Weekly Limit", "Gemini Models · Five-hour Limit"],
+                "a group's buckets without a window are told apart by their own names")
     expectEqual(try one(#"{"window":"weekly","remainingFraction":0.5}"#)?.id, "Gemini Models/weekly",
                 "a bucket without an id is known by its group and window, so it stays the same bar between readings")
     expectEqual(try one(#"{"bucketId":"b","displayName":"Five-hour limit","window":"5h","remainingFraction":0.5}"#, group: nil)?.title,

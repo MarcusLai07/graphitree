@@ -64,7 +64,7 @@ struct UsageEntry: TimelineEntry {
     /// The reading as it stands at the entry's date: windows that have reset since read 0%.
     var snapshot: UsageSnapshot? { plan?.snapshot?.asOf(date) }
 
-    /// Gemini CLI's, Copilot's or OpenCode's limits as they stand at the entry's date.
+    /// Gemini CLI's, Antigravity's, Copilot's or OpenCode's limits as they stand at the entry's date.
     var limits: LimitReading? { plan?.limits?.asOf(date) }
 
     /// Pace is measured at the entry's date, so later entries move it along without a reading.
