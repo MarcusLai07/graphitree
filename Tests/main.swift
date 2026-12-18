@@ -2443,6 +2443,7 @@ try usageSummaryChecks()
 try codexChecks()
 try openCodeChecks()
 try geminiChecks()
+try antigravityChecks()
 try copilotChecks()
 try menuBarAndWidgetChecks()
 

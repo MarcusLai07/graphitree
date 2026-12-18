@@ -68,7 +68,7 @@ final class ToolLimitsModel: ObservableObject {
             // Signed out, or a plan without limits: an older reading no longer stands for anything.
             switch failure {
             case .notSignedIn, .noLimits: reading = nil
-            case .expired, .offline, .http, .unreadable: break
+            case .expired, .notRunning, .offline, .http, .unreadable: break
             }
         }
         return true

@@ -1,13 +1,17 @@
 import Foundation
 
 /// Why a tool's plan limits couldn't be read, as the Usage page, menu bar and widgets say it.
-/// For the tools whose limits come as `LimitReading`: Gemini CLI, GitHub Copilot and OpenCode.
+/// For the tools whose limits come as `LimitReading`: Gemini CLI, Antigravity, GitHub Copilot and
+/// OpenCode.
 enum LimitProblem: Error, Equatable, Sendable {
     /// The tool isn't signed in, or its sign-in can't be found. The text says how to sign in.
     case notSignedIn(String)
     /// The tool's own sign-in ran out. Graphitree never renews another tool's sign-in, so the text
     /// names the tool to open.
     case expired(String)
+    /// The tool answers only while it runs, and it isn't running or didn't answer. The last
+    /// reading stays, marked old. The text says what to open.
+    case notRunning(String)
     /// This plan has no limits to read, such as an API key or a personal Gemini account. The text
     /// says why.
     case noLimits(String)
@@ -19,7 +23,7 @@ enum LimitProblem: Error, Equatable, Sendable {
 
     var message: String {
         switch self {
-        case .notSignedIn(let text), .expired(let text), .noLimits(let text): return text
+        case .notSignedIn(let text), .expired(let text), .notRunning(let text), .noLimits(let text): return text
         case .offline: return "This Mac can't reach the network right now. It tries again on the next refresh."
         case .http(429): return "Rate limited. It tries again on the next refresh."
         case .http(let code): return "The request failed (HTTP \(code))."

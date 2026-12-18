@@ -53,6 +53,7 @@ struct ToolAllowancesCard: View {
         switch problem {
         case .notSignedIn: return "Not signed in"
         case .expired: return "Sign-in ran out"
+        case .notRunning: return "\(model.provider.toolName) isn't answering"
         case .noLimits: return "No plan limits to show"
         case .offline: return "Offline"
         case .http, .unreadable: return "Couldn't read \(model.provider.name)'s limits"
