@@ -71,6 +71,8 @@ final class ToolLimitsModel: ObservableObject {
         case .opencode: result = await OpenCodeUsage.limits(home: home)
         case .claude, .codex: return false
         }
+        // A read cut short, by leaving the page or switching tools, says nothing about the tool.
+        if case .failure = result, Task.isCancelled { return false }
         switch result {
         case .success(let fresh):
             reading = fresh

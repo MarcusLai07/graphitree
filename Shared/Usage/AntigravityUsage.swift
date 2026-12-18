@@ -218,8 +218,9 @@ enum AntigravityUsage {
             windows.append(LimitWindow(
                 id: id,
                 title: title.isEmpty ? "Antigravity" : title,
-                // Rounded to a millionth of a point, so 0.8 left is 20% used, not 19.999…, which shows as 19%.
-                utilization: bucket.remainingFraction.map { min(100, max(0, ((1 - $0) * 100 * 1e6).rounded() / 1e6)) },
+                // Rounded to a ten-thousandth of a point, so 0.8 left is 20% used, not 19.999…, which
+                // shows as 19%, even if agy works its fractions out in 32-bit floats.
+                utilization: bucket.remainingFraction.map { min(100, max(0, ((1 - $0) * 100 * 1e4).rounded() / 1e4)) },
                 resetsAt: bucket.resetTime.flatMap(date),
                 span: found.span,
                 detail: bucket.remainingFraction == nil ? bucket.remainingAmount.map { "\($0) left" } : nil

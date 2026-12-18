@@ -56,7 +56,7 @@ func antigravityChecks() throws {
     expectEqual(AntigravityUsage.reading(summary: Data(#"{"summary":{"response":{"buckets":[{"bucketId":"a","window":"weekly","remaining":0.5},{"bucketId":"b","window":"daily","left":"3"}]}}}"#.utf8), at: now),
                 .failure(.unreadable),
                 "when no bucket has a figure, the figure has moved to a name Graphitree doesn't know: the older reading stays, rather than bars that say nothing")
-    for (left, used) in [(0.8, 20.0), (0.34, 66), (0.55, 45), (0.67, 33), (0.93, 7), (0.999, 0.1)] {
+    for (left, used) in [(0.8, 20.0), (0.34, 66), (0.55, 45), (0.67, 33), (0.93, 7), (0.999, 0.1), (0.35000002, 65), (0.12345, 87.655)] {
         expectEqual(try one(#"{"bucketId":"b","window":"weekly","remainingFraction":\#(left)}"#)?.utilization, used,
                     "\(left) left is \(used)% used, not a hair under it")
     }
