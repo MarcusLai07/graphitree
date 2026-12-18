@@ -10,6 +10,7 @@ final class AnalyticsModel: ObservableObject {
     static let claude = AnalyticsModel(.claude)
     static let codex = AnalyticsModel(.codex)
     static let gemini = AnalyticsModel(.gemini)
+    static let antigravity = AnalyticsModel(.antigravity)
     static let copilot = AnalyticsModel(.copilot)
     static let opencode = AnalyticsModel(.opencode)
 
@@ -18,6 +19,7 @@ final class AnalyticsModel: ObservableObject {
         case .claude: return claude
         case .codex: return codex
         case .gemini: return gemini
+        case .antigravity: return antigravity
         case .copilot: return copilot
         case .opencode: return opencode
         }
@@ -55,6 +57,8 @@ final class AnalyticsModel: ObservableObject {
         case .claude: return FileManager.default.fileExists(atPath: TranscriptStats.claudeFolder.appendingPathComponent("projects").path)
         case .codex: return CodexSessions.hasSessions()
         case .gemini: return GeminiUsage.hasLogs(home: NSHomeDirectory())
+        // agy keeps no call log Graphitree can read: only its limits show.
+        case .antigravity: return false
         case .copilot: return CopilotUsage.hasLogs(home: NSHomeDirectory())
         case .opencode: return OpenCodeUsage.hasLogs(home: NSHomeDirectory())
         }
@@ -66,7 +70,7 @@ final class AnalyticsModel: ObservableObject {
     /// Graphitree's windows all closed: what was scanned goes, so a Graphitree waiting in the menu
     /// bar doesn't keep every request it read in memory. The Usage page scans again when it opens.
     static func releaseAll() {
-        for model in [claude, codex, gemini, copilot, opencode] { model.release() }
+        for model in [claude, codex, gemini, antigravity, copilot, opencode] { model.release() }
     }
 
     private func release() {
@@ -97,7 +101,7 @@ final class AnalyticsModel: ObservableObject {
         switch provider {
         case .claude: await reloadClaude()
         case .codex: await reloadCodex()
-        case .gemini, .copilot, .opencode: await reloadTool()
+        case .gemini, .antigravity, .copilot, .opencode: await reloadTool()
         }
     }
 
@@ -112,7 +116,7 @@ final class AnalyticsModel: ObservableObject {
             case .gemini: scan = GeminiUsage.scan(home: home, since: .distantPast)
             case .copilot: scan = CopilotUsage.scan(home: home, since: .distantPast)
             case .opencode: scan = OpenCodeUsage.scan(home: home, since: .distantPast)
-            case .claude, .codex: scan = TranscriptScan()
+            case .claude, .codex, .antigravity: scan = TranscriptScan()
             }
             scan.samples.sort { $0.ts < $1.ts }
             return scan

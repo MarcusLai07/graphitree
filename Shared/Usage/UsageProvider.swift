@@ -9,10 +9,12 @@ import Foundation
 ///   of the network or the keychain. The limits are as of Codex's last reply.
 /// - Gemini CLI, GitHub Copilot and OpenCode: limits as `LimitReading`, calls from their own logs
 ///   (`GeminiUsage`, `CopilotUsage`, `OpenCodeUsage`).
+/// - Antigravity: limits as `LimitReading`, asked of agy while it runs (`AntigravityUsage`). agy
+///   keeps no call log Graphitree can read, so it has no calls.
 ///
 /// Only the ones AI Models lists under Connected show (`UsageProvider.shown`).
 enum UsageProvider: String, CaseIterable, Identifiable, Sendable {
-    case claude, codex, gemini, copilot, opencode
+    case claude, codex, gemini, antigravity, copilot, opencode
 
     var id: String { rawValue }
 
@@ -22,6 +24,7 @@ enum UsageProvider: String, CaseIterable, Identifiable, Sendable {
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .gemini: return "Gemini"
+        case .antigravity: return "Antigravity"
         case .copilot: return "Copilot"
         case .opencode: return "OpenCode"
         }
@@ -33,6 +36,7 @@ enum UsageProvider: String, CaseIterable, Identifiable, Sendable {
         case .claude: return "Claude Code"
         case .codex: return "Codex"
         case .gemini: return "Gemini CLI"
+        case .antigravity: return "Antigravity"
         case .copilot: return "Copilot CLI"
         case .opencode: return "OpenCode"
         }
@@ -44,6 +48,7 @@ enum UsageProvider: String, CaseIterable, Identifiable, Sendable {
         case .claude: return "claude-code"
         case .codex: return "codex"
         case .gemini: return "gemini"
+        case .antigravity: return "antigravity"
         case .copilot: return "copilot"
         case .opencode: return "opencode"
         }
@@ -55,6 +60,7 @@ enum UsageProvider: String, CaseIterable, Identifiable, Sendable {
         case .claude: return "~/.claude/projects"
         case .codex: return "~/.codex/sessions"
         case .gemini: return "~/.gemini/tmp"
+        case .antigravity: return "~/.gemini/antigravity-cli"
         case .copilot: return "~/.copilot/session-state"
         case .opencode: return "~/.local/share/opencode"
         }
@@ -64,8 +70,22 @@ enum UsageProvider: String, CaseIterable, Identifiable, Sendable {
     /// Gemini API's.
     var brandID: String { self == .gemini ? "tool:gemini" : connectionID }
 
-    /// Its logo's file, `ModelLogo-<name>.png`, as the widget bundles it.
-    var logoName: String { self == .gemini ? "gemini-cli" : connectionID }
+    /// Its logo's file, `ModelLogo-<name>.png`, as the widget bundles it. Antigravity has none:
+    /// AI Models draws it as a monogram, and so does the widget.
+    var logoName: String? {
+        switch self {
+        case .gemini: return "gemini-cli"
+        case .antigravity: return nil
+        case .claude, .codex, .copilot, .opencode: return connectionID
+        }
+    }
+
+    /// The letters on its tile when it has no logo, as AI Models draws them.
+    var monogram: String { self == .antigravity ? "Ag" : String(name.prefix(2)) }
+
+    /// Whether Graphitree reads the tool's calls. agy keeps no call log it can read, so
+    /// Antigravity shows only its limits.
+    var hasCalls: Bool { self != .antigravity }
 
     /// Claude and Codex report their limits as `UsageSnapshot`, with the history behind the
     /// left-over-time charts. The others report a `LimitReading`.

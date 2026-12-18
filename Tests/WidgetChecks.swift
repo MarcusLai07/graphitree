@@ -71,6 +71,14 @@ func menuBarAndWidgetChecks() throws {
     try install("claude")
     check(UsageProvider.shown(home: toolsHome.path).contains(.claude), "Claude Code shows once Graphitree can build with it, skill or not")
     expectEqual(UsageProvider.shown(home: toolsHome.path), [.claude, .codex], "shown tools keep the switch's order")
+    try install("agy")
+    check(!UsageProvider.shown(home: toolsHome.path).contains(.antigravity),
+          "agy installed with nothing of Graphitree's in ~/.gemini/config isn't listed under Connected, so Antigravity's usage doesn't show")
+    let antigravityRules = toolsHome.appendingPathComponent(".gemini/config/AGENTS.md")
+    try manager.createDirectory(at: antigravityRules.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try "\(AgentSetup.startMarker)\nA made-up pointer.\n\(AgentSetup.endMarker)\n".write(to: antigravityRules, atomically: true, encoding: .utf8)
+    expectEqual(UsageProvider.shown(home: toolsHome.path), [.claude, .codex, .antigravity],
+                "with Graphitree's pointer in its rules, as AI Models lists it under Connected, Antigravity shows, after Gemini's place")
 
     // MARK: Beside the menu bar icon
 
@@ -107,8 +115,24 @@ func menuBarAndWidgetChecks() throws {
     expectEqual(WidgetFeedStore.encode(toolFeed).flatMap(WidgetFeedStore.decode)?.plan(.copilot)?.limits, reading,
                 "another tool's reading reaches the widgets")
     expectEqual(UsageProvider.gemini.brandID, "tool:gemini", "Gemini CLI wears its own brand, not the Gemini API's")
-    expectEqual(UsageProvider.allCases.map(\.logoName), ["claude-code", "codex", "gemini-cli", "copilot", "opencode"],
-                "each tool's logo has a file the widget bundles")
+    expectEqual(UsageProvider.allCases.map(\.logoName), ["claude-code", "codex", "gemini-cli", nil, "copilot", "opencode"],
+                "each tool's logo has a file the widget bundles, but Antigravity's, which AI Models draws as a monogram too")
+    expectEqual(UsageProvider.antigravity.monogram, "Ag", "so the widget draws Antigravity's monogram, as AI Models does")
+    expectEqual(UsageProvider.antigravity.connectionID, "antigravity", "Antigravity is AI Models' tool of that id")
+    check(!UsageProvider.antigravity.readsSnapshot, "and reports its limits as a LimitReading")
+    expectEqual(UsageProvider.allCases.filter { !$0.hasCalls }, [.antigravity],
+                "only Antigravity shows limits without calls, since agy keeps no record of them Graphitree can read")
+    let weekly = LimitWindow(id: "gemini-weekly", title: "Gemini Models · weekly", utilization: 100,
+                             resetsAt: utc("2026-11-22T00:00:00Z"), span: 7 * 86400)
+    let antigravity = LimitReading(fetchedAt: now, windows: [weekly], plan: "Starter Sample")
+    expectEqual(UsageAlerts.due(.antigravity, reading: antigravity, settings: UsageAlerts.Settings(), notified: [], now: now).map(\.name),
+                ["antigravity-gemini-weekly-limit"], "Antigravity's weekly bucket alerts at its limit, as other tools' do")
+    let antigravityFeed = WidgetFeed(written: now, showLeft: false, metrics: [.session],
+                                     plans: [.antigravity: WidgetFeed.Plan(limits: antigravity, name: "Starter Sample"),
+                                             .claude: WidgetFeed.Plan(name: "Max 5x")])
+    let readAntigravity = WidgetFeedStore.encode(antigravityFeed).flatMap(WidgetFeedStore.decode)
+    expectEqual(readAntigravity?.plan(.antigravity)?.limits, antigravity, "Antigravity's reading reaches the widgets")
+    expectEqual(readAntigravity?.providers, [.claude, .antigravity], "in the switch's order")
     check(UsageProvider.allCases.allSatisfy { $0.codingTool != nil }, "every provider is a tool AI Models knows")
 
     // MARK: The week's curve

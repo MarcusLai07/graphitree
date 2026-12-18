@@ -29,7 +29,7 @@ enum MenuBarLabel {
         switch provider {
         case .claude?: snapshot = UsageRefresher.shared.snapshot
         case .codex?: snapshot = CodexLimits.shared.snapshot
-        case .gemini?, .copilot?, .opencode?, nil: snapshot = nil
+        case .gemini?, .antigravity?, .copilot?, .opencode?, nil: snapshot = nil
         }
         let figures = MenuBarIcon.figures(snapshot, showLeft: showLeft)
         guard let provider, let snapshot else { return Content(figures: figures, accessibility: "Graphitree") }

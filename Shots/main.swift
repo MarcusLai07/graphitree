@@ -63,6 +63,11 @@ func shoot() async throws {
         try await shootFirstRun(output: URL(fileURLWithPath: arguments[2]))
         return
     }
+    if arguments[1] == "toolcard" {
+        // Antigravity's limits card, read and not running, from made-up readings (see Shots/WidgetShot.swift).
+        try await shootToolCard(folder: URL(fileURLWithPath: arguments[2], isDirectory: true))
+        return
+    }
     if arguments[1] == "widgets" {
         // The menu bar's label and popover, and every widget size (see Shots/WidgetShot.swift).
         try await shootWidgets(folder: URL(fileURLWithPath: arguments[2], isDirectory: true))

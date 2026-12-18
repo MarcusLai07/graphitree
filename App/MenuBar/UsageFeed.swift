@@ -141,7 +141,8 @@ final class UsageFeed {
         }
     }
 
-    /// The shown tools whose limits come as `LimitReading`: Gemini CLI, Copilot and OpenCode.
+    /// The shown tools whose limits come as `LimitReading`: Gemini CLI, Antigravity, Copilot and
+    /// OpenCode.
     func readTools(force: Bool = false) async {
         for provider in ShownProviders.shared.providers {
             guard let model = ToolLimitsModel.of(provider) else { continue }
@@ -221,7 +222,7 @@ final class UsageFeed {
             switch provider {
             case .claude: plans[provider] = await claudePlan(now: now)
             case .codex: plans[provider] = codexPlan(now: now)
-            case .gemini, .copilot, .opencode: plans[provider] = toolPlan(provider)
+            case .gemini, .antigravity, .copilot, .opencode: plans[provider] = toolPlan(provider)
             }
         }
         return WidgetFeed(written: now, showLeft: ClaudeUsageStore.showLeft, metrics: MenuBarSettings.metrics, plans: plans)

@@ -10,13 +10,14 @@ import WidgetKit
 // MARK: - Configuration
 
 enum WidgetPlan: String, AppEnum {
-    case claude, codex, gemini, copilot, opencode
+    case claude, codex, gemini, antigravity, copilot, opencode
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Plan"
     static let caseDisplayRepresentations: [WidgetPlan: DisplayRepresentation] = [
         .claude: "Claude",
         .codex: "Codex",
         .gemini: "Gemini",
+        .antigravity: "Antigravity",
         .copilot: "Copilot",
         .opencode: "OpenCode",
     ]
@@ -123,6 +124,7 @@ extension UsageEntry {
         case .claude: return "Max"
         case .codex: return "ChatGPT Plus"
         case .gemini: return "Code Assist"
+        case .antigravity: return "Starter Quota"
         case .copilot: return "Copilot Pro"
         case .opencode: return "OpenCode Go"
         }
@@ -143,7 +145,8 @@ extension UsageEntry {
 
 // MARK: - Shared pieces
 
-/// The provider's logo on its tile, as AI Models draws it.
+/// The provider's logo on its tile, as AI Models draws it. Antigravity has no logo file, so its tile
+/// carries its monogram in AI Models' colours.
 struct ProviderMark: View {
     let provider: UsageProvider
     var size: CGFloat = 14
@@ -154,9 +157,14 @@ struct ProviderMark: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
         shape
-            .fill(provider == .claude ? Color(hex: 0xF0EEE6) : Color.white)
+            .fill(provider == .claude ? Color(hex: 0xF0EEE6) : provider.logoName == nil ? Color(hex: 0x1A1C20) : Color.white)
             .overlay {
-                if let image = Self.image(provider) {
+                if provider.logoName == nil {
+                    Text(provider.monogram)
+                        .font(.system(size: size * 0.46, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color(hex: 0x8AB4F8))
+                        .minimumScaleFactor(0.5)
+                } else if let image = Self.image(provider) {
                     Image(nsImage: image)
                         .resizable()
                         .interpolation(.high)
@@ -169,7 +177,8 @@ struct ProviderMark: View {
 
     @MainActor
     static func image(_ provider: UsageProvider) -> NSImage? {
-        let name = "ModelLogo-\(provider.logoName)"
+        guard let logo = provider.logoName else { return nil }
+        let name = "ModelLogo-\(logo)"
         if let image = Bundle.main.image(forResource: name) { return image }
         return folder.flatMap { NSImage(contentsOf: $0.appendingPathComponent(name + ".png")) }
     }

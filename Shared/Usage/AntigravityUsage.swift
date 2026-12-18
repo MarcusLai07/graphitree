@@ -16,7 +16,7 @@ import Foundation
 enum AntigravityUsage {
     /// What the page says when a reading can't be had.
     enum Says {
-        static let notRunning = "Antigravity's limits are read from agy while it runs. Open agy or the Antigravity app to refresh them."
+        static let notRunning = "Antigravity's limits are read from agy while it runs. Open agy or the Antigravity app to read them."
         static let notAnswering = "agy didn't answer within five seconds. Graphitree tries again on the next refresh."
         static let turnedDown = "agy turned the request down. Quit agy and open it again."
         static let noBuckets = "Antigravity reports no limits for this account."

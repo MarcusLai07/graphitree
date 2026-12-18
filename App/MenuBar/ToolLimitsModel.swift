@@ -1,11 +1,12 @@
 import Foundation
 
-/// Gemini CLI's, Copilot's or OpenCode's plan limits, read every five minutes while the tool is
-/// shown, for the Usage page, the menu bar, the widgets and alerts. Claude's come from
+/// Gemini CLI's, Antigravity's, Copilot's or OpenCode's plan limits, read every five minutes while
+/// the tool is shown, for the Usage page, the menu bar, the widgets and alerts. Claude's come from
 /// `UsageRefresher`, Codex's from `CodexLimits`.
 @MainActor
 final class ToolLimitsModel: ObservableObject {
     static let gemini = ToolLimitsModel(.gemini)
+    static let antigravity = ToolLimitsModel(.antigravity)
     static let copilot = ToolLimitsModel(.copilot)
     static let opencode = ToolLimitsModel(.opencode)
 
@@ -13,6 +14,7 @@ final class ToolLimitsModel: ObservableObject {
     static func of(_ provider: UsageProvider) -> ToolLimitsModel? {
         switch provider {
         case .gemini: return gemini
+        case .antigravity: return antigravity
         case .copilot: return copilot
         case .opencode: return opencode
         case .claude, .codex: return nil
@@ -33,6 +35,15 @@ final class ToolLimitsModel: ObservableObject {
     private init(_ provider: UsageProvider) {
         self.provider = provider
     }
+
+    #if DEBUG
+    /// A made-up reading and problem, for the screenshot tool. The app never calls it.
+    func showForShots(reading: LimitReading?, problem: LimitProblem?) {
+        self.reading = reading
+        self.problem = problem
+        lastAttempt = Date()
+    }
+    #endif
 
     /// The last reading as it stands now: windows that have reset since read 0%.
     var current: LimitReading? { reading?.asOf(Date()) }
@@ -55,6 +66,7 @@ final class ToolLimitsModel: ObservableObject {
         let result: Result<LimitReading, LimitProblem>
         switch provider {
         case .gemini: result = await GeminiUsage.limits(home: home)
+        case .antigravity: result = await AntigravityUsage.limits(home: home)
         case .copilot: result = await CopilotUsage.limits(home: home)
         case .opencode: result = await OpenCodeUsage.limits(home: home)
         case .claude, .codex: return false
