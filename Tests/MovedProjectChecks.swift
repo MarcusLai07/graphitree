@@ -149,7 +149,7 @@ func leavingProjectsOutChecks() throws {
     // MARK: By a line of the list
 
     _ = try LeftOut.change(in: made.source, adding: [till])
-    expectEqual(arrangement().placement(of: "work/till"), .leftOut(reason: "Left out"), "what's left out on the map, in Build or in Tidy Up is in Arrange's tray")
+    expectEqual(arrangement().placement(of: "work/till"), .leftOut(reason: "Left out", from: "work"), "what's left out on the map, in Build or in Tidy Up is in Arrange's tray")
     try round.run()
     check(!hasIndex("work/till"), "leaving a project out removes its index")
     check(FileManager.default.fileExists(atPath: made.at("work/till/src")), "and nothing else of it")
@@ -214,8 +214,9 @@ func leavingProjectsOutChecks() throws {
     var map = FolderFile.load(from: made.out) ?? FolderMap()
     map.folders.append(FolderLabel(path: "apps", purpose: .work, holdsProjects: true))
     try FolderFile.save(map, to: made.out)
+    try saveOldGraphs(GraphPlans.load(from: made.out) ?? [], to: made.out)
     try arrange { $0.renameArea("home", to: "My own") }
-    expectEqual(GraphPlans.load(from: made.out)?.map(\.areaIDs), [["apps"], ["home"]], "a graph keeps an area whose name changed")
+    expectEqual(GraphPlans.load(from: made.out)?.map(\.areaIDs), [["apps", "work"], ["home"]], "a graph keeps an area whose name changed, with every folder in it")
     expectEqual(arrangement().graph(ofProject: "work/shop")?.name, "Work", "and what's in it")
 
     // MARK: Worktrees
@@ -238,16 +239,19 @@ func savingGraphsChecks() {
     let saved = [graph("w", ["work"], home: true), graph("h", ["home"]), graph("away", ["disk"])]
     // `club` is new, so it's shown in the first graph. `disk` isn't on this Mac now.
     let shown = [graph("w", ["work", "club"], home: true), graph("h", ["home"])]
-    func saving(_ draft: [GraphPlan]) -> [String: [String]] { Dictionary(uniqueKeysWithValues: GraphPlans.saving(draft, shown: shown, saved: saved).map { ($0.id, $0.areaIDs) }) }
+    func saving(_ draft: [GraphPlan], joined: Bool = false) -> [String: [String]] { Dictionary(uniqueKeysWithValues: GraphPlans.saving(draft, shown: shown, saved: saved, joined: joined).map { ($0.id, $0.areaIDs) }) }
 
     expectEqual(saving(shown), ["w": ["work"], "h": ["home"], "away": ["disk"]], "saving with nothing changed leaves the graphs as they were")
     expectEqual(saving([graph("w", ["work"], home: true), graph("h", ["home", "club"])]), ["w": ["work"], "h": ["home", "club"], "away": ["disk"]], "a new folder that's dragged to a graph is in it")
     expectEqual(saving([graph("w", ["work", "club", "area-1"], home: true), graph("h", ["home"])])["w"], ["work", "area-1"], "an area made in Arrange is where it was made")
-    expectEqual(saving([graph("w", ["work", "club", "home"], home: true)]), ["w": ["work", "club", "home", "disk"]], "putting it all in one graph puts everything there")
+    expectEqual(saving([graph("w", ["work", "club", "home"], home: true)], joined: true), ["w": ["work", "club", "home", "disk"]], "putting it all in one graph puts everything there")
     expectEqual(GraphPlans.saving(shown, shown: shown, saved: nil), shown, "the first save is what's shown")
     let homeAway = [graph("w", ["work"]), graph("h", ["home"]), graph("away", ["disk"], home: true)]
-    expectEqual(GraphPlans.saving(shown, shown: shown, saved: homeAway).filter(\.isHome).map(\.id), ["w"], "only one graph is home")
+    expectEqual(GraphPlans.saving(shown, shown: shown, saved: homeAway).filter(\.isHome).map(\.id), ["away"], "the home graph stays that while its folder is away")
+    expectEqual(GraphPlans.saving([graph("w", ["work"]), graph("h", ["home"], home: true)], shown: shown, saved: homeAway).filter(\.isHome).map(\.id), ["h"], "until you make another one that")
     let one = [graph("all", ["work", "home"], home: true)]
     expectEqual(GraphPlans.saving(shown, shown: one, saved: one), shown, "splitting one graph puts every folder in one of them")
     expectEqual(saving([graph("w", ["club"], home: true), graph("h", ["home", "work"])])["w"], ["club"], "a new folder that's alone in its graph is that graph")
+    let misplaced = GraphPlans.saving([graph("w", ["home"], home: true), graph("h", ["work"])], shown: [graph("w", ["work", "home"], home: true), graph("h", [])], saved: saved)
+    expectEqual(misplaced.first { $0.id == "h" }?.areaIDs, ["work", "home"], "but one that's saved in another is still that one's")
 }

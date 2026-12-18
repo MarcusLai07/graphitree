@@ -310,7 +310,7 @@ private func restoreChecks(_ base: URL) throws {
     let map = FolderFile.load(from: empty.out)
     expectEqual(Set(map?.folders.map(\.path) ?? []), ["work", "home"], "from both of them")
     expectEqual(map?.label("work")?.purpose.title, "Shop floor", "with your own labels")
-    expectEqual(map?.placement, ["work/gone": .leftOut(reason: "Left out")], "and where projects go")
+    expectEqual(map?.placement, ["work/gone": .leftOut(reason: "Left out", from: "work")], "and where projects go")
     let arrangement = BackupJob.arrangement(outDirectory: empty.out)
     expectEqual(Set(arrangement.graphs.map(\.id)), ["w", "h"], "each graph is there again")
     let log = try CurationLog(url: empty.out.appendingPathComponent("curation.jsonl"))

@@ -725,10 +725,26 @@ private func oddMoveChecks(_ base: URL, home: URL) throws {
     // The whole folder was moved by hand, so graphify's note of where it is leads nowhere.
     let elsewhere = try fresh("elsewhere")
     let index = try elsewhere.index()
+    // 0.11 wrote a line for each worktree, which would be its main folder's once the worktree is gone.
+    let fix = elsewhere.root.appendingPathComponent("work/shop-fix", isDirectory: true), ignored = elsewhere.root.appendingPathComponent(".graphifyignore")
+    try manager.createDirectory(at: fix, withIntermediateDirectories: true)
+    try "gitdir: \(elsewhere.root.path)/work/shop/.git/worktrees/shop-fix\n".write(to: fix.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+    try (String(contentsOf: ignored, encoding: .utf8) + "\n/work/shop-fix/\n").write(to: ignored, atomically: true, encoding: .utf8)
     try "/made-up/old/place\n".write(to: elsewhere.old.appendingPathComponent(".graphify_root"), atomically: true, encoding: .utf8)
     let stale = try DataMove.run(from: elsewhere.old, root: elsewhere.root, index: index, now: anOldDate)
     expectEqual(stale.report.leftOut, 2, "what's left out is carried from beside the folder, wherever graphify thinks it is")
     expectEqual([stale.report.problems.count, stale.report.unfinished.count], [1, 1], "with the same things to look at")
+    let staleLines = try LeftOut.now(for: GraphSource(outDirectory: stale.folder)).lines
+    check(staleLines.allSatisfy { $0.project != "work/shop-fix" }, "but no line for a worktree, which is left out anyway")
+
+    // One that was gone before the move looks the same as a project that was deleted.
+    let gone = try fresh("gone-worktree")
+    let goneList = gone.root.appendingPathComponent(".graphifyignore")
+    try (String(contentsOf: goneList, encoding: .utf8) + "\n/work/shop-fix/\n/away/acme/\n").write(to: goneList, atomically: true, encoding: .utf8)
+    let without = try DataMove.run(from: gone.old, root: gone.root, index: gone.index(), now: anOldDate)
+    let goneLines = try LeftOut.now(for: GraphSource(outDirectory: without.folder)).lines.map(\.project)
+    check(!goneLines.contains("work/shop-fix"), "a line for a folder that isn't there any more isn't carried")
+    check(without.report.problems.contains("work/shop-fix isn't there any more, so it isn't on the list of what's left out."), "and is named")
 
     // Something was left out in Graphitree before the folder moved.
     let listed = try fresh("listed")
@@ -737,6 +753,16 @@ private func oddMoveChecks(_ base: URL, home: URL) throws {
     let withList = try move(listed)
     expectEqual(LeftOut.load(from: listed.new), whole, "a list that's Graphitree's own already comes along as it is")
     check(reportText(withList).contains("What you left out: left-out.json") && !reportText(withList).contains(".graphifyignore"), "and the report doesn't say it came from graphify's")
+
+    // Separate graphs, with two folders of one label, one of them switched off.
+    let split = try fresh("split")
+    func labels(isOn: Bool) -> FolderMap { FolderMap(folders: [FolderLabel(path: "work", purpose: .work), FolderLabel(path: "jobs", purpose: .work), FolderLabel(path: "home", purpose: .personal), FolderLabel(path: "attic", purpose: .work, isIncluded: isOn)]) }
+    try FolderFile.save(labels(isOn: false), to: split.old)
+    try saveOldGraphs([GraphPlan(id: "h", name: "Home", areaIDs: ["home"], isHome: true), GraphPlan(id: "w", name: "Work", areaIDs: ["work"])], to: split.old)
+    _ = try move(split)
+    expectEqual(GraphPlans.load(from: split.new)?.map(\.areaIDs), [["home"], ["work", "jobs"]], "separate graphs list every folder that's in them after the move")
+    try FolderFile.save(labels(isOn: true), to: split.new)
+    expectEqual(GraphPlans.load(from: split.new)?.map(\.areaIDs), [["home"], ["work", "jobs"]], "so a folder that's switched on later isn't put in one by its label")
 
     // The Playbook is a link to somewhere else.
     let linked = try fresh("linked")

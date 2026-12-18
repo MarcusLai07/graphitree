@@ -870,15 +870,20 @@ check(GraphCatalog.mapped([folderRoot], excluding: [folderOut.standardizedFileUR
 try? FileManager.default.removeItem(atPath: folderRoot)
 
 let guideOut = sceneWorkspace.source.outDirectory
+for folder in ["work", "personal", "demo"] {
+    try FileManager.default.createDirectory(atPath: (sceneWorkspace.source.rootPath as NSString).appendingPathComponent(folder), withIntermediateDirectories: true)
+}
 try FolderFile.save(FolderMap(folders: [
     FolderLabel(path: "work", purpose: .work, note: "Client work for a shop", holdsProjects: true),
     FolderLabel(path: "personal", purpose: .personal, holdsProjects: true),
     FolderLabel(path: "demo", purpose: .reference, isIncluded: false),
+    FolderLabel(path: "gone", purpose: .client, holdsProjects: true),
 ]), to: guideOut)
 let guideWithFolders = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview)
 check(guideWithFolders.contains("## Folders"), "labelled folders get a section in the guide")
 check(guideWithFolders.contains("- `work/` (Work): Client work for a shop. Each subfolder is a project."), "a folder's note and what's in it are in the guide")
 check(guideWithFolders.contains("- `demo/` (Reference): Someone else's code. Read it for reference only") && guideWithFolders.contains("Left out of the index."), "reference folders are explained and marked left out")
+check(!guideWithFolders.contains("`gone/`"), "a folder that isn't there isn't in it")
 for name in [FolderFile.fileName] { try? FileManager.default.removeItem(at: guideOut.appendingPathComponent(name)) }
 
 // MARK: - What runs on its own
@@ -1108,7 +1113,11 @@ check(keptInSupport.allSatisfy { $0.path.hasPrefix(supportFolder) }, "everything
 // MARK: - Arrange and back up
 
 try arrangeChecks()
-try backupContentsChecks()
+// These start git often, which takes ten times as long on the main thread.
+try onBackgroundQueue(backupContentsChecks)
+try onBackgroundQueue(keptPlacesChecks)
+try onBackgroundQueue(ownerChecks)
+try programsChecks()
 try backgroundAndRestoreChecks()
 try moveChecks()
 try seedChecks()

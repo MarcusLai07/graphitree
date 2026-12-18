@@ -77,9 +77,19 @@ extension LeftOut {
         var after = LeftOut(lines: before.lines.filter { !removing.contains($0) })
         after.lines += unique(adding).filter { !after.lines.contains($0) }
         guard after != before else { return [] }
+        let back = removing.filter(\.pattern.isEmpty).map(\.project)
+        if let lost = try back.first(where: { try isNobodys($0, in: source.outDirectory) }) {
+            throw PlaybookError(message: "Graphitree can't tell which graph \(lost) belongs to. Put it there in Arrange instead, so that what you decided about it goes in the right backup.")
+        }
         try after.save(to: source.outDirectory)
-        try include(removing.filter(\.pattern.isEmpty).map(\.project), in: source.outDirectory)
+        try include(back, in: source.outDirectory)
         return ProjectPlaces(source: source, leftOut: after).projects().filter { after.patterns(for: $0) != before.patterns(for: $0) || before.isLeftOut($0) }
+    }
+
+    /// Whether nothing says which of several graphs a project was in when it was left out.
+    private static func isNobodys(_ project: String, in folder: URL) throws -> Bool {
+        guard let place = FolderFile.load(from: folder)?.placement[project], place.isLeftOut, place.leftOutFrom == nil else { return false }
+        return (GraphPlans.load(from: folder)?.count ?? 1) > 1
     }
 
     /// Arrange keeps what it leaves out with the labels too, where it would go on being left out.
@@ -87,7 +97,10 @@ extension LeftOut {
         guard let saved = FolderFile.load(from: folder) else { return }
         var map = saved
         for index in map.folders.indices where projects.contains(map.folders[index].path) { map.folders[index].isIncluded = true }
-        map.placement = map.placement.filter { !$0.value.isLeftOut || !projects.contains($0.key) }
+        // Each goes back where it was, which its main folder says by itself when it was there.
+        for (project, value) in map.placement where value.isLeftOut && projects.contains(project) {
+            map.placement[project] = value.leftOutFrom.flatMap { $0 == ProjectPlaces.mainFolder(of: project) ? nil : .area($0) }
+        }
         if map != saved { try FolderFile.save(map, to: folder) }
     }
 

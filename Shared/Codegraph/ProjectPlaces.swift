@@ -58,10 +58,11 @@ struct ProjectPlaces: Sendable {
         return (arrangement.graph(ofProject: project) ?? arrangement.graphs.first(where: \.isHome))?.name
     }
 
-    /// The separate graphs and what's in each, or none when there's only one.
+    /// The separate graphs and what's in each, or none when only one has something in it. One whose
+    /// folders are all switched off has nothing to ask about.
     var graphs: [(name: String, projects: [String])] {
-        let every = projects()
-        return arrangement.graphs.count > 1 ? arrangement.graphs.map { graph in (graph.name, every.filter { self.graph(of: $0) == graph.name }) } : []
+        let every = projects(), found = arrangement.graphs.map { graph in (name: graph.name, projects: every.filter { self.graph(of: $0) == graph.name }) }.filter { !$0.projects.isEmpty }
+        return found.count > 1 ? found : []
     }
 
     private func isLeftOut(_ project: String) -> Bool {
@@ -70,7 +71,7 @@ struct ProjectPlaces: Sendable {
 
     private func path(_ relative: String) -> String { (source.rootPath as NSString).appendingPathComponent(relative) }
 
-    private static func mainFolder(of project: String) -> String { project.split(separator: "/").first.map(String.init) ?? project }
+    static func mainFolder(of project: String) -> String { project.split(separator: "/").first.map(String.init) ?? project }
 
     /// The projects that are left out but still there. A worktree isn't one of them.
     func leftOutProjects() -> [String] {
@@ -130,11 +131,10 @@ struct ProjectPlaces: Sendable {
         let suggested = mainFolders.filter { map.label($0) == nil }.map { top -> FolderLabel in
             func repo(_ path: String) -> RepoInfo { RepoInfo(path: path, remote: nil, lastActive: nil, hasOwnCommits: nil) }
             let inside = projects.filter { $0.hasPrefix(top + "/") }.map(repo)
-            var label = FolderScan.suggestedLabel(for: FolderInfo(path: top, repo: inside.isEmpty ? repo(top) : nil, children: inside, lastActive: nil))
-            label.purpose = map.kinds.resolve(label.purpose)
-            return label
+            return FolderScan.suggestedLabel(for: FolderInfo(path: top, repo: inside.isEmpty ? repo(top) : nil, children: inside, lastActive: nil), saved: map, here: Set(mainFolders))
         }
-        return Arrangement(map: map, labels: map.folders + suggested, graphs: GraphPlans.load(from: source.outDirectory), projects: projects.map { ArrangeProject(path: $0) })
+        let labels = map.folders + suggested
+        return Arrangement(map: map, labels: labels, graphs: GraphPlans.load(from: source.outDirectory), projects: projects.map { ArrangeProject(path: $0) })
     }
 }
 
@@ -206,7 +206,7 @@ extension ProjectPlaces {
         guard let graph = graphs.first(where: { $0.name.lowercased() == name.lowercased() || $0.slug == GraphPlan.slug(name) }) else {
             throw PlaybookError(message: "There's no graph called \(name). The graphs are \(graphs.map(\.name).joined(separator: ", ")).")
         }
-        return .many(self.graphs.first { $0.name == graph.name }?.projects ?? [])
+        return .many(projects().filter { self.graph(of: $0) == graph.name })
     }
 
     // MARK: By where it's asked

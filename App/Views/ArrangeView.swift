@@ -105,7 +105,7 @@ struct ArrangeView: View {
                                 .font(.caption2)
                                 .foregroundStyle(Palette.jade)
                         }
-                        Text("Drag projects into areas and graphs. Questions and backups stay within a graph. Left-out projects aren't indexed, mapped or backed up; their folders stay on disk.")
+                        Text("Drag projects into areas and graphs. Questions and backups stay within a graph. Left-out projects aren't indexed or mapped; their folders stay on disk.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -201,6 +201,9 @@ struct ArrangeView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { selectedGraph = graph.id }
+            if graph.areaIDs.isEmpty, arrangement.graphs.count > 1 {
+                Text("Nothing is shown in it now: its folders are switched off, empty or not here. What you decided about them stays in this graph's backup.").font(.caption).foregroundStyle(.secondary)
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
                 ForEach(graph.areaIDs.compactMap(arrangement.area)) { area in
                     areaBox(area, in: arrangement)
@@ -249,7 +252,7 @@ struct ArrangeView: View {
                 Label(area.name, systemImage: "square.stack.3d.up").padding(6).background(Palette.panel, in: Capsule())
             }
             if projects.isEmpty {
-                Text("Drop projects here").font(.caption).foregroundStyle(.tertiary).padding(.vertical, 6)
+                Text(arrangement.hasLeftOut(area.id) ? "Its projects are left out" : "Drop projects here").font(.caption).foregroundStyle(.tertiary).padding(.vertical, 6)
             } else {
                 FlowLayout(spacing: 6) {
                     ForEach(projects) { project in chip(project, colour: colour, in: arrangement) }
@@ -316,7 +319,7 @@ struct ArrangeView: View {
             Button("Give It a Graph of Its Own") { change { $0.moveArea(area.id, to: .newGraph) } }
             Divider()
             Button("Leave It Out") { change { $0.moveArea(area.id, to: .leftOut) } }
-            if area.isMade && arrangement.projects(in: area.id).isEmpty {
+            if area.isMade && arrangement.projects(in: area.id).isEmpty && !arrangement.hasLeftOut(area.id) {
                 Button("Remove Area") { change { $0.removeArea(area.id) } }
             }
             if !area.labelPaths.isEmpty {
@@ -426,7 +429,7 @@ struct ArrangeView: View {
             HStack(spacing: 6) {
                 Image(systemName: "archivebox")
                 Text("Left out").font(.callout.weight(.semibold))
-                Text("Not indexed, not on the map, not backed up. The folders stay on disk.").font(.caption).foregroundStyle(.secondary)
+                Text("Not indexed and not on the map. The folders stay on disk, and what you decided about them stays in their graph's backup.").font(.caption).foregroundStyle(.secondary)
             }
             if projects.isEmpty {
                 Text("Nothing left out").font(.caption).foregroundStyle(.tertiary)
@@ -673,12 +676,17 @@ struct ArrangeView: View {
         isSaving = true
         let leavesOut = !Set(draft.leftOutChanges.add).subtracting(saved.leftOutChanges.add).isEmpty
         let failure = await model.saveArrangement(draft, from: saved)
-        isSaving = false
         if let failure {
+            isSaving = false
             message = failure
             return
         }
-        self.saved = draft
+        // Opened again, so that the next change starts from the graphs as they're saved now.
+        let opened = await model.loadArrangement(scan: scan)
+        isSaving = false
+        self.saved = opened
+        // What was changed while it saved stays, to be saved next.
+        if self.draft == draft { self.draft = opened } else { self.draft?.saved = opened.saved }
         history = []
         message = leavesOut ? "Saved. What you left out is gone from the map and from answers, and stays on disk." : "Saved. The map follows the new areas."
     }

@@ -172,3 +172,12 @@ func setupChecks() throws {
     }
     check(!files.fileExists(atPath: target.path), "and nothing is saved from any other")
 }
+
+/// Starting a program leaves no file open. The background job may have 256 at once, and asks git a few
+/// things about each project in one go.
+func programsChecks() throws {
+    func open() -> Int { (0 ..< 4096).filter { fcntl($0, F_GETFD) != -1 }.count }
+    let before = open()
+    for _ in 0 ..< 40 { _ = try ProcessRunner.run("/usr/bin/true", []) }
+    check(open() - before < 10, "a program that has run leaves no files open: \(open() - before) more")
+}

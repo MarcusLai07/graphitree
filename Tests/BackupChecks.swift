@@ -137,7 +137,7 @@ struct MadeUpDecisions {
         try FolderFile.save(FolderMap(folders: [
             FolderLabel(path: "work", purpose: own, holdsProjects: true),
             FolderLabel(path: "home", purpose: .personal, holdsProjects: true),
-        ], placement: ["work/gone": .leftOut(reason: "Left out")], kinds: FolderPurpose.defaults + [own]), to: out)
+        ], placement: ["work/gone": .leftOut(reason: "Left out", from: "work")], kinds: FolderPurpose.defaults + [own]), to: out)
         try LeftOut(lines: [
             .init(project: "home/old", pattern: ""), .init(project: "work/shop", pattern: "src/legacy/**"),
             .init(project: LeftOut.everyProject, pattern: "**/*.snap"), .init(project: LeftOut.everyProject, pattern: "**/till/"),
@@ -171,7 +171,7 @@ func text(_ bundle: BackupBundle) -> String {
     bundle.files.sorted { $0.key < $1.key }.map { $0.key + "\n" + String(decoding: $0.value, as: UTF8.self) }.joined(separator: "\n")
 }
 
-private func text(_ bundle: BackupBundle, _ name: String) -> String { String(decoding: bundle.files[name] ?? Data(), as: UTF8.self) }
+func text(_ bundle: BackupBundle, _ name: String) -> String { String(decoding: bundle.files[name] ?? Data(), as: UTF8.self) }
 
 func backupContentsChecks() throws {
     let base = try checkFolder("backup")
@@ -216,8 +216,7 @@ func backupContentsChecks() throws {
     try decided.decide(.hideNode(id: "till_old", label: "old()"))
     try decided.undoLast()
     let undoneWork = try decided.backup("w"), undoneHome = try decided.backup("h")
-    check(text(undoneWork, "curation.jsonl").contains(#""rule":"r12""#), "undoing a decision follows the decision")
-    check(!text(undoneHome, "curation.jsonl").contains("revoke"), "and nothing of it is in the other backup")
+    for undone in [undoneWork, undoneHome] { check(!text(undone, "curation.jsonl").contains("revoke") && !text(undone).contains("work/till|"), "a decision you undid is in no separate graph's backup") }
     expectEqual(undoneHome.untold.count, 1, "one that's undone isn't counted as missing")
 
     // MARK: Whose a decision is
@@ -262,7 +261,6 @@ func backupContentsChecks() throws {
     // MARK: Projects that moved about
 
     let map = try Data(contentsOf: out.appendingPathComponent(FolderFile.fileName))
-    // A graph with nothing in it isn't shown.
     try decided.made.repo("home/garden")
     var placed = FolderFile.load(from: out) ?? FolderMap()
     placed.placement["home/notes"] = .area("work")
@@ -273,8 +271,17 @@ func backupContentsChecks() throws {
     try manager.moveItem(at: URL(fileURLWithPath: decided.made.at("work")), to: base.appendingPathComponent("work-elsewhere"))
     let withoutWork = try decided.backup("h")
     for trace in ["work/", "shop", "home/notes"] { check(!text(withoutWork).contains(trace), "while a graph's folder isn't there, nothing of it goes to the other graph's backup: no \(trace)") }
+    // The project in home/ is still the other graph's, so that graph's backup goes on, with all it had.
+    expectEqual(decided.arrangement.graphs.map(\.id), ["w", "h"], "a graph stays while a project you put in it is here")
+    let workAway = try decided.backup("w")
+    for file in workWith.files.keys.sorted() where file != BackupContents.readmeName { expectEqual(text(workAway, file), text(workWith, file), "and its backup loses nothing while its folder isn't there: \(file)") }
+    expectEqual(workAway.untold, workWith.untold, "nor is there more that's in no backup")
+    // With nothing in it that's here, it isn't shown.
+    placed.placement["home/notes"] = nil
+    try FolderFile.save(placed, to: out)
     let saved = GraphPlans.load(from: out) ?? []
     var shown = decided.arrangement.graphs
+    expectEqual(shown.map(\.id), ["h"], "a graph that nothing here is in isn't shown")
     for place in shown.indices { shown[place].backup.when = .daily }
     let updated = GraphPlans.updating(saved, with: shown)
     expectEqual(updated.map(\.id), ["w", "h"], "nor does a change in Back Up forget that graph")
@@ -310,10 +317,11 @@ func backupContentsChecks() throws {
     try decided.made.repo("attic/lamp")
     expectEqual(newFolders(), [["attic"], ["hobby"]], "a label that's only suggested from a folder's name doesn't put it in a backup")
     expectEqual(decided.arrangement.graph(ofProject: "home/notes")?.id, "h", "nor does such a folder move the others to another graph")
-    var labelled = FolderFile.load(from: out) ?? FolderMap()
-    labelled.folders.append(FolderLabel(path: "attic", purpose: .personal, holdsProjects: true))
-    labelled.folders[0].note = "Runs the shop. See home/notes for how."
-    try FolderFile.save(labelled, to: out)
+    let opened = decided.arrangement
+    var labelled = opened
+    if let attic = labelled.labels.firstIndex(where: { $0.path == "attic" }) { labelled.labels[attic].purpose = .personal }
+    labelled.setNote("Runs the shop. See home/notes for how.", forFolder: "work")
+    try labelled.save(from: opened, in: decided.made.source)
     let sharing = try decided.backup("h"), other = try decided.backup("w")
     check(other.untold.contains("The note on work") && !text(other).contains("Runs the shop"), "a folder's note that names the other graph's project stays here, and is counted")
     check(text(sharing).contains(#""path" : "attic""#) && text(sharing).contains("generated:home/notes/src/gen/"), "a folder you gave the same label as another goes where that one is")

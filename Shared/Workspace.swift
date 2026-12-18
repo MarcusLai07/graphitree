@@ -172,7 +172,7 @@ final class Workspace: @unchecked Sendable {
     /// The person's folder labels.
     private func guideFolders() -> [GuideFolder] {
         guard source.scheme.singleRepoName == nil, let map = FolderFile.load(from: source.outDirectory) else { return [] }
-        return map.folders.map { label in
+        return map.folders.filter { source.existingPath(for: $0.path) != nil }.map { label in
             GuideFolder(path: label.path, purpose: label.purpose, note: label.note, holdsProjects: label.holdsProjects, isIncluded: label.isIncluded)
         }
     }

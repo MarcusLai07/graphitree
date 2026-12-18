@@ -131,12 +131,24 @@ enum DataMove {
             throw PlaybookError(message: "\(name) changed while it was being copied, so nothing was moved. Try again.")
         }
 
+        // An old file of the separate graphs is read by the labels as they are now, so it's saved as a new one
+        // before any of those changes.
+        if let graphs = GraphPlans.load(from: partial) { try GraphPlans.save(graphs, to: partial) }
+
         try onStep(.leftOut)
         // Asked from the new folder, which has the labels by now. The old one can hold graphify's note
         // of a root that has since been moved.
         let source = GraphSource(outDirectory: partial)
         var leftOut = try LeftOut.now(for: source)
         let isFromGraphify = !report.moved.contains(LeftOut.fileName)
+        // A worktree is left out anyway, and once it's gone its line would look like a project's.
+        leftOut.lines.removeAll { $0.pattern.isEmpty && ProjectPlaces.isWorktree($0.project, in: source) }
+        if isFromGraphify {
+            // It can have been a worktree. A project on a disk that isn't attached can still come back.
+            let gone = leftOut.lines.filter { $0.pattern.isEmpty && source.existingPath(for: ProjectPlaces.mainFolder(of: $0.project)) != nil && source.existingPath(for: $0.project) == nil && !ProjectPlaces.canCome($0.project, in: source) }
+            leftOut.lines.removeAll(where: gone.contains)
+            report.problems += gone.map { "\($0.project) isn't there any more, so it isn't on the list of what's left out." }
+        }
         report.leftOut = isFromGraphify ? leftOut.lines.count : 0
         // Where git follows the old folder, the new one isn't hidden from it, so codegraph would read it.
         if let repo = source.scheme.singleRepoName, DataFolder.isOldOneInGit(root) {

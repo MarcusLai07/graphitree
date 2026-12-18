@@ -117,8 +117,7 @@ enum BackupJob {
         let map = FolderFile.load(from: outDirectory)
         let labels = FolderScan.labels(saved: map, scan: scan)
         let projects = ArrangeProjects.list(root: source.rootPath, scan: scan, labels: labels, nodes: nodes)
-        let graphs = GraphPlans.load(from: outDirectory).map { GraphPlans.following(labels, $0) }
-        return Arrangement(map: map ?? FolderMap(folders: labels), labels: labels, graphs: graphs, projects: projects, leftOut: (try? LeftOut.now(for: source)) ?? LeftOut(lines: []))
+        return Arrangement(map: map ?? FolderMap(folders: labels), labels: labels, graphs: GraphPlans.load(from: outDirectory), projects: projects, leftOut: (try? LeftOut.now(for: source)) ?? LeftOut(lines: []))
     }
 
     /// The owner's git rules and gh logins, with each rule's login: confirmed ones, else a guess

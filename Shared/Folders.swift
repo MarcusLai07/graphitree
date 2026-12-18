@@ -159,6 +159,21 @@ struct FolderLabel: Codable, Hashable, Identifiable, Sendable {
         default: return purpose.title
         }
     }
+
+    /// For a new folder. Folders with the same area name share an area. A new one isn't put in with ones
+    /// that can't be seen in it because they aren't `here`. Its area is called after itself then.
+    func apart(from saved: FolderMap?, here: Set<String>) -> FolderLabel {
+        func same(_ name: String) -> [FolderLabel] { saved?.folders.filter { $0.areaName.lowercased() == name.lowercased() } ?? [] }
+        guard !same(areaName).isEmpty, !same(areaName).contains(where: { here.contains($0.path) }) else { return self }
+        var label = self, count = 2
+        label.name = path
+        // A folder called archive would have that area's name again.
+        while !same(label.name).isEmpty {
+            label.name = "\(path) \(count)"
+            count += 1
+        }
+        return label
+    }
 }
 
 struct FolderMap: Codable, Equatable, Sendable {
@@ -217,6 +232,19 @@ struct FolderMap: Codable, Equatable, Sendable {
     }
 
     func label(_ path: String) -> FolderLabel? { folders.first { $0.path == path } }
+
+    /// With the saved labels of the main folders that weren't `shown`, such as on a disk that isn't
+    /// attached. Nobody changed those, and they say what's in them and whose it is.
+    func keeping(_ saved: FolderMap?, notIn shown: [FolderLabel]) -> FolderMap {
+        var map = self
+        let known = Set((shown + folders).map(\.path))
+        map.folders += (saved?.folders ?? []).filter { !known.contains($0.path) }.map { label in
+            var label = label
+            label.purpose = kinds.resolve(label.purpose)
+            return label
+        }
+        return map
+    }
 
     var groups: Set<String> { Set(folders.filter(\.holdsProjects).map(\.path)) }
 
@@ -472,15 +500,17 @@ enum FolderScan {
         return FolderLabel(path: folder.path, purpose: purpose, holdsProjects: folder.looksLikeGroup, isIncluded: true)
     }
 
+    /// The same beside the labels that are saved.
+    static func suggestedLabel(for folder: FolderInfo, saved: FolderMap?, here: Set<String>) -> FolderLabel {
+        var label = suggestedLabel(for: folder)
+        label.purpose = (saved?.kinds ?? FolderPurpose.defaults).resolve(label.purpose)
+        return label.apart(from: saved, here: here)
+    }
+
     /// Saved labels for folders that still exist, and suggestions for new ones. Groups first.
     static func labels(saved: FolderMap?, scan: FolderScanResult) -> [FolderLabel] {
-        let kinds = saved?.kinds ?? FolderPurpose.defaults
-        let labels = scan.folders.map { folder -> FolderLabel in
-            if let label = saved?.label(folder.path) { return label }
-            var label = suggestedLabel(for: folder)
-            label.purpose = kinds.resolve(label.purpose)
-            return label
-        }
+        let here = Set(scan.folders.map(\.path))
+        let labels = scan.folders.map { folder in saved?.label(folder.path) ?? suggestedLabel(for: folder, saved: saved, here: here) }
         return labels.sorted { a, b in
             if a.holdsProjects != b.holdsProjects { return a.holdsProjects }
             return a.path.localizedStandardCompare(b.path) == .orderedAscending

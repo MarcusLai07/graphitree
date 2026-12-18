@@ -1145,17 +1145,12 @@ final class AppModel {
         let arrangement = await loadArrangement()
         let failure: String? = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                var current = arrangement
-                for path in paths {
-                    do {
-                        try FolderMoves.move(path, into: folder, root: root, log: out, arrangement: current)
-                        current = current.carried(from: path, to: folder + "/" + (path as NSString).lastPathComponent).arrangement
-                    } catch {
-                        continuation.resume(returning: error.localizedDescription)
-                        return
-                    }
+                do {
+                    try FolderMoves.move(paths, into: folder, root: root, log: out, arrangement: arrangement)
+                    continuation.resume(returning: nil)
+                } catch {
+                    continuation.resume(returning: error.localizedDescription)
                 }
-                continuation.resume(returning: nil)
             }
         }
         reopenForFolders()
@@ -1208,7 +1203,9 @@ final class AppModel {
     }
 
     /// Moves or renames a project's folder, then reopens the map so it follows. `remote` points its remote somewhere new.
-    func performMove(_ request: MoveRequest, arrangement: Arrangement, remote: String?) async -> Result<FolderMove, PlaybookError> {
+    func performMove(_ request: MoveRequest, remote: String?) async -> Result<FolderMove, PlaybookError> {
+        // As it's saved now: the sheet can have been opened before the last move was read.
+        let arrangement = await loadArrangement()
         if let busy = moveBusyReason { return .failure(PlaybookError(message: busy)) }
         let root = graphRoot
         let out = outDirectory
@@ -1230,10 +1227,7 @@ final class AppModel {
     /// Makes a folder at the top of the root, labelled to hold projects, for moving repos into.
     func newFolder(_ name: String, purpose: FolderPurpose) -> String? {
         do {
-            try FolderMoves.newFolder(name, root: graphRoot)
-            var map = FolderFile.load(from: outDirectory) ?? FolderMap()
-            map.folders.append(FolderLabel(path: name, purpose: purpose, holdsProjects: true))
-            try FolderFile.save(map, to: outDirectory)
+            try FolderMoves.newFolder(name, purpose: purpose, root: graphRoot, outDirectory: outDirectory)
             settingsRevision += 1
             return nil
         } catch {

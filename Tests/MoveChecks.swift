@@ -225,7 +225,7 @@ func moveChecks() throws {
     try FolderMoves.undoLast(root: root, log: out, arrangement: arrangement())
     try FolderMoves.perform(MoveRequest(item: "personal/app", newParent: "archive"), root: root, outDirectory: out, arrangement: arrangement())
     let archived = arrangement()
-    check(archived.placement(of: "archive/app").isLeftOut && FolderFile.load(from: out)?.placement["archive/app"] == nil, "moved into a folder left out as a whole, it's left out with it")
+    check(archived.placement(of: "archive/app").isLeftOut && FolderFile.load(from: out)?.placement["archive/app"] == .area("personal"), "moved into a folder left out as a whole, it's left out with it, and where it was is kept")
     try FolderMoves.undoLast(root: root, log: out, arrangement: archived)
     expectEqual(arrangement().placement(of: "personal/app"), .area("personal"), "and comes back in")
 

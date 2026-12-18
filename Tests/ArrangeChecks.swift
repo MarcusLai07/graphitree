@@ -142,7 +142,7 @@ func arrangeChecks() throws {
 
     let before = arrangement
     check(arrangement.put(["personal/a"], in: .leftOut) == nil, "a project can be left out")
-    expectEqual(arrangement.placement["personal/a"], .leftOut(reason: "Left out"), "leaving one out saves a placement")
+    expectEqual(arrangement.placement["personal/a"], .leftOut(reason: "Left out", from: "personal"), "leaving one out saves a placement, with where it was")
     check(arrangement.leftOutChanges.add.contains(LeftOut.whole("personal/a")), "a project left out goes on the list")
     check(arrangement.changes(from: before).contains("a: Personal → Left out"), "the change is listed")
     check(arrangement.put(["personal/a"], in: .area("personal")) == nil && arrangement.placement["personal/a"] == nil, "putting it back where its label puts it saves nothing")
@@ -172,6 +172,9 @@ func arrangeChecks() throws {
     let mapData = try JSONEncoder().encode(map)
     let decoded = try JSONDecoder().decode(FolderMap.self, from: mapData)
     expectEqual(decoded, map, "folders.json keeps placements and made areas")
+    let places: [String: Placement] = ["a/area": .area("work"), "a/out": .leftOut(reason: "Left out", from: "area-1"), "a/nobody": .leftOut(reason: "Reference")]
+    expectEqual(try JSONDecoder().decode([String: Placement].self, from: JSONEncoder().encode(places)), places, "and where a project that's left out was")
+    expectEqual(try JSONDecoder().decode([String: Placement].self, from: Data(#"{"a":"work","b":"left-out:Left out"}"#.utf8)), ["a": .area("work"), "b": .leftOut(reason: "Left out")], "what 0.11 saved is read")
     let olderMap = try JSONDecoder().decode(FolderMap.self, from: Data(#"{"version":1,"folders":[{"path":"work","purpose":"work","name":"","note":"","holdsProjects":true,"isIncluded":true}]}"#.utf8))
     check(olderMap.placement.isEmpty && olderMap.arrangedAreas.isEmpty && olderMap.folders.count == 1, "an older folders.json still loads")
     let plainText = String(decoding: try JSONEncoder().encode(FolderMap(folders: abFixtureLabels())), as: UTF8.self)

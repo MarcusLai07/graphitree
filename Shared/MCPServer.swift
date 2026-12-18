@@ -89,7 +89,7 @@ struct GraphitreeTools {
         guard let map = FolderFile.load(from: source.outDirectory), !map.folders.isEmpty else {
             return "The folders under \(AgentGuide.abbreviate(source.rootPath)) aren't labelled yet. Projects: \(unlabelled.joined(separator: ", "))."
         }
-        var text = map.folders.map { label in
+        var text = map.folders.filter { source.existingPath(for: $0.path) != nil }.map { label in
             let inside = unlabelled.filter { $0.hasPrefix(label.path + "/") }
             unlabelled.removeAll { $0 == label.path || inside.contains($0) }
             var line = "- \(label.path)/ (\(label.purpose.title))"

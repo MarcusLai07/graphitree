@@ -370,6 +370,8 @@ struct TidyView: View {
     private func openPaths(_ tip: TidyTip) -> [String] { tip.openPaths(dismissed: dismissed) }
 
     private func isInGraph(_ path: String) -> Bool {
+        // A worktree never is, so there's nothing to leave out.
+        if repos[path]?.worktreeOf != nil { return false }
         let top = String(path.split(separator: "/").first ?? Substring(path))
         if labels.first(where: { $0.path == top })?.isIncluded == false { return false }
         return !leftOut.isLeftOut(path)
@@ -468,7 +470,12 @@ struct TidyView: View {
         } else {
             message = "git couldn't remove \(worktree.path): \(result?.errors.trimmingCharacters(in: .whitespacesAndNewlines) ?? "it didn't run")"
         }
-        Task { await load() }
+        // A line for it would look like a project's from now on.
+        let line = LeftOut.whole(worktree.path), isListed = result?.status == 0 && leftOut.lines.contains(line)
+        Task {
+            if isListed, let failure = await model.putBack([line]) { message = "Removed the worktree, but not its line under Left Out: \(failure)" }
+            await load()
+        }
     }
 
     private func perform(_ move: PendingMove) {

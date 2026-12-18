@@ -245,7 +245,7 @@ enum BackupContents {
 
     /// `graphs.json`, as GraphPlans writes it.
     private struct Graphs: Encodable {
-        let version = 1
+        let version = GraphPlans.version
         let graphs: [GraphPlan]
     }
 
@@ -266,7 +266,7 @@ enum BackupContents {
 
         - `\(FolderFile.fileName)`: what each main folder is for, and where each project goes.
         - `\(GraphPlans.fileName)`: which folders go together, and where each graph is backed up.
-        - `\(rulesName)`: what was hidden, rejected or kept, one decision on each line. Undoing one adds a line.
+        - `\(rulesName)`: what was hidden, rejected or kept, one decision on each line.\(projects == nil ? " Undoing one adds a line." : "")
         - `\(LeftOut.fileName)`: what's left out of the index.
 
         ## Restore
@@ -307,6 +307,9 @@ struct DecisionOwners {
     /// The one project of a map of a single repo, where paths start in the repo.
     private let repo: String?
     let entries: [CurationEntry]
+    /// Less the ones that were undone. Those aren't decisions any more, and after a folder moves they
+    /// still have its old name, when nothing says whose that was.
+    private let inForce: [CurationEntry]
     private let unreadable: Int
     /// What a pattern or a note can give away: the projects and main folders of each graph, and of none.
     private var names: [String?: Set<String>] = [:]
@@ -316,17 +319,19 @@ struct DecisionOwners {
     /// `root` is where the projects are, to look for those names in them.
     init(arrangement: Arrangement, map: FolderMap?, plans saved: [GraphPlan]?, leftOut: LeftOut = LeftOut(lines: []), rules: String = "", repo: String? = nil, root: String? = nil) {
         (self.arrangement, self.map, list, self.repo) = (arrangement, map, leftOut, repo)
-        plans = saved.map { $0.count > 1 ? $0 : arrangement.graphs } ?? arrangement.graphs
+        plans = saved.flatMap { $0.count > 1 ? $0 : nil } ?? arrangement.graphs
         let labels = arrangement.labels + (map?.folders ?? [])
         groups = Set(labels.filter(\.holdsProjects).map(\.path))
         let lines = rules.split(separator: "\n", omittingEmptySubsequences: true).map { try? JSONDecoder().decode(CurationEntry.self, from: Data($0.utf8)) }
         entries = lines.compactMap { $0 }
         unreadable = lines.count - entries.count
+        let undone = Set(entries.compactMap { $0.op == CurationEntry.Op.revoke ? $0.rule : nil })
+        inForce = entries.filter { $0.op != CurationEntry.Op.revoke && !undone.contains($0.id) }
         let known = arrangement.projects.map(\.path) + (map?.placement.keys.map { $0 } ?? []) + labels.map(\.path)
-            + leftOut.lines.map(\.project).filter { $0 != LeftOut.everyProject } + entries.compactMap(path(of:)).map(project(of:))
+            + leftOut.lines.map(\.project).filter { $0 != LeftOut.everyProject } + inForce.compactMap(path(of:)).map(project(of:))
         for name in Set(known) { names[graph(ofProject: name), default: []].insert(name) }
         guard isSplit else { return }
-        let patterns = entries.filter { $0.op == CurationEntry.Op.hidePath }.compactMap(\.glob)
+        let patterns = inForce.filter { $0.op == CurationEntry.Op.hidePath }.compactMap(\.glob)
             + leftOut.lines.filter { [LeftOut.everyProject, repo].contains($0.project) }.map { pattern(of: $0) }
         let loose = Dictionary(patterns.map { ($0, PathPattern($0)) }.filter { $1.start == nil && !$1.telling.isEmpty }, uniquingKeysWith: { first, _ in first })
         let projects = Dictionary(grouping: arrangement.projects.map(\.path), by: graph(ofProject:))
@@ -368,16 +373,20 @@ struct DecisionOwners {
 
     /// The graph a project is in, left out or gone from this Mac included, or nil when nobody has said.
     func graph(ofProject project: String) -> String? {
-        graph(ofFolder: (map ?? arrangement.folderMap).placement[project]?.areaID ?? String(project.prefix { $0 != "/" }))
+        switch (map ?? arrangement.folderMap).placement[project] {
+        case .area(let area): return graph(ofFolder: area)
+        case .leftOut(_, let area): return area.flatMap(graph(ofFolder:))
+        case nil:
+            // A worktree is its repo's, which can be inside a project. It's nobody's when that isn't in any.
+            if let repo = arrangement.project(project)?.worktreeOf {
+                return arrangement.projects.map(\.path).first { repo == $0 || repo.hasPrefix($0 + "/") }.flatMap(graph(ofProject:))
+            }
+            return graph(ofFolder: String(project.prefix { $0 != "/" }))
+        }
     }
 
-    /// The graph of a main folder, or of an area made in Arrange. Folders whose labels give one area
-    /// name are one area, and a graph can have it by any of their names.
-    private func graph(ofFolder folder: String) -> String? {
-        let name = map?.label(folder)?.areaName.lowercased()
-        let same = map?.folders.filter { $0.isIncluded && $0.areaName.lowercased() == name }.map(\.path) ?? []
-        return ([folder] + same).lazy.compactMap { area in plans.first { $0.areaIDs.contains(area) }?.id }.first
-    }
+    /// The graph of a main folder, or of an area made in Arrange.
+    private func graph(ofFolder folder: String) -> String? { plans.first { $0.areaIDs.contains(folder) }?.id }
 
     /// The main folders shown in a graph that nobody has put in one, as a new folder is.
     func newFolders(in graph: GraphPlan) -> [String] {
@@ -457,23 +466,16 @@ struct DecisionOwners {
         }
     }
 
-    /// A graph's cleanup decisions, with the ones that are in no graph, in words. Undoing a decision
-    /// goes where the decision went.
+    /// A graph's cleanup decisions in force, with the ones that are in no graph, in words.
     func rules(of graph: String) -> (kept: [CurationEntry], unknown: [String]) {
-        let undone = Set(entries.compactMap { $0.op == CurationEntry.Op.revoke ? $0.rule : nil })
-        var kept: [CurationEntry] = [], ids = Set<String>(), unknown: [String] = []
-        for entry in entries {
-            if entry.op == CurationEntry.Op.revoke {
-                if let rule = entry.rule, ids.contains(rule) { kept.append(entry) }
-                continue
-            }
+        var kept: [CurationEntry] = [], unknown: [String] = []
+        for entry in inForce {
             let owner = owner(of: entry)
             if isIn(graph, owner) {
                 var entry = entry
                 if let note = entry.note, givesAway(note, from: graph) { entry.note = nil }
                 kept.append(entry)
-                ids.insert(entry.id)
-            } else if owner == .unknown, !undone.contains(entry.id) {
+            } else if owner == .unknown {
                 unknown.append(entry.inWords)
             }
         }
@@ -490,16 +492,26 @@ struct DecisionOwners {
     func map(of graph: String) -> (kept: FolderMap, unknown: [String]) {
         let whole = map ?? arrangement.folderMap
         var kept = whole
-        kept.folders = whole.folders.filter { self.graph(ofFolder: $0.path) == graph }
+        kept.folders = whole.folders.filter { self.graph(ofProject: $0.path) == graph }
         kept.arrangedAreas = whole.arrangedAreas.filter { self.graph(ofFolder: $0.id) == graph }
-        kept.placement = whole.placement.filter { self.graph(ofProject: $0.key) == graph }
+        var unnamed: [String] = []
+        for (project, place) in kept.placement {
+            kept.placement[project] = self.graph(ofProject: project) == graph ? place : nil
+            // An area is called after its first folder, which can be a project of another graph.
+            guard kept.placement[project] != nil, let area = place.areaID ?? place.leftOutFrom, self.graph(ofProject: area) != graph, let name = whole.label(area)?.areaName.lowercased() else { continue }
+            let own = kept.folders.first { $0.isIncluded && $0.areaName.lowercased() == name }
+            kept.placement[project] = own.map { place.moved(to: $0.path) }
+            if own == nil { unnamed.append(project) }
+        }
         let used = Set(kept.folders.map(\.purpose.id) + kept.arrangedAreas.map(\.purpose.id))
         kept.kinds = whole.kinds.compactMap { kind in used.contains(kind.id) ? kind : FolderPurpose.defaults.first { $0.id == kind.id } }
         // Only what was saved is a decision. The rest are suggestions for new folders.
         guard let map else { return (kept, []) }
         let inUse = Set(map.folders.map(\.purpose.id) + map.arrangedAreas.map(\.purpose.id))
-        var unknown = map.folders.filter { self.graph(ofFolder: $0.path) == nil }.map { "The label on \($0.path)" }
-            + map.placement.keys.filter { self.graph(ofProject: $0) == nil }.sorted().map { "Where \($0) goes" }
+        // A folder that isn't here can't be put in a graph, and its label stays on this Mac.
+        let here = Set(arrangement.labels.map(\.path))
+        var unknown = map.folders.filter { here.contains($0.path) && self.graph(ofProject: $0.path) == nil }.map { "The label on \($0.path)" }
+            + (map.placement.keys.filter { self.graph(ofProject: $0) == nil } + unnamed).sorted().map { "Where \($0) goes" }
             + map.kinds.filter { kind in !inUse.contains(kind.id) && !FolderPurpose.defaults.contains { $0.isSame(as: kind) } }.map { "The label \($0.title), which no folder has" }
         for place in kept.folders.indices where givesAway(kept.folders[place].note, from: graph) {
             unknown.append("The note on \(kept.folders[place].path)")
@@ -508,8 +520,13 @@ struct DecisionOwners {
         return (kept, unknown)
     }
 
-    /// A graph as it was saved, so with the folders that aren't on this Mac now and without new ones.
-    func plan(_ plan: GraphPlan) -> GraphPlan { plans.first { $0.id == plan.id } ?? plan }
+    /// A graph as it was saved, so with the folders that aren't on this Mac now and without new ones. A
+    /// folder that's a project of another graph isn't named, though its label gives it this one's area.
+    func plan(_ plan: GraphPlan) -> GraphPlan {
+        guard var saved = plans.first(where: { $0.id == plan.id }) else { return plan }
+        saved.areaIDs.removeAll { self.graph(ofProject: $0) != plan.id }
+        return saved
+    }
 
     /// Whether a note names a project or a main folder of another graph, as "Duplicate of work/shop" does.
     private func givesAway(_ note: String, from graph: String) -> Bool {
@@ -587,49 +604,65 @@ extension GraphPlans {
         }
     }
 
-    /// The graphs to save after a change in Arrange, where `shown` is what it opened with. A new
-    /// folder that's still where it was shown stays in none, until the person says where it belongs.
-    /// Folders that aren't on this Mac now aren't shown, and stay in the graph they were in.
-    static func saving(_ draft: [GraphPlan], shown: [GraphPlan], saved: [GraphPlan]?) -> [GraphPlan] {
+    /// The graphs to save after a change in Arrange, where `shown` is what it opened with. Each main
+    /// folder that was moved is where it was put, and every other one is where it was saved: a folder that
+    /// isn't on this Mac now or is switched off, and one that's only shown somewhere. A new folder that's
+    /// still where it was shown stays in none, until the person says where it belongs. `gone` is the areas
+    /// that were removed, and `joined` is for when all graphs were made one.
+    static func saving(_ draft: [GraphPlan], shown: [GraphPlan], saved: [GraphPlan]?, gone: Set<String> = [], joined: Bool = false) -> [GraphPlan] {
         // With one graph, there's nowhere else for a folder to go.
         guard let saved, saved.count > 1 else { return draft }
-        let placed = Set(saved.flatMap(\.areaIDs)), here = Set(shown.flatMap(\.areaIDs))
+        func graph(_ folder: String, in graphs: [GraphPlan]) -> String? { graphs.first { $0.areaIDs.contains(folder) }?.id }
         var result = draft
-        if draft.count > 1 {
-            for index in result.indices {
-                let new = shown.first { $0.id == result[index].id }?.areaIDs.filter { !placed.contains($0) } ?? []
-                let rest = result[index].areaIDs.filter { !new.contains($0) }
-                if !rest.isEmpty { result[index].areaIDs = rest }
+        if joined {
+            result[0].areaIDs += saved.flatMap(\.areaIDs).filter { graph($0, in: draft) == nil && !gone.contains($0) }
+            return result
+        }
+        for index in result.indices {
+            let id = result[index].id, folders = result[index].areaIDs
+            result[index].areaIDs = folders.filter { graph($0, in: shown) != id || graph($0, in: saved) == id }
+            // A new one that's all that's left in a graph you took the others out of is what that graph is now.
+            if result[index].areaIDs.isEmpty, shown.first(where: { $0.id == id })?.areaIDs.contains(where: { graph($0, in: saved) == id && ![id, nil].contains(graph($0, in: draft)) }) == true {
+                result[index].areaIDs = folders.filter { graph($0, in: saved) == nil }
             }
         }
         for old in saved {
-            let away = old.areaIDs.filter { !here.contains($0) }
-            guard !away.isEmpty else { continue }
-            if let index = draft.count == 1 ? 0 : result.firstIndex(where: { $0.id == old.id }) {
-                result[index].areaIDs += away
+            let rest = old.areaIDs.filter { graph($0, in: result) == nil && !gone.contains($0) }
+            guard !rest.isEmpty else { continue }
+            if let index = result.firstIndex(where: { $0.id == old.id }) {
+                result[index].areaIDs += rest
             } else {
                 var graph = old
-                graph.areaIDs = away
+                graph.areaIDs = rest
                 graph.isHome = false
                 result.append(graph)
             }
         }
-        return result
+        // What looks different only because some aren't shown isn't a change: which one is home, the name
+        // a graph gets when it's the only one, and the order.
+        func home(_ graphs: [GraphPlan]) -> String? { graphs.first(where: \.isHome)?.id }
+        let keepsHome = home(draft) == home(shown) && result.contains { $0.id == home(saved) }
+        for index in result.indices {
+            if keepsHome { result[index].isHome = result[index].id == home(saved) }
+            guard result.count > 1, result[index].name == defaultName, let old = saved.first(where: { $0.id == result[index].id }) else { continue }
+            result[index].name = old.name
+        }
+        return uniquelyNamed(saved.compactMap { old in result.first { $0.id == old.id } } + result.filter { new in !saved.contains { $0.id == new.id } })
     }
 
-    /// Areas are called after their first folder, so a folder that sorts before it changes the name
-    /// of one. Its graph has to go on having it.
-    static func following(_ labels: [FolderLabel], _ saved: [GraphPlan]) -> [GraphPlan] {
-        let placed = Set(saved.flatMap(\.areaIDs))
-        return saved.map { graph in
-            var graph = graph
-            graph.areaIDs = graph.areaIDs.map { area in
-                guard let label = labels.first(where: { $0.path == area && $0.isIncluded }),
-                      let first = labels.first(where: { $0.isIncluded && $0.areaName.lowercased() == label.areaName.lowercased() })?.path else { return area }
-                return placed.contains(first) ? area : first
-            }
-            return graph
+    /// The graphs of a file from before 0.12 with every main folder in them. It listed only the first of
+    /// the folders with one area name, and the others were in the same graph. One with the area name of
+    /// folders in several graphs is in none. Folders that are switched off aren't in an area, so their
+    /// labels say nothing. `only` is for a single new folder.
+    static func byName(_ graphs: [GraphPlan], _ labels: [FolderLabel], only: String? = nil) -> [GraphPlan] {
+        let placed = Set(graphs.flatMap(\.areaIDs)), labels = labels.filter(\.isIncluded)
+        var result = graphs
+        for label in labels where !placed.contains(label.path) && (only == nil || label.path == only) {
+            let same = labels.filter { $0.areaName.lowercased() == label.areaName.lowercased() }.map(\.path)
+            let having = result.indices.filter { index in result[index].areaIDs.contains(where: same.contains) }
+            if having.count == 1 { result[having[0]].areaIDs.append(label.path) }
         }
+        return result
     }
 }
 

@@ -61,7 +61,7 @@ struct MoveSheet: View {
         guard let check, check.canMove else { return }
         isMoving = true
         let remote = switchRemote ? check.remoteChoice?.suggested : nil
-        let result = await model.performMove(request, arrangement: arrangement, remote: remote)
+        let result = await model.performMove(request, remote: remote)
         isMoving = false
         dismiss()
         onDone(result)

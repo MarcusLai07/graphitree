@@ -23,8 +23,21 @@ struct FolderMove: Codable, Hashable, Sendable {
 struct MoveFixups: Codable, Hashable, Sendable {
     /// The label taken away when a main folder moved into a group. Undo puts it back.
     var removedLabel: FolderLabel?
+    /// The graph that folder was saved in. Undo puts it back there.
+    var graph: String?
     /// An area made in Arrange to keep the project where it was, when its label went away.
     var madeArea: String?
+    /// The place saved for it before the move and after. Undo gives it the first back, unless you've put
+    /// it somewhere else or left it out since.
+    var place: PlaceChange?
+
+    struct PlaceChange: Codable, Hashable, Sendable {
+        var before: Placement?
+        /// As Arrange opens it after the move.
+        var after: Placement?
+        var isLeftOut: Bool
+    }
+
     /// The remote before and after Graphitree pointed it at another account.
     var remoteBefore: String?
     var remoteAfter: String?
@@ -184,13 +197,19 @@ enum FolderMoves {
 
         // What Graphitree updates.
         if let arrangement {
+            let isMain = !request.item.contains("/")
+            let toMain = !request.target.contains("/")
             let placement = arrangement.placement(of: request.item)
             let carried = arrangement.carried(from: request.item, to: request.target).arrangement
             let after = carried.placement(of: request.target)
             switch (placement, after) {
-            case (.area(let id), .area):
+            case (.area(let id), .area(let next)):
                 let name = arrangement.area(id)?.name ?? "its area"
-                check.updates.append("The arrangement: it stays in \(name).")
+                if isMain, !toMain, arrangement.isInNoGraph(request.item), let area = carried.area(next), let graph = carried.graph(ofArea: next) {
+                    check.updates.append("The arrangement: it joins \(area.name), in the \(graph.name) graph.")
+                } else {
+                    check.updates.append("The arrangement: it stays in \(name).")
+                }
             case (.leftOut, .leftOut):
                 check.updates.append("The arrangement: it stays left out.")
             case (.area, .leftOut):
@@ -198,9 +217,11 @@ enum FolderMoves {
                 check.updates.append("The arrangement: \(newMain)/ is left out as a whole (\(reason)), so it leaves the index there.")
             case (.leftOut, .area):
                 check.updates.append("The arrangement: it joins the index in \(newMain)/.")
+                // Its own graph can have nothing left to show it in.
+                if arrangement.placement[request.item] == nil, carried.placement[request.target]?.areaID == oldMain, let graph = arrangement.saved.first(where: { $0.id == arrangement.savedGraph(of: oldMain) }) {
+                    check.updates.append("What you decided about it stays in the \(graph.name) graph's backup.")
+                }
             }
-            let isMain = !request.item.contains("/")
-            let toMain = !request.target.contains("/")
             if isMain, let label = arrangement.labels.first(where: { $0.path == request.item }) {
                 if toMain {
                     check.updates.append("Its label, renamed to \(request.newName).")
@@ -313,6 +334,17 @@ enum FolderMoves {
         return try perform(MoveRequest(item: item, newParent: folder), root: root, outDirectory: outDirectory, arrangement: arrangement, now: now)
     }
 
+    /// Moves several, one at a time, stopping at the first problem. Each starts from what was saved with
+    /// the one before.
+    static func move(_ items: [String], into folder: String, root: String, log outDirectory: URL, arrangement: Arrangement) throws {
+        var current = arrangement
+        for item in items {
+            try move(item, into: folder, root: root, log: outDirectory, arrangement: current)
+            let next = current.carried(from: item, to: folder + "/" + (item as NSString).lastPathComponent).arrangement
+            current = Arrangement(map: FolderFile.load(from: outDirectory) ?? next.folderMap, labels: next.labels, graphs: GraphPlans.load(from: outDirectory), projects: next.projects, leftOut: LeftOut.load(from: outDirectory))
+        }
+    }
+
     /// Puts the last move back, if nothing has taken its old place, and undoes its fix-ups.
     @discardableResult
     static func undoLast(root: String, log outDirectory: URL, arrangement: Arrangement? = nil, now: Date = .now) throws -> FolderMove? {
@@ -388,22 +420,29 @@ enum FolderMoves {
         let followed = leftOut.moving(old, to: new)
         var list = followed.list
         if let arrangement {
+            let savedMap = FolderFile.load(from: outDirectory)
             let carried = arrangement.carried(from: old, to: new, restoring: restoring)
             do {
-                try FolderFile.save(carried.arrangement.folderMap, to: outDirectory)
+                let map = carried.arrangement.folderMap.keeping(savedMap, notIn: arrangement.labels)
                 // A main folder's area is called after it, so it has the new name before and after.
-                func named(_ graphs: [GraphPlan]) -> [GraphPlan] {
-                    graphs.map { graph in
-                        var graph = graph
-                        if !new.contains("/") { graph.areaIDs = graph.areaIDs.map { $0 == old ? new : $0 } }
-                        return graph
-                    }
+                func named(_ folder: String) -> String { folder == old && !new.contains("/") ? new : folder }
+                // A new main folder is in the graph the project was in, or the one it was in before the move
+                // that's undone, and not the one it's shown in.
+                var unplaced = Set<String>(), own: String?
+                if old.contains("/"), !new.contains("/") {
+                    unplaced.insert(new)
+                    own = restoring?.removedLabel == nil ? arrangement.ownGraph(of: old) : carried.arrangement.savedGraph(of: new)
                 }
+                if carried.removedLabel != nil, arrangement.isInNoGraph(old), let area = carried.madeArea { unplaced.insert(area) }
                 try GraphPlans.change(in: outDirectory) { saved in
-                    GraphPlans.saving(carried.arrangement.graphs, shown: named(arrangement.graphs), saved: saved.map { named(GraphPlans.following(arrangement.labels, $0)) })
+                    var saved = saved
+                    if let index = saved?.firstIndex(where: { $0.id == own }), saved?[index].areaIDs.contains(new) == false { saved?[index].areaIDs.append(new) }
+                    return carried.arrangement.graphsToSave(from: arrangement, saved: saved, labels: savedMap?.folders ?? arrangement.labels, unplaced: unplaced, renamed: named)
                 }
+                try FolderFile.save(map, to: outDirectory)
                 fixups.arrangement = true
                 fixups.removedLabel = carried.removedLabel
+                fixups.graph = carried.removedLabel == nil ? nil : arrangement.savedGraph(of: old)
                 fixups.madeArea = carried.madeArea
             } catch {
                 fixups.problems.append("The arrangement couldn't be saved: \(error.localizedDescription)")
@@ -411,6 +450,10 @@ enum FolderMoves {
             // A line can be left there by a project that had this place before.
             let whole = LeftOut.whole(new)
             if list.names(new), carried.arrangement.leftOutChanges.remove.contains(whole) { list.lines.removeAll { $0 == whole } }
+            // The list alone can leave it out, and Arrange opens it with a place then.
+            let place = carried.arrangement.placement[new], isLeftOut = list.names(new)
+            let opened = carried.arrangement.project(new).flatMap { isLeftOut && new.contains("/") ? Arrangement.leftOut($0, from: place) : nil }
+            if fixups.arrangement { fixups.place = .init(before: arrangement.placement[old], after: opened ?? place, isLeftOut: isLeftOut) }
         }
         if list != leftOut {
             do {
@@ -466,6 +509,24 @@ enum FolderMoves {
         }
         try FileManager.default.createDirectory(atPath: absolute(name, root: root), withIntermediateDirectories: false)
         FolderScan.forgetDetectedGroups(root: root)
+    }
+
+    /// The same with a label that says what it's for.
+    static func newFolder(_ name: String, purpose: FolderPurpose, root: String, outDirectory: URL) throws {
+        let leftOut = (try? LeftOut.now(for: GraphSource(outDirectory: outDirectory))) ?? LeftOut(lines: [])
+        let there = Set((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []), here = there.filter { !leftOut.names($0) }
+        var map = FolderFile.load(from: outDirectory) ?? FolderMap()
+        let graphs = GraphPlans.load(from: outDirectory) ?? []
+        // What's decided about one that's gone would be about this one, and can be another account's.
+        if !there.contains(name), graphs.count > 1, map.label(name) != nil || graphs.contains(where: { $0.areaIDs.contains(name) }) {
+            throw PlaybookError(message: "There was a folder called \(name) before, and Graphitree still has what you decided about it. If this is that one, make it in Finder and it has all that again. If it isn't, use another name.")
+        }
+        try newFolder(name, root: root)
+        map.folders.removeAll { $0.path == name }
+        map.folders.append(FolderLabel(path: name, purpose: purpose, holdsProjects: true).apart(from: map, here: here))
+        // With a label that puts it with folders of one graph, it's in that graph.
+        if graphs.count > 1 { try GraphPlans.save(GraphPlans.byName(graphs, map.folders, only: name), to: outDirectory) }
+        try FolderFile.save(map, to: outDirectory)
     }
 
     /// The lines that give a new folder the same commit identity as an existing rule, for the
@@ -627,6 +688,18 @@ enum FolderMoves {
 // MARK: - The arrangement after a move
 
 extension Arrangement {
+    /// With separate graphs, a main folder that's in none of them is only shown in the first. It isn't put
+    /// in that one by a move, so it takes what its new folder gives it.
+    func isInNoGraph(_ folder: String) -> Bool {
+        saved.count > 1 && savedGraph(of: folder) == nil && placement[folder] == nil && !placement(of: folder).isLeftOut
+    }
+
+    /// Whether a project's place is in an area that isn't shown, because its folder is away or switched off.
+    private func isPlacedAway(_ project: String) -> Bool { placement[project]?.areaID.map { area($0) == nil } ?? false }
+
+    /// Whether an area is one that was made, or has a folder that's saved in a graph.
+    private func isSaved(_ id: String) -> Bool { area(id).map { $0.isMade || $0.labelPaths.contains { savedGraph(of: $0) != nil } } ?? true }
+
     /// The arrangement after a folder moved on disk from `old` to `new`. Every project keeps its
     /// area or stays left out, and every graph keeps its areas. A main folder moved into a group
     /// loses its label; if that leaves its area with no label, the area becomes one made in Arrange.
@@ -649,6 +722,7 @@ extension Arrangement {
             }
         }
         let before = placement(of: old)
+        let isNobodys = removedLabel != nil && isInNoGraph(old)
         if newIsMain, !labels.contains(where: { $0.path == new }) {
             if var label = restoring?.removedLabel {
                 label.path = new
@@ -662,6 +736,10 @@ extension Arrangement {
 
         var next = self
         next.labels = labels
+        for index in next.saved.indices { next.saved[index].areaIDs = next.saved[index].areaIDs.map { labelPaths[$0] ?? $0 } }
+        // Undo: back in the graph the area made for it is in by now, or the one it was in.
+        let back = restoring?.removedLabel == nil ? nil : saved.first { graph in restoring?.madeArea.map(graph.areaIDs.contains) ?? false }?.id ?? restoring?.graph
+        if next.savedGraph(of: new) == nil, let index = next.saved.firstIndex(where: { $0.id == back }) { next.saved[index].areaIDs.append(new) }
         next.projects = projects.map { project in
             ArrangeProject(path: rebase(project.path), nodes: project.nodes, remote: project.remote, hasOwnCommits: project.hasOwnCommits, worktreeOf: project.worktreeOf.map(rebase), isRepo: project.isRepo)
         }
@@ -671,12 +749,16 @@ extension Arrangement {
         var madeArea: String?
         let labelAreasAfter = next.labelAreas
         for info in labelAreas {
-            let followed = Set(info.labelPaths.compactMap { labelPaths[$0] })
+            // Folders that are in no graph can share it, and it isn't theirs.
+            let graph = saved.count > 1 ? info.labelPaths.lazy.compactMap(savedGraph).first : nil
+            let followed = Set(info.labelPaths.filter { graph == nil || savedGraph(of: $0) == graph }.compactMap { labelPaths[$0] })
             if let target = labelAreasAfter.first(where: { !followed.isDisjoint(with: $0.labelPaths) }) {
                 areaMap[info.id] = target.id
-            } else if !projects(in: info.id).isEmpty {
+            } else if projects(in: info.id).contains(where: { !(isNobodys && $0.path == old) && !isPlacedAway($0.path) }) || hasLeftOut(info.id) {
                 let id = "area-" + Self.shortID()
-                next.arrangedAreas.append(ArrangedArea(id: id, name: info.name, purpose: info.purpose))
+                // One that's called after the folder isn't any more when that isn't in it.
+                let isStranger = info.name.lowercased() == old.lowercased() && (isNobodys || before.areaID != info.id)
+                next.arrangedAreas.append(ArrangedArea(id: id, name: isStranger ? next.unusedName(info.purpose.title) : info.name, purpose: info.purpose))
                 areaMap[info.id] = id
                 madeArea = id
             }
@@ -684,42 +766,61 @@ extension Arrangement {
         // Undo: the area made for the move merges back into the restored label's area.
         if let made = restoring?.madeArea, let label = restoring?.removedLabel,
            let target = labelAreasAfter.first(where: { $0.labelPaths.contains(new) || $0.labelPaths.contains(label.path) }),
-           projects(in: made).allSatisfy({ $0.path == old }) {
+           projects(in: made).allSatisfy({ $0.path == old }) || area(made)?.name.lowercased() == label.areaName.lowercased() {
             areaMap[made] = target.id
             next.arrangedAreas.removeAll { $0.id == made }
         }
-        func mapped(_ id: String) -> String { areaMap[id] ?? id }
+        /// An area by its id or by one of its main folders. One that isn't here now keeps its name.
+        func mapped(_ id: String) -> String { areaMap[id] ?? area(id).flatMap { areaMap[$0.id] } ?? labelPaths[id] ?? id }
         next.graphs = graphs.map { graph in
             var graph = graph
             var seen = Set<String>()
-            graph.areaIDs = graph.areaIDs.map(mapped).filter { seen.insert($0).inserted }
+            // A folder that's in no graph can share an area with others now, and doesn't take them along.
+            graph.areaIDs = graph.areaIDs.filter { id in !next.isSaved(mapped(id)) || isSaved(id) }.map(mapped).filter { seen.insert($0).inserted }
             return graph
         }
 
         // Placements: each project where it was. Saved only where that isn't where labels put it.
         let known = Set(projects.map(\.path))
-        var placements = placement.filter { !known.contains($0.key) && $0.key != old }.mapValues { value -> Placement in
-            value.areaID.map { .area(mapped($0)) } ?? value
-        }
+        func mapped(_ value: Placement) -> Placement { (value.areaID ?? value.leftOutFrom).map { value.moved(to: labelPaths[$0] ?? mapped($0)) } ?? value }
+        var placements = placement.filter { !known.contains($0.key) && $0.key != old }.mapValues(mapped)
         next.placement = [:]
         for project in projects {
             let path = rebase(project.path)
-            let was = placement(of: project.path)
+            if isNobodys, project.path == old { continue }
+            // One that's where its folder's label puts it still is.
+            if placement[project.path] == nil, project.path != old, labelPaths[project.mainFolder] != nil { continue }
+            // Where it was counts too when it's only left out with its folder, or when its area isn't here now.
+            var was = placement[project.path]?.areaID.map(Placement.area) ?? placement(of: project.path)
+            // A main folder that's left out says whose it is by its label, which it's about to lose.
+            if project.path == old, removedLabel?.isIncluded == false, project.worktreeOf == nil, let area = placement[old]?.areaID {
+                was = .leftOut(reason: reasonToLeaveOut(old), from: area)
+            } else if placement[project.path] == nil, was.isLeftOut, project.worktreeOf == nil, project.path == old, removedLabel != nil {
+                // Only an area of its own graph: another can have one of that name.
+                let graph = savedGraph(of: old)
+                let own = saved.count > 1 ? labelAreas.filter { graph != nil && $0.labelPaths.contains { savedGraph(of: $0) == graph } } : labelAreas
+                was = .leftOut(reason: reasonToLeaveOut(old), from: own.first { $0.name.lowercased() == removedLabel?.areaName.lowercased() }?.id ?? graph.map { _ in old })
+            }
             // Left out only because its whole folder is: the person didn't choose that for this
             // project, so it takes whatever its new folder gives it.
             let oldMain = String(project.path.split(separator: "/").first ?? "")
-            if placement[project.path] == nil, project.path != oldMain, self.labels.first(where: { $0.path == oldMain })?.isIncluded == false { continue }
-            let value: Placement = was.areaID.map { .area(mapped($0)) } ?? was
-            let fallback = next.defaultPlacement(of: path)
             let main = String(path.split(separator: "/").first ?? "")
-            if value.areaID != nil, path != main, next.labels.first(where: { $0.path == main })?.isIncluded == false {
-                continue // Inside a folder left out as a whole, it's left out with it.
+            if placement[project.path] == nil, project.path != oldMain, self.labels.first(where: { $0.path == oldMain })?.isIncluded == false {
+                // What you decided about it stays with the graph that folder is in.
+                if main != oldMain, let graph = savedGraph(of: oldMain), graph != savedGraph(of: main) { placements[path] = .area(oldMain) }
+                continue
             }
-            if value.isLeftOut, fallback.isLeftOut { continue }
-            if fallback != value { placements[path] = value }
+            // One whose main folder is in no graph isn't put in the one of the others in its area.
+            let isFree = saved.count > 1 && placement[project.path] == nil && !was.isLeftOut && savedGraph(of: oldMain) == nil
+            let value = isFree ? .area(oldMain) : mapped(was)
+            let fallback = next.defaultPlacement(of: path)
+            if value.isLeftOut, fallback.isLeftOut, value.leftOutFrom == main || (value.leftOutFrom == nil && placement[project.path] == nil) { continue }
+            if fallback != value || next.isPut(path, in: value) { placements[path] = value }
         }
+        // Undo, unless it was put somewhere else or left out since. A main folder says the second by its label.
+        if let place = restoring?.place, placement[old] == place.after, !oldIsMain || removedLabel?.isIncluded != place.isLeftOut { placements[new] = place.before }
         next.placement = placements
-        let result = Arrangement(labels: next.labels, arrangedAreas: next.arrangedAreas, placement: next.placement, graphs: next.graphs, projects: next.projects)
+        let result = Arrangement(labels: next.labels, arrangedAreas: next.arrangedAreas, placement: next.placement, graphs: next.graphs, projects: next.projects, saved: next.saved)
         return (result, removedLabel, madeArea.flatMap { id in result.arrangedAreas.contains { $0.id == id } ? id : nil })
     }
 }

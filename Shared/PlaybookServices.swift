@@ -51,6 +51,9 @@ enum ProcessRunner {
         process.waitUntilExit()
         group.wait()
         timer.cancel()
+        // Otherwise they stay open until whatever called this is done, and a background job may have few.
+        try? output.fileHandleForReading.close()
+        try? errors.fileHandleForReading.close()
         return ProcessOutput(
             status: process.terminationStatus,
             output: String(decoding: data, as: UTF8.self),
