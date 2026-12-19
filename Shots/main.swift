@@ -21,7 +21,7 @@ import SwiftUI
 // `-workflowSample YES` shows a made-up change in the preview, without asking a model.
 //
 // `firstrun`, `move` and `build` also show states no made-up folder is in (Shots/CodegraphShots.swift).
-// `widgets` and `lab` are in their own files here.
+// `widgets`, `toolcard` and `lab` are in their own files here. The first two take a folder.
 //
 // Sheets: `movesheet`, `newfolder`, `labels`, `usagesettings`, `claudesignin`. `commit` is the sheet
 // for committing the notice in the graph's repos and `serverepos` the one for serving several, with
@@ -73,6 +73,11 @@ func shoot() async throws {
     }
     if arguments[1] == "map" {
         try await shootMap(output: URL(fileURLWithPath: arguments[2]))
+        return
+    }
+    if arguments[1] == "toolcard" {
+        // Antigravity's limits card, read and not running, from made-up readings (see Shots/WidgetShot.swift).
+        try await shootToolCard(folder: URL(fileURLWithPath: arguments[2], isDirectory: true))
         return
     }
     if arguments[1] == "widgets" {
@@ -343,6 +348,7 @@ MainActor.assumeIsolated {
     UsageFeed.isEnabled = false
     CodexLimits.readsLogs = false
     UsageRefresher.readsLimits = false
+    ToolLimitsModel.readsLimits = false
 }
 
 // Every picture starts from the same settings, whatever an earlier one left.

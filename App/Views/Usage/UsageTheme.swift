@@ -25,7 +25,7 @@ extension UsageProvider {
     var accent: Color {
         switch self {
         case .claude: return .clay
-        case .gemini: return Color(hex: 0x8AB4F8)
+        case .gemini, .antigravity: return Color(hex: 0x8AB4F8)
         case .codex, .copilot, .opencode: return Color(hex: 0xC9D1D9)
         }
     }

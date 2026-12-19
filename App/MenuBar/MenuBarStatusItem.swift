@@ -35,6 +35,7 @@ final class MenuBarStatusItem: NSObject, NSPopoverDelegate {
             UsageRefresher.shared.objectWillChange.map { _ in }.eraseToAnyPublisher(),
             CodexLimits.shared.objectWillChange.map { _ in }.eraseToAnyPublisher(),
             ToolLimitsModel.gemini.objectWillChange.map { _ in }.eraseToAnyPublisher(),
+            ToolLimitsModel.antigravity.objectWillChange.map { _ in }.eraseToAnyPublisher(),
             ToolLimitsModel.copilot.objectWillChange.map { _ in }.eraseToAnyPublisher(),
             ToolLimitsModel.opencode.objectWillChange.map { _ in }.eraseToAnyPublisher(),
             ShownProviders.shared.objectWillChange.map { _ in }.eraseToAnyPublisher(),

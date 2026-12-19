@@ -50,6 +50,31 @@ func shootWidgets(folder: URL) async throws {
     print("wrote \(folder.path)")
 }
 
+/// Antigravity's card on the Usage page, from made-up readings: read, read then not running, and
+/// never read with agy closed. Nothing real is read: the model's own reading is never asked for.
+@MainActor
+func shootToolCard(folder: URL) async throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let now = Date()
+    let reset = now.addingTimeInterval(3 * 86400 + 7 * 3600)
+    let reading = LimitReading(fetchedAt: now.addingTimeInterval(-120), windows: [
+        LimitWindow(id: "gemini-weekly", title: "Gemini Models · weekly", utilization: 40, resetsAt: reset, span: 7 * 86400),
+        LimitWindow(id: "claude-weekly", title: "Claude Models · weekly", utilization: 10, resetsAt: reset, span: 7 * 86400),
+        LimitWindow(id: "image-daily", title: "Image Models · daily", utilization: nil, resetsAt: now.addingTimeInterval(5 * 3600),
+                    span: 86400, detail: "12 left"),
+    ], plan: "Starter Quota")
+    let model = ToolLimitsModel.antigravity
+    for (name, shown, problem) in [("read", Optional(reading), LimitProblem?.none),
+                                   ("stale", reading, .notRunning(AntigravityUsage.Says.notRunning)),
+                                   ("closed", nil, .notRunning(AntigravityUsage.Says.notRunning))] {
+        model.showForShots(reading: shown, problem: problem)
+        try await render(ToolAllowancesCard(model: model, showLeft: false).frame(width: 560).padding(20)
+                            .background(Color(red: 0.11, green: 0.11, blue: 0.12)),
+                         size: nil, to: folder.appendingPathComponent("toolcard-\(name).png"))
+    }
+    print("wrote \(folder.path)")
+}
+
 /// What the app's feed would hold now, from Graphitree's stored reading and history.
 @MainActor
 private func storedFeed(now: Date, showLeft: Bool) -> WidgetFeed {
@@ -98,8 +123,15 @@ private func sampleFeed(now: Date, showLeft: Bool) -> WidgetFeed {
         LimitWindow(id: "gemini-2.5-pro", title: "Gemini 2.5 Pro · daily", utilization: 38, resetsAt: tomorrow, span: 86400),
         LimitWindow(id: "gemini-2.5-flash", title: "Gemini 2.5 Flash · daily", utilization: 12, resetsAt: tomorrow, span: 86400),
     ], plan: "Code Assist Standard"), name: "Code Assist Standard")
+    let antigravityReset = now.addingTimeInterval(3 * 86400 + 7 * 3600)
+    let antigravity = WidgetFeed.Plan(limits: LimitReading(fetchedAt: now.addingTimeInterval(-60), windows: [
+        LimitWindow(id: "gemini-weekly", title: "Gemini Models · weekly", utilization: 40, resetsAt: antigravityReset, span: 7 * 86400),
+        LimitWindow(id: "claude-weekly", title: "Claude Models · weekly", utilization: 10, resetsAt: antigravityReset, span: 7 * 86400),
+        LimitWindow(id: "image-daily", title: "Image Models · daily", utilization: nil, resetsAt: now.addingTimeInterval(5 * 3600),
+                    span: 86400, detail: "12 left"),
+    ], plan: "Starter Quota"), name: "Starter Quota")
     return WidgetFeed(written: now, showLeft: showLeft, metrics: [.session, .weekly, .weeklyFable],
-                      plans: [.claude: claude, .codex: codex, .copilot: copilot, .gemini: gemini])
+                      plans: [.claude: claude, .codex: codex, .copilot: copilot, .gemini: gemini, .antigravity: antigravity])
 }
 
 // MARK: - Drawing

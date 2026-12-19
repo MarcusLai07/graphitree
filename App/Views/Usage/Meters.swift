@@ -54,6 +54,8 @@ struct UsageRing: View {
     let stroke: CGFloat
     var tint: Color? = nil
     var label: String? = nil
+    /// What the middle says in place of the percent, when it isn't known.
+    var figure: String? = nil
 
     init(percent: Double, size: CGFloat, stroke: CGFloat, tint: Color? = nil, label: String? = nil) {
         self.percent = percent
@@ -68,6 +70,7 @@ struct UsageRing: View {
         self.init(percent: metric.shownPercent, size: size, stroke: stroke,
                   tint: metric.kind.meterColor(percentUsed: metric.percent),
                   label: metric.showLeft ? "left" : nil)
+        if !metric.isKnown { figure = metric.valueText }
     }
 
     var body: some View {
@@ -79,10 +82,18 @@ struct UsageRing: View {
                 .stroke(tint ?? usageColor(percent), style: StrokeStyle(lineWidth: stroke, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             VStack(spacing: 0) {
-                (Text("\(Int(percent.rounded(.down)))")
-                    .font(.system(size: size * 0.27, weight: .semibold).monospacedDigit())
-                 + Text("%")
-                    .font(.system(size: size * 0.15, weight: .medium)))
+                if let figure {
+                    Text(figure)
+                        .font(.system(size: size * 0.2, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .padding(.horizontal, stroke)
+                } else {
+                    (Text("\(Int(percent.rounded(.down)))")
+                        .font(.system(size: size * 0.27, weight: .semibold).monospacedDigit())
+                     + Text("%")
+                        .font(.system(size: size * 0.15, weight: .medium)))
+                }
                 if let label {
                     Text(label)
                         .font(.system(size: max(8, size * 0.11), weight: .medium))
@@ -125,7 +136,7 @@ struct ReadingAge: View {
             return Text(stale ? "Last updated " : "Updated ") + Text(since, style: .relative) + Text(" ago")
         case .codex:
             return Text("As of Codex's last reply, ") + Text(since, style: .relative) + Text(" ago")
-        case .gemini, .copilot, .opencode:
+        case .gemini, .antigravity, .copilot, .opencode:
             return Text(stale ? "Last updated " : "Updated ") + Text(since, style: .relative) + Text(" ago")
         }
     }

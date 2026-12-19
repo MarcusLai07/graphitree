@@ -29,7 +29,7 @@ enum MenuBarLabel {
         switch provider {
         case .claude?: snapshot = UsageRefresher.shared.snapshot
         case .codex?: snapshot = CodexLimits.shared.snapshot
-        case .gemini?, .copilot?, .opencode?, nil: snapshot = nil
+        case .gemini?, .antigravity?, .copilot?, .opencode?, nil: snapshot = nil
         }
         let figures = MenuBarIcon.figures(snapshot, showLeft: showLeft)
         guard let provider, let snapshot else { return Content(figures: figures, accessibility: "Graphitree") }
@@ -133,7 +133,7 @@ struct MenuBarView: View {
     }
 }
 
-/// Gemini CLI's, Copilot's or OpenCode's plan in the popover, from its `LimitReading`.
+/// Gemini CLI's, Antigravity's, Copilot's or OpenCode's plan in the popover, from its `LimitReading`.
 private struct ToolPlanSection: View {
     @ObservedObject var model: ToolLimitsModel
     let showLeft: Bool

@@ -66,6 +66,8 @@ struct ClaudeCodeSection: View {
             text = codex
         case .gemini:
             text = "Token counts cover **Gemini CLI on this Mac only**, from its chat logs. Tokens are fresh input + output + cached input; output includes thinking. Gemini CLI records no cost, so cost shows only for models Graphitree has list prices for."
+        case .antigravity:
+            text = "Graphitree doesn't read Antigravity's calls: agy keeps no record of them it can read."
         case .copilot:
             text = "Counts cover **Copilot CLI on this Mac only**, from its session logs, which record only each reply's output tokens. Copilot in your editor and on github.com count toward the same premium requests but leave no trace here. Copilot CLI records no cost."
         case .opencode:

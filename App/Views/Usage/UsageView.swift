@@ -25,9 +25,11 @@ struct UsageView: View {
     @ObservedObject private var claudeAnalytics = AnalyticsModel.claude
     @ObservedObject private var codexAnalytics = AnalyticsModel.codex
     @ObservedObject private var geminiAnalytics = AnalyticsModel.gemini
+    @ObservedObject private var antigravityAnalytics = AnalyticsModel.antigravity
     @ObservedObject private var copilotAnalytics = AnalyticsModel.copilot
     @ObservedObject private var opencodeAnalytics = AnalyticsModel.opencode
     @ObservedObject private var geminiLimits = ToolLimitsModel.gemini
+    @ObservedObject private var antigravityLimits = ToolLimitsModel.antigravity
     @ObservedObject private var copilotLimits = ToolLimitsModel.copilot
     @ObservedObject private var opencodeLimits = ToolLimitsModel.opencode
     @ObservedObject private var router = AppRouter.shared
@@ -60,15 +62,17 @@ struct UsageView: View {
         case .claude: return claudeAnalytics
         case .codex: return codexAnalytics
         case .gemini: return geminiAnalytics
+        case .antigravity: return antigravityAnalytics
         case .copilot: return copilotAnalytics
         case .opencode: return opencodeAnalytics
         }
     }
 
-    /// Gemini CLI's, Copilot's or OpenCode's limits; nil for Claude and Codex.
+    /// Gemini CLI's, Antigravity's, Copilot's or OpenCode's limits; nil for Claude and Codex.
     private var toolLimits: ToolLimitsModel? {
         switch provider {
         case .gemini: return geminiLimits
+        case .antigravity: return antigravityLimits
         case .copilot: return copilotLimits
         case .opencode: return opencodeLimits
         case .claude, .codex: return nil
@@ -81,7 +85,7 @@ struct UsageView: View {
         switch provider {
         case .claude: return refresher.snapshot
         case .codex: return codexAnalytics.limits?.asOf(Date())
-        case .gemini, .copilot, .opencode: return nil
+        case .gemini, .antigravity, .copilot, .opencode: return nil
         }
     }
 
@@ -91,14 +95,16 @@ struct UsageView: View {
         switch provider {
         case .claude: return refresher.snapshot?.weekly?.resetsAt
         case .codex: return codexAnalytics.limits?.weekly?.resetsAt
-        case .gemini, .copilot, .opencode:
+        case .gemini, .antigravity, .copilot, .opencode:
             return toolLimits?.reading?.windows.first { abs(($0.span ?? 0) - UsagePeriod.weekLength) < 3600 }?.resetsAt
         }
     }
 
-    /// Context tunes Claude Code's own settings, so Codex has no such tab.
+    /// Context tunes Claude Code's own settings, so Codex has no such tab. A tool whose calls
+    /// Graphitree doesn't read has only its limits.
     private var tabs: [UsageTab] {
-        provider == .claude ? UsageTab.allCases : UsageTab.allCases.filter { $0 != .context }
+        if !provider.hasCalls { return [.overview] }
+        return provider == .claude ? UsageTab.allCases : UsageTab.allCases.filter { $0 != .context }
     }
 
     private var shownTab: UsageTab { tabs.contains(tab) ? tab : .overview }
@@ -109,6 +115,7 @@ struct UsageView: View {
         case .claude: return "Claude's plan limits, and what Claude Code used on this Mac"
         case .codex: return "Codex's plan limits and what it used on this Mac, from its own logs"
         case .gemini: return "Gemini's plan limits, and what Gemini CLI used on this Mac"
+        case .antigravity: return "Antigravity's limits, read from agy while it runs"
         case .copilot: return "Copilot's premium requests, and what Copilot CLI used on this Mac"
         case .opencode: return "What OpenCode used on this Mac, with the cost it recorded"
         }
@@ -179,7 +186,7 @@ struct UsageView: View {
                 await codexTrends.reload(samples: codexAnalytics.limitHistory)
                 try? await Task.sleep(for: .seconds(60))
             }
-        case .gemini, .copilot, .opencode:
+        case .gemini, .antigravity, .copilot, .opencode:
             // Their logs change as they run; their limits are read with the menu bar's, at most
             // once a minute.
             while !Task.isCancelled {
@@ -223,7 +230,20 @@ struct UsageView: View {
 
     // MARK: Toolbar
 
+    @ViewBuilder
     private var toolbar: some View {
+        if !provider.hasCalls {
+            // Only limits: no tabs or periods, which would only ever be empty.
+            HStack(spacing: 10) {
+                Spacer(minLength: 8)
+                trailing
+            }
+        } else {
+            callsToolbar
+        }
+    }
+
+    private var callsToolbar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 tabPicker
@@ -309,11 +329,11 @@ struct UsageView: View {
                     await codexAnalytics.reload()
                     await codexTrends.reload(samples: codexAnalytics.limitHistory)
                 }
-            case .gemini, .copilot, .opencode:
+            case .gemini, .antigravity, .copilot, .opencode:
                 if let model = toolLimits, let fetchedAt = model.reading?.fetchedAt {
                     AgeIndicator(since: fetchedAt, stale: model.isStale)
                 }
-                RefreshButton(isRefreshing: analytics.isLoading || (toolLimits?.isReading ?? false), help: "Read the limits and logs again") {
+                RefreshButton(isRefreshing: analytics.isLoading || (toolLimits?.isReading ?? false), help: provider.hasCalls ? "Read the limits and logs again" : "Read the limits again") {
                     await toolLimits?.refresh(force: true)
                     await analytics.reload()
                 }
@@ -335,7 +355,7 @@ struct UsageView: View {
         case .claude: return "What \(span)'s Claude Code calls would cost at Anthropic API list prices"
         case .codex: return "What \(span)'s Codex calls would cost at OpenAI API list prices"
         case .opencode: return "What \(span)'s OpenCode calls cost, as OpenCode recorded it"
-        case .gemini, .copilot: return "What \(span)'s \(provider.toolName) calls would cost at list prices, where Graphitree knows them"
+        case .gemini, .antigravity, .copilot: return "What \(span)'s \(provider.toolName) calls would cost at list prices, where Graphitree knows them"
         }
     }
 
@@ -371,7 +391,11 @@ struct UsageView: View {
                         CodexMissing()
                     } else {
                         allowances
-                        if provider.readsSnapshot || analytics.hasLogs {
+                        if !provider.hasCalls {
+                            EmptyStateView(icon: "gauge.with.dots.needle.33percent", title: "Limits only, for now",
+                                           message: "agy keeps no record of its calls that Graphitree can read, so only Antigravity's limits show. They're read from agy while it runs.")
+                                .designCard()
+                        } else if provider.readsSnapshot || analytics.hasLogs {
                             ClaudeCodeSection(analytics: analytics, period: period)
                         } else {
                             EmptyStateView(icon: "tray", title: "No calls from \(provider.toolName) yet",
@@ -445,7 +469,7 @@ struct UsageView: View {
             switch provider {
             case .claude: claudeAllowances
             case .codex: codexAllowances
-            case .gemini, .copilot, .opencode:
+            case .gemini, .antigravity, .copilot, .opencode:
                 if let toolLimits { ToolAllowancesCard(model: toolLimits, showLeft: showLeft) }
             }
         }

@@ -9,7 +9,7 @@ struct WidgetFeed: Codable, Equatable {
     struct Plan: Codable, Equatable {
         /// Claude's and Codex's limits.
         var snapshot: UsageSnapshot?
-        /// Gemini CLI's, Copilot's and OpenCode's limits.
+        /// Gemini CLI's, Antigravity's, Copilot's and OpenCode's limits.
         var limits: LimitReading?
         /// "Max 5x", "ChatGPT Plus".
         var name: String?

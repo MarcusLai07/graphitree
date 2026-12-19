@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A tool's plan limits from a `LimitReading`: Gemini CLI's, Copilot's or OpenCode's. Like
+/// A tool's plan limits from a `LimitReading`: Gemini CLI's, Antigravity's, Copilot's or OpenCode's. Like
 /// `AllowancesCard`, without the left-over-time chart, which needs a history these tools don't keep.
 struct ToolAllowancesCard: View {
     @ObservedObject var model: ToolLimitsModel
@@ -53,6 +53,7 @@ struct ToolAllowancesCard: View {
         switch problem {
         case .notSignedIn: return "Not signed in"
         case .expired: return "Sign-in ran out"
+        case .notRunning: return "\(model.provider.toolName) isn't answering"
         case .noLimits: return "No plan limits to show"
         case .offline: return "Offline"
         case .http, .unreadable: return "Couldn't read \(model.provider.name)'s limits"

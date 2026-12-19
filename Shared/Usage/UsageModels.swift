@@ -114,8 +114,8 @@ struct UsageSnapshot: Codable, Equatable {
 }
 
 /// One of a plan's limits as any tool reports it: how much of it is used, and when it resets.
-/// Claude's and Codex's windows map into it (`UsageSnapshot.limitWindows`); Gemini CLI, Copilot
-/// and OpenCode report only these.
+/// Claude's and Codex's windows map into it (`UsageSnapshot.limitWindows`); Gemini CLI,
+/// Antigravity, Copilot and OpenCode report only these.
 struct LimitWindow: Codable, Equatable, Identifiable, Sendable {
     /// Stable within its tool: "session", "premium", "gemini-2.5-pro".
     var id: String

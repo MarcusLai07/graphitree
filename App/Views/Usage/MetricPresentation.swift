@@ -24,6 +24,9 @@ struct MetricDisplay: Identifiable {
     /// even pace. Nil when the window hasn't started, has no fixed length,
     /// or is already used up.
     let pace: Double?
+    /// False when the tool didn't say how much of the window is used: `valueText` then says what
+    /// it did say ("12 left"), or "–", in place of a percent.
+    var isKnown = true
 
     var id: String { key ?? kind.rawValue }
 
@@ -97,11 +100,16 @@ enum MetricPresentation {
     }
 
     /// Another tool's windows (`LimitWindow`), drawn the same way. A detail such as "238 of 300
-    /// used" shows where Claude's windows say "Not started".
+    /// used" shows where Claude's windows say "Not started". A window whose share isn't known
+    /// shows its detail, or "–", never 0% used or 100% left, with an empty bar and no pace.
     static func displays(for windows: [LimitWindow], showLeft: Bool = ClaudeUsageStore.showLeft,
                          now: Date = Date()) -> [MetricDisplay] {
         windows.map { window in
-            let percent = window.utilization ?? 0
+            guard let percent = window.utilization else {
+                return MetricDisplay(kind: MetricKind(rawValue: window.id) ?? .weekly, key: window.id, name: window.title,
+                                     percent: 0, showLeft: false, valueText: window.detail ?? "–", unitText: nil,
+                                     resetsAt: window.resetsAt, caption: nil, pace: nil, isKnown: false)
+            }
             let used = Int(percent)
             return MetricDisplay(kind: MetricKind(rawValue: window.id) ?? .weekly, key: window.id, name: window.title,
                                  percent: percent, showLeft: showLeft,
