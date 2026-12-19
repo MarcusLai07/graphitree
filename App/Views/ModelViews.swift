@@ -13,7 +13,7 @@ import SwiftUI
 /// claude.com/icon.svg; chatgpt.com's favicon, which OpenAI's Codex page uses too;
 /// geminicli.com/icon.png; GitHub's Octicons copilot-24.svg; opencode.ai, anthropic.com,
 /// kimi.com, ollama.com and lmstudio.ai touch icons; gemini.google.com's sparkle; the
-/// deepseek-ai GitHub avatar; ai.azure.com's favicon; and aws.amazon.com's touch icon for Bedrock.
+/// deepseek-ai GitHub avatar; and ai.azure.com's favicon.
 /// They're used unmodified, only to say which service a connection is.
 struct ModelBrand {
     let monogram: String
@@ -29,7 +29,7 @@ struct ModelBrand {
     var logoInset: CGFloat = 0
 
     /// Ids are coding tools' and providers' ids. Gemini CLI and the Gemini API share one, so a tool
-    /// that doesn't build is asked for as "tool:" and its id.
+    /// the chats can't use is asked for as "tool:" and its id.
     static func of(_ id: String) -> ModelBrand {
         if id.hasPrefix("tool:") {
             let tool = String(id.dropFirst("tool:".count))
@@ -40,6 +40,13 @@ struct ModelBrand {
         case "codex": return ModelBrand(monogram: "Cx", background: [Color(hex: 0x111111)], foreground: .white, apps: ["Codex.app"], logo: "codex", logoTile: .white, logoInset: 0.02)
         case "copilot": return ModelBrand(monogram: "Co", background: [Color(hex: 0x24292F)], foreground: .white, apps: [], logo: "copilot", logoTile: .white, logoInset: 0.2)
         case "antigravity": return ModelBrand(monogram: "Ag", background: [Color(hex: 0x1A1C20)], foreground: Color(hex: 0x8AB4F8), apps: ["Antigravity.app"])
+        case "amp": return plain("Am")
+        case "droid": return plain("Dr")
+        case "kiro": return plain("Ki", apps: ["Kiro.app"])
+        case "kilo": return plain("Kc")
+        case "pi": return plain("Pi")
+        case "codebuddy": return plain("Cb")
+        case "devin-cli": return plain("De", apps: ["Devin.app"])
         case "opencode": return ModelBrand(monogram: "Oc", background: [Color(hex: 0x1C1C1C)], foreground: Color(hex: 0xF2F2F2), apps: [], logo: "opencode")
         case "anthropic": return ModelBrand(monogram: "A", background: [Color(hex: 0xF0EEE6)], foreground: Color(hex: 0x1F1E1D), apps: [], logo: "anthropic")
         case "openai": return ModelBrand(monogram: "O", background: [Color(hex: 0x0B0B0B)], foreground: .white, apps: [], logo: "openai", logoTile: .white, logoInset: 0.02)
@@ -47,11 +54,15 @@ struct ModelBrand {
         case "kimi": return ModelBrand(monogram: "K", background: [Color(hex: 0x16191D)], foreground: .white, apps: [], logo: "kimi")
         case "deepseek": return ModelBrand(monogram: "D", background: [Color(hex: 0x4D6BFE)], foreground: .white, apps: [], logo: "deepseek")
         case "azure": return ModelBrand(monogram: "Az", background: [Color(hex: 0x0078D4)], foreground: .white, apps: [], logo: "azure", logoTile: .white, logoInset: 0.16)
-        case "bedrock": return ModelBrand(monogram: "B", background: [Color(hex: 0x232F3E)], foreground: Color(hex: 0xFF9900), apps: [], logo: "bedrock")
         case "ollama": return ModelBrand(monogram: "Ol", background: [.white], foreground: Color(hex: 0x111111), apps: ["Ollama.app"], logo: "ollama", logoTile: .white, logoInset: 0.02)
         case "openai-compatible": return ModelBrand(monogram: "LM", background: [Color(hex: 0x4F3FD1)], foreground: .white, apps: ["LM Studio.app"], logo: "lmstudio")
         default: return ModelBrand(monogram: "{ }", background: [Color.white.opacity(0.06)], foreground: .secondary, apps: [])
         }
+    }
+
+    /// Initials on a dark tile, for a tool with no mark in App/Resources/ModelLogos.
+    private static func plain(_ monogram: String, apps: [String] = []) -> ModelBrand {
+        ModelBrand(monogram: monogram, background: [Color(hex: 0x1C1C1C)], foreground: Color(hex: 0xF2F2F2), apps: apps)
     }
 
     private static let geminiCLI = ModelBrand(monogram: "G", background: [Color(hex: 0x1E1E2E)], foreground: Color(hex: 0x4796E4), apps: [], logo: "gemini-cli")
@@ -205,10 +216,9 @@ extension AppModel {
     func fixTitle(_ id: String, _ health: ConnectionHealth) -> String {
         switch health.fix {
         case .signIn: return "Sign In Again"
-        case .replaceKey: return id == "bedrock" ? "Change Profile" : (id == "azure" ? "Check Key and Endpoint" : "Paste a New Key")
+        case .replaceKey: return id == "azure" ? "Check Key and Endpoint" : "Paste a New Key"
         case .startServer: return ModelBrand.of(id).appPath != nil ? "Open \(id == "ollama" ? "Ollama" : "LM Studio")" : "Show in AI Models"
         case .pickModel: return "Pick a Model"
-        case .signInToAWS: return "Sign In to AWS"
         case nil: return "Open AI Models"
         }
     }
@@ -219,9 +229,6 @@ extension AppModel {
         switch health.fix {
         case .signIn:
             signInToClaudeCode()
-            return true
-        case .signInToAWS(let profile):
-            runInTerminal("aws sso login --profile '\(profile)'")
             return true
         case .startServer:
             guard let path = ModelBrand.of(id).appPath else { break }
@@ -281,7 +288,7 @@ struct ProviderConnectForm: View {
             }
             HStack(spacing: 10) {
                 Text("Model").font(.callout).frame(width: 90, alignment: .leading)
-                TextField(provider.needsModel ? "Required: \(provider.defaultModel)" : "\(provider.defaultModel) (graphify's default)", text: binding(AIProviderStore.modelVariable))
+                TextField(provider.needsModel ? "Required: \(provider.defaultModel)" : "\(provider.defaultModel), unless you name another", text: binding(AIProviderStore.modelVariable))
                     .textFieldStyle(.roundedBorder)
                 if let serverModels, !serverModels.isEmpty {
                     Menu("Pick") {
@@ -335,7 +342,6 @@ struct ProviderConnectForm: View {
     private var intro: String {
         switch provider.access {
         case .local: return "Graphitree looks for the server and lists the models it has."
-        case .apiKey where provider.id == "bedrock": return "Signs in with a profile from ~/.aws, so there's no key to paste here."
         case .apiKey: return "Graphitree checks the key with \(provider.name) before saving it. Nothing is generated, so it costs nothing."
         }
     }
@@ -390,7 +396,7 @@ struct ProviderConnectForm: View {
     private func lookForServer() async {
         serverModels = await ConnectionChecker.serverModels(provider, values: candidate)
         lookedForServer = true
-        // An empty model field takes the server's only model, or graphify's default when it's there.
+        // An empty model field takes the server's only model, or its first when one has to be named.
         if let serverModels, (draft[AIProviderStore.modelVariable] ?? "").isEmpty {
             if serverModels.count == 1 {
                 draft[AIProviderStore.modelVariable] = serverModels[0]
@@ -429,15 +435,15 @@ struct ConnectionBanner: View {
     let openModels: () -> Void
 
     var body: some View {
-        let isBuilder = model.builderID == id
-        let alternative = isBuilder && health.isBroken
+        let isInUse = model.chatModelID == id
+        let alternative = isInUse && health.isBroken
             ? ConnectionProblems.alternative(to: id, options: model.aiOptions.map(\.id), health: model.connectionHealth)
             : nil
         HStack(spacing: 10) {
             ModelLogo(id: id, size: 24, level: health.level)
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(BuildChoice.name(of: id)): \(health.status.lowercased())").font(.callout.weight(.semibold))
-                Text(consequence(isBuilder: isBuilder))
+                Text("\(ChatChoice.name(of: id)): \(health.status.lowercased())").font(.callout.weight(.semibold))
+                Text(consequence(isInUse: isInUse))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -449,7 +455,7 @@ struct ConnectionBanner: View {
             }
             .buttonStyle(GoldButtonStyle())
             if let alternative {
-                Button("Use \(BuildChoice.name(of: alternative))") { model.useForBuilds(alternative) }
+                Button("Use \(ChatChoice.name(of: alternative))") { model.useForChat(alternative) }
                     .buttonStyle(SoftButtonStyle())
             }
             Button("Dismiss", systemImage: "xmark") { model.dismissProblem(id) }
@@ -466,10 +472,10 @@ struct ConnectionBanner: View {
         .fixedSize()
     }
 
-    private func consequence(isBuilder: Bool) -> String {
-        guard isBuilder else { return health.detail }
+    private func consequence(isInUse: Bool) -> String {
+        guard isInUse else { return health.detail }
         switch health.level {
-        case .broken: return "It builds the graph, so rebuilds read code only until it's fixed."
+        case .broken: return "The Playbook and Workflow chats can't answer until it's fixed."
         default: return health.detail
         }
     }

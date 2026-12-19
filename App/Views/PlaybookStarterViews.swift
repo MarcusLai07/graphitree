@@ -468,7 +468,7 @@ struct StarterChanges: View {
 
     private func describe(_ file: Seeds.FileStatus) -> String {
         switch file.state {
-        case .unchanged: return file.isLink ? "link as made" : "unchanged, so the graph leaves it out"
+        case .unchanged: return file.isLink ? "link as made" : "unchanged"
         case .gone: return file.isLink ? "link removed or changed" : "deleted"
         case .changed:
             var parts: [String] = []

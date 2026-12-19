@@ -5,7 +5,8 @@ import Security
 // it's shown before anything happens and can be checked without uninstalling, and what's removed
 // goes to the Trash, so it can be put back until the Trash is emptied. Graphitree's own lines come
 // out of other tools' files, and a copy of each file as it was goes to the Trash with the rest.
-// The graph folder and graphify stay: they're the person's, and other tools read them.
+// The projects' indexes are deleted, since codegraph can make them again from the code.
+// Graphitree's folder stays: the Playbook and the decisions in it are the person's.
 //
 // The app runs it from Graphitree › Uninstall Graphitree…, and `graphitree uninstall` from a
 // terminal when the app won't open.
@@ -38,22 +39,28 @@ struct UninstallPlan: Equatable, Sendable {
     var trash: [URL]
     /// Copies Graphitree made of other tools' files before changing them. Moved to the Trash too.
     var backupCopies: [URL]
-    var graphFolder: String
-    var hasGraphFolder: Bool
-    var hasPlaybook: Bool
+    /// The projects and worktrees with an index, or a `codegraph.json` Graphitree wrote.
+    var indexes: [URL] = []
+    /// Graphitree's folders that are there, the open one first.
+    var dataFolders: [URL]
     /// Repos the workflow is served to, whose links and notice stay.
     var servedRepos = 0
-    /// First run installed graphify. It stays, but the confirmation says how to remove it.
-    var installedGraphify = false
+    /// An earlier version installed graphify, and it's still there. It stays, but the confirmation
+    /// says so, with how to remove it.
+    var keepsGraphify = false
+    /// What to run in Terminal to remove graphify, when the uv that installed it is there.
+    var graphifyRemoval: String?
 
     /// Everything Graphitree keeps in the Keychain: AI keys and its own sign-in to Claude.
     static let keychainServices = [AIKeychain.standard.service, ClaudeSignInStore.standard.keychain.service]
     /// The same keys the app saves under (`AppModel`, `AgentsView`).
-    static let graphFolderKey = "graphOutDirectory"
+    static let mappedRootsKey = "mappedRoots"
+    /// Set by versions before 0.12 when they installed graphify.
+    static let installedGraphifyKey = "installedGraphify"
     static let customAgentFilesKey = "customAgentFiles"
 
     /// The plan for an app at `appURL`. `home` is the home folder, so the checks can use a made-up one.
-    static func make(appURL: URL, bundleIdentifier: String, home: String, graphFolder: String, customFiles: [String], keyCount: Int, hasClaudeSignIn: Bool = false, installedGraphify: Bool = false) -> UninstallPlan {
+    static func make(appURL: URL, bundleIdentifier: String, home: String, dataFolders: [URL], customFiles: [String], keyCount: Int, hasClaudeSignIn: Bool = false, installedGraphify: Bool = false) -> UninstallPlan {
         let manager = FileManager.default
         // Not `fileExists`, which follows links: a link into a deleted app still counts.
         func exists(_ path: String) -> Bool { (try? manager.attributesOfItem(atPath: path)) != nil }
@@ -127,6 +134,8 @@ struct UninstallPlan: Equatable, Sendable {
             }
         }
 
+        let folders = dataFolders.filter { exists($0.path) }
+        let keepsGraphify = installedGraphify && exists(home + "/.local/bin/graphify")
         return UninstallPlan(
             appURL: appURL,
             bundleIdentifier: bundleIdentifier,
@@ -139,32 +148,57 @@ struct UninstallPlan: Equatable, Sendable {
             preferenceDomains: domains,
             trash: trash,
             backupCopies: copies.sorted { $0.path < $1.path },
-            graphFolder: graphFolder,
-            hasGraphFolder: exists(graphFolder),
-            hasPlaybook: exists((graphFolder as NSString).appendingPathComponent(PlaybookFile.jsonName)),
-            servedRepos: WorkflowServing.load(from: URL(fileURLWithPath: graphFolder)).repos.count,
-            installedGraphify: installedGraphify
+            indexes: indexes(of: folders),
+            dataFolders: folders,
+            servedRepos: folders.reduce(0) { $0 + WorkflowServing.load(from: $1).repos.count },
+            keepsGraphify: keepsGraphify,
+            graphifyRemoval: keepsGraphify ? MoveWords.removing(uv: MoveWords.uvPath(home: home, isThere: exists), home: home)?.graphify : nil
         )
+    }
+
+    /// The folders beside Graphitree's that have something of Graphitree's in them, and the worktrees
+    /// that do, wherever they are. A project is the folder Graphitree's is in, one inside that, or one
+    /// inside that again. Which of them it was can have changed since, so each is looked in.
+    private static func indexes(of dataFolders: [URL]) -> [URL] {
+        func folders(in folder: URL) -> [URL] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+                .map { folder.appendingPathComponent($0, isDirectory: true) }
+        }
+        var seen = Set<String>()
+        return dataFolders.flatMap { folder -> [URL] in
+            let root = folder.deletingLastPathComponent()
+            return ([root] + folders(in: root).flatMap { [$0] + folders(in: $0) }).flatMap { project in
+                [project] + FolderMoves.worktreeLinks(of: project.path).linked.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            }
+        }.filter { ProjectIndex.isIn($0) && seen.insert($0.resolvingSymlinksInPath().path).inserted }
+    }
+
+    /// Graphitree's folders: the open one, then those the app lists and those it was asked to map.
+    static func dataFolders(opened: URL, home: String, mapped: [String]) -> [URL] {
+        var seen = Set<String>()
+        let listed = GraphCatalog.discover(under: URL(fileURLWithPath: home + "/Documents/GitHub", isDirectory: true)) + GraphCatalog.mapped(mapped, excluding: [])
+        return ([opened] + listed.map(\.outDirectory)).filter { DataFolder.isThere($0) && seen.insert($0.standardizedFileURL.path).inserted }
     }
 
     /// The plan for this Mac, from Graphitree's saved settings. A downloaded copy opened where it
     /// was unzipped runs from a stand-in, so the copy removed is the one in the download folder.
     static func current(appURL: URL, bundleIdentifier: String = GraphLocator.graphitreeDefaults, settings: UserDefaults?) -> UninstallPlan {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let graphFolder = settings?.string(forKey: graphFolderKey) ?? home + "/Documents/GitHub/graphify-out"
+        let opened = DataFolder.opened(saved: { settings?.string(forKey: $0) }, home: home)
         let customFiles = (settings?.string(forKey: customAgentFilesKey) ?? "").split(separator: "\n").map(String.init)
         return make(
-            appURL: Translocation.originalURL(of: appURL), bundleIdentifier: bundleIdentifier, home: home, graphFolder: graphFolder,
+            appURL: Translocation.originalURL(of: appURL), bundleIdentifier: bundleIdentifier, home: home,
+            dataFolders: dataFolders(opened: opened, home: home, mapped: settings?.stringArray(forKey: mappedRootsKey) ?? []),
             customFiles: customFiles, keyCount: Uninstaller.keyAccounts(services: [AIKeychain.standard.service]).count,
             hasClaudeSignIn: !Uninstaller.keyAccounts(services: [ClaudeSignInStore.standard.keychain.service]).isEmpty,
-            installedGraphify: settings?.bool(forKey: GraphifySetup.installedKey) ?? false
+            installedGraphify: settings?.bool(forKey: installedGraphifyKey) ?? false
         )
     }
 
     /// What happens, one line each, for the confirmation.
     var summary: [String] {
         var lines: [String] = []
-        if !jobLabels.isEmpty { lines.append("Stop the background job that updates the graph and runs backups") }
+        if !jobLabels.isEmpty { lines.append("Stop the background job that runs backups") }
         if !commandLinks.isEmpty { lines.append("Remove the graphitree command from ~/.local/bin") }
         for edit in edits {
             lines.append("Take Graphitree's \(edit.format == nil ? "lines" : "MCP server") out of \(edit.tool) (\(AgentGuide.abbreviate(edit.file)))")
@@ -175,8 +209,11 @@ struct UninstallPlan: Equatable, Sendable {
         if hasClaudeSignIn {
             lines.append("Delete Graphitree's own sign-in to Claude from the Keychain. Claude Code's sign-in stays.")
         }
+        if !indexes.isEmpty {
+            lines.append("Delete the index in \(indexes.count) project\(indexes.count == 1 ? "" : "s and worktrees") (\(ProjectIndex.folderName)), and any codegraph.json Graphitree wrote there")
+        }
         lines.append("Reset its Privacy & Security permissions")
-        var trashLine = "Move the app, its settings, caches and logs to the Trash"
+        var trashLine = "Move the app, its copy of codegraph, its settings, caches and logs to the Trash"
         if !backupCopies.isEmpty {
             trashLine += ", with \(backupCopies.count) backup cop\(backupCopies.count == 1 ? "y" : "ies") it made of other tools' files"
         }
@@ -187,13 +224,15 @@ struct UninstallPlan: Equatable, Sendable {
     /// What stays, for the confirmation.
     var kept: [String] {
         var lines: [String] = []
-        if hasGraphFolder {
-            lines.append("Your graph folder, \(AgentGuide.abbreviate(graphFolder))" + (hasPlaybook ? ", with your Playbook" : ""))
+        func has(_ name: String, in folder: URL) -> Bool { WorkflowServing.exists(folder.appendingPathComponent(name).path) }
+        let hasPlaybook = dataFolders.contains { has(PlaybookFile.jsonName, in: $0) }
+        for folder in dataFolders {
+            lines.append("Your \(has(PlaybookFile.jsonName, in: folder) ? "Playbook, " : "")folder labels and decisions, in \(AgentGuide.abbreviate(folder.path))")
+            let old = folder.deletingLastPathComponent().appendingPathComponent(DataFolder.oldName)
+            if folder.lastPathComponent != DataFolder.oldName, WorkflowServing.exists(old.path) { lines.append("The old folder, \(AgentGuide.abbreviate(old.path))") }
         }
-        if installedGraphify {
-            lines.append("graphify, which Graphitree installed, and the skills it added to your AI tools. Other tools can use it too. To remove it, run \(GraphifySetup.removeCommand) in Terminal.")
-        } else {
-            lines.append("graphify, and the skills it added to your AI tools")
+        if keepsGraphify {
+            lines.append("graphify, which an earlier Graphitree installed and this one doesn't use" + (graphifyRemoval.map { ". To remove it, run \($0) in Terminal." } ?? ""))
         }
         if hasPlaybook { lines.append("Playbook lines in your repos' AGENTS.md or CLAUDE.md, which are part of each repo") }
         if servedRepos > 0 {
@@ -205,7 +244,7 @@ struct UninstallPlan: Equatable, Sendable {
     /// The whole plan as text, for the terminal.
     var text: String {
         (["Uninstalling Graphitree will:"] + summary.map { "  • " + $0 }
-            + ["", "It keeps:"] + kept.map { "  • " + $0 }
+            + (kept.isEmpty ? [] : ["", "It keeps:"]) + kept.map { "  • " + $0 }
             + ["", Uninstaller.trashNote]).joined(separator: "\n")
     }
 }
@@ -243,7 +282,7 @@ enum Translocation {
 
 /// Runs an uninstall plan.
 enum Uninstaller {
-    static let trashNote = "Everything removed goes to the Trash, with a copy of each changed file as it was, so it can be put back until you empty it."
+    static let trashNote = "What goes to the Trash can be put back until you empty it. A copy of each changed file, as it was, goes there too."
     /// The folder in the Trash that holds the changed files as they were.
     static let copiesFolderName = "Files before uninstalling Graphitree"
 
@@ -254,6 +293,8 @@ enum Uninstaller {
         var run: (String, [String]) -> Void
         var deleteKeys: ([String]) -> Void
         var removeDefaults: (String) -> Void
+        /// Waits for an index that's being written, and gives up after a while.
+        var removeIndex: (URL) throws -> Void
 
         static let live = Effects(
             trash: { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
@@ -262,7 +303,8 @@ enum Uninstaller {
             removeDefaults: { domain in
                 UserDefaults.standard.removePersistentDomain(forName: domain)
                 CFPreferencesAppSynchronize(domain as CFString)
-            }
+            },
+            removeIndex: { try ProjectIndex(folder: $0, program: .at(CodegraphSetup.programPath(support: AppSupport.root)), locks: AppSupport.locks).remove() }
         )
     }
 
@@ -277,6 +319,11 @@ enum Uninstaller {
         }
         for link in plan.commandLinks {
             do { try manager.removeItem(atPath: link) } catch { problems.append("Couldn't remove \(abbreviate(link)): \(error.localizedDescription)") }
+        }
+
+        // Before Graphitree's own folder goes, because that's where projects are locked.
+        for folder in plan.indexes {
+            do { try effects.removeIndex(folder) } catch { problems.append("Couldn't remove the index in \(abbreviate(folder.path)): \(error.localizedDescription)") }
         }
 
         // Each file is copied as it was into one folder, which goes to the Trash with the rest.

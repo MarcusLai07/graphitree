@@ -156,37 +156,6 @@ func seedChecks() throws {
     expectEqual(changed?.state, .changed, "changes: an edited file counts as changed")
     expectEqual(changed?.added, ["Run it with `make dev`.", "Tests: `make test`."], "changes: the added lines are listed")
     expectEqual(status.first { $0.path == ".claude/skills/mac-icons" }?.state, .gone, "changes: a removed link is gone")
-    let lines = agents.components(separatedBy: "\n")
-    let research = lines.firstIndex(of: "## Before you research")! + 1
-    let thisRepo = lines.firstIndex(of: "## This repo")! + 1
-    check(changed?.unchangedLines.contains { $0.contains(research) } == true, "changes: the sections the repo left alone are unchanged")
-    check(changed?.unchangedLines.contains { $0.contains(thisRepo) } == false, "changes: the section it wrote in isn't")
-
-    // Hiding unchanged starter text in the graph.
-    let unchanged = Seeds.unchangedText(root: root, outDirectory: out)
-    expectEqual(unchanged["personal/kiln/CLAUDE.md"]?.whole, true, "graph: an unchanged file is starter text throughout")
-    expectEqual(unchanged["personal/kiln/AGENTS.md"]?.whole, false, "graph: a changed file isn't")
-    check(unchanged["personal/kiln/.claude/skills/release-notes/SKILL.md"] != nil, "graph: a linked skill counts under the link's path too")
-    check(unchanged["personal/kiln/.claude/skills/mac-icons/SKILL.md"] == nil && unchanged["personal/kiln/.agents/skills/mac-icons/SKILL.md"] != nil, "graph: only where the link is still there")
-    let nodes: [(id: String, path: String, location: String?)] = [
-        ("page", "personal/kiln/AGENTS.md", "L1"),
-        ("research", "personal/kiln/AGENTS.md", "L\(research)"),
-        ("repo-notes", "personal/kiln/AGENTS.md", "L\(thisRepo)"),
-        ("import", "personal/kiln/CLAUDE.md", "L1"),
-        ("skill", root + "/personal/kiln/.agents/skills/release-notes/SKILL.md", nil),
-        ("other", "personal/ledger/CLAUDE.md", "L1"),
-    ]
-    expectEqual(Seeds.hiddenNodes(nodes, unchanged: unchanged, root: root), ["research", "import", "skill"], "graph: unchanged starter text is hidden; the file's own node and the repo's notes stay")
-    let rules = RuleSet(entries: [])
-    rules.seedNodes = ["research"]
-    expectEqual(rules.hidingRule(for: NodeFacts(id: "research", path: "personal/kiln/AGENTS.md", project: "personal/kiln", labelKey: "Before you research", fileType: "document")), RuleSet.seedTextRule, "graph: the clean graph's rules hide it")
-
-    // Sections ignore headings inside fenced code.
-    let fenced = Seeds.sections(of: "# Title\n\nText\n```\n# not a heading\n```\n## Next\nMore\n")
-    expectEqual(fenced.map(\.start), [1, 7], "sections: a heading in a code block doesn't split")
-    check(Seeds.isHeading("### Three") && !Seeds.isHeading("#hashtag") && !Seeds.isHeading("    # indented code"), "sections: ATX headings only")
-    expectEqual(Seeds.line(of: "L12-L20"), 12, "sections: a node's line is where it starts")
-
     // Skills the repos already have.
     let found = Seeds.foundSkills(root: root, map: map, book: Seeds.load(from: out), moves: [])
     expectEqual(found.map(\.id), ["personal/ledger/deploy", "work/depot/ship"], "found skills: the repos' own, not the seeded ones")

@@ -28,6 +28,11 @@ struct MoveSheet: View {
         _name = State(initialValue: start.newName)
     }
 
+    private struct Subject: Equatable {
+        let request: MoveRequest
+        let busy: String?
+    }
+
     private var request: MoveRequest { MoveRequest(item: start.item, newParent: start.newParent, newName: start.isRename ? name : start.newName) }
     private var root: String { model.graphRoot }
 
@@ -39,11 +44,11 @@ struct MoveSheet: View {
             check: check?.request == request ? check : nil,
             switchRemote: $switchRemote,
             isMoving: isMoving,
-            docsLine: check.map(docsLine) ?? nil,
             onCancel: { dismiss() },
             onMove: { Task { await move() } }
         )
-        .task(id: request) {
+        // Checked again when a refresh ends, because a project can't move during one.
+        .task(id: Subject(request: request, busy: model.moveBusyReason)) {
             // A short pause while typing a new name, so git and lsof don't run on every key.
             if start.isRename { try? await Task.sleep(for: .milliseconds(350)) }
             guard !Task.isCancelled else { return }
@@ -52,27 +57,11 @@ struct MoveSheet: View {
         }
     }
 
-    private func docsLine(_ check: MoveCheck) -> String? {
-        guard !check.docs.isEmpty else { return nil }
-        let files = check.docs.files.count
-        let tokens: Int
-        if let docs = model.docsPass() {
-            tokens = model.docsCost(check.docs, docs: docs).totalTokens
-        } else {
-            tokens = check.docs.contentTokens
-        }
-        return "The next docs pass reads its \(files) doc\(files == 1 ? "" : "s") again, about \(Self.short(tokens)) tokens: graphify's cache is keyed by each file's path. Until then the graph has its code but not what AI read from its docs."
-    }
-
-    static func short(_ tokens: Int) -> String {
-        tokens >= 1_000_000 ? String(format: "%.1fM", Double(tokens) / 1_000_000) : tokens >= 1_000 ? "\(tokens / 1_000)k" : "\(tokens)"
-    }
-
     private func move() async {
         guard let check, check.canMove else { return }
         isMoving = true
         let remote = switchRemote ? check.remoteChoice?.suggested : nil
-        let result = await model.performMove(request, arrangement: arrangement, remote: remote)
+        let result = await model.performMove(request, remote: remote)
         isMoving = false
         dismiss()
         onDone(result)
@@ -87,7 +76,6 @@ struct MoveSheetBody: View {
     let check: MoveCheck?
     @Binding var switchRemote: Bool
     let isMoving: Bool
-    let docsLine: String?
     let onCancel: () -> Void
     let onMove: () -> Void
 
@@ -157,9 +145,6 @@ struct MoveSheetBody: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
-                        }
-                        if let docsLine {
-                            section("Cost") { item(docsLine, symbol: "sparkles", colour: Palette.gold) }
                         }
                         section("Up to you") {
                             ForEach(check.yours, id: \.self) { item($0, symbol: "info.circle", colour: .secondary) }

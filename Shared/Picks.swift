@@ -162,9 +162,9 @@ enum PlaybookPicks {
     }
 }
 
-// MARK: - Which graph
+// MARK: - Which folder
 
-/// Finds the graph a command or the MCP server should use, and the folder slice for where it runs.
+/// Finds the folder a command or the MCP server should use.
 enum GraphLocator {
     static let graphitreeDefaults = "com.marcuslai.Graphitree"
 
@@ -174,36 +174,22 @@ enum GraphLocator {
         Bundle.main.bundleIdentifier == graphitreeDefaults ? .standard : UserDefaults(suiteName: graphitreeDefaults)
     }
 
-    /// An explicit folder first, then the nearest `graphify-out` above the working folder,
-    /// then the graph open in Graphitree, then `~/Documents/GitHub/graphify-out`.
-    static func outDirectory(explicit: String? = nil, cwd: String = FileManager.default.currentDirectoryPath, home: String = NSHomeDirectory()) -> URL? {
-        let fileManager = FileManager.default
-        func hasGraph(_ out: String) -> Bool { fileManager.fileExists(atPath: (out as NSString).appendingPathComponent("graph.json")) }
-        if let explicit {
-            let out = (explicit as NSString).lastPathComponent == "graphify-out" ? explicit : (explicit as NSString).appendingPathComponent("graphify-out")
-            return hasGraph(out) ? URL(fileURLWithPath: out) : (hasGraph(explicit) ? URL(fileURLWithPath: explicit) : nil)
-        }
-        var folder = URL(fileURLWithPath: cwd).standardizedFileURL.path
-        while folder != "/" && !folder.isEmpty {
-            let out = (folder as NSString).appendingPathComponent("graphify-out")
-            if hasGraph(out) { return URL(fileURLWithPath: out) }
+    /// Graphitree's folder: the one that's named, then the nearest above the working folder, then the
+    /// one open in Graphitree, then the one in `~/Documents/GitHub`.
+    static func outDirectory(
+        explicit: String? = nil, cwd: String = FileManager.default.currentDirectoryPath, home: String = NSHomeDirectory(),
+        saved: (String) -> String? = { graphitreeSettings?.string(forKey: $0) }
+    ) -> URL? {
+        if let explicit { return DataFolder.named(explicit) }
+        // As it's written: tidying it would drop the `/private` some folders start with.
+        var folder = cwd
+        while !folder.isEmpty && folder != "/" {
+            if let found = DataFolder.inside(URL(fileURLWithPath: folder, isDirectory: true)) { return found }
             folder = (folder as NSString).deletingLastPathComponent
         }
-        if let saved = graphitreeSettings?.string(forKey: "graphOutDirectory"), hasGraph(saved) {
-            return URL(fileURLWithPath: saved)
+        for key in [DataFolder.settingsKey, DataFolder.oldSettingsKey] {
+            if let found = saved(key).flatMap(DataFolder.named) { return found }
         }
-        let fallback = home + "/Documents/GitHub/graphify-out"
-        return hasGraph(fallback) ? URL(fileURLWithPath: fallback) : nil
-    }
-
-    /// The labelled main folder `cwd` sits in, when it has its own slice of the graph.
-    static func slice(for cwd: String, source: GraphSource) -> (folder: String, path: String)? {
-        let root = URL(fileURLWithPath: source.rootPath).standardizedFileURL.path + "/"
-        let here = URL(fileURLWithPath: cwd).standardizedFileURL.path + "/"
-        guard here.hasPrefix(root), let map = FolderFile.load(from: source.outDirectory) else { return nil }
-        let top = here.dropFirst(root.count).split(separator: "/").first.map(String.init) ?? ""
-        guard let label = map.label(top), label.isIncluded else { return nil }
-        let slice = FolderSlices.url(for: top, outDirectory: source.outDirectory).path
-        return FileManager.default.fileExists(atPath: slice) ? (top, slice) : nil
+        return DataFolder.inside(URL(fileURLWithPath: home + "/Documents/GitHub", isDirectory: true))
     }
 }

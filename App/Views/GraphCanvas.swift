@@ -63,6 +63,8 @@ enum GraphCanvasEvent {
 struct GraphCanvas: NSViewRepresentable {
     let scene: GraphScene?
     let sceneID: String
+    /// What the scene is a picture of. A new scene of the same place keeps the view and the selection.
+    let place: String
     let layout: GraphLayout
     let showsLabels: Bool
     let isolatedGroup: Int?
@@ -75,13 +77,15 @@ struct GraphCanvas: NSViewRepresentable {
     let spotlight: [String]?
     let onEvent: (GraphCanvasEvent) -> Void
 
+    /// Where the page is. The picture tool has no bundle, so it says where.
+    static var page = Bundle.main.url(forResource: "graph", withExtension: "html")
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(context.coordinator, name: "studio")
-        let page = Bundle.main.url(forResource: "graph", withExtension: "html")
-        if let page {
+        if let page = Self.page {
             let server = CanvasPageServer(directory: page.deletingLastPathComponent())
             configuration.setURLSchemeHandler(server, forURLScheme: CanvasPageServer.scheme)
         }
@@ -92,7 +96,7 @@ struct GraphCanvas: NSViewRepresentable {
         webView.isInspectable = true
         #endif
         context.coordinator.webView = webView
-        if page != nil {
+        if Self.page != nil {
             webView.load(URLRequest(url: CanvasPageServer.pageURL))
         }
         return webView
@@ -103,6 +107,7 @@ struct GraphCanvas: NSViewRepresentable {
         context.coordinator.update(
             scene: scene,
             sceneID: sceneID,
+            place: place,
             layout: layout,
             showsLabels: showsLabels,
             isolatedGroup: isolatedGroup,
@@ -129,6 +134,8 @@ struct GraphCanvas: NSViewRepresentable {
         private var scene: GraphScene?
         private var sceneID = ""
         private var renderedSceneID: String?
+        private var place = ""
+        private var rendered: (scene: GraphScene, place: String)?
         private var renderedRingScene = false
         private var layout = GraphLayout.links
         private var sentLayout: GraphLayout?
@@ -154,6 +161,7 @@ struct GraphCanvas: NSViewRepresentable {
         func update(
             scene: GraphScene?,
             sceneID: String,
+            place: String,
             layout: GraphLayout,
             showsLabels: Bool,
             isolatedGroup: Int?,
@@ -167,6 +175,7 @@ struct GraphCanvas: NSViewRepresentable {
         ) {
             self.scene = scene
             self.sceneID = sceneID
+            self.place = place
             self.layout = layout
             self.showsLabels = showsLabels
             self.isolatedGroup = isolatedGroup
@@ -212,14 +221,18 @@ struct GraphCanvas: NSViewRepresentable {
                 sentReviewing = isReviewing
                 run("window.studio.setReviewing(\(isReviewing)); void 0")
             }
+            let isSamePlace = rendered?.place == place
+            // A refresh that changed nothing here leaves the picture alone.
+            if isSamePlace, let scene, rendered?.scene == scene { renderedSceneID = sceneID }
             if let scene, renderedSceneID != sceneID,
                let data = try? JSONEncoder().encode(scene),
                let json = String(data: data, encoding: .utf8) {
                 renderedSceneID = sceneID
+                rendered = (scene, place)
                 renderedRingScene = scene.nodes.contains { $0.ring != nil }
                 sentIsolation = nil
                 sentLayout = layout
-                run("window.studio.render(\(json), \(literal(layout.rawValue)), \(isReviewing)); void 0")
+                run("window.studio.render(\(json), \(literal(layout.rawValue)), \(isReviewing), \(isSamePlace)); void 0")
             } else if sentLayout != layout, renderedSceneID != nil, layout.needsRingScene == renderedRingScene {
                 // Switching to or from Rings waits for its own scene instead of re-laying the old one.
                 sentLayout = layout

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The right drawer for a selected project, community or file.
+/// The right drawer for a selected project, folder or file.
 struct SelectionDrawer: View {
     @Environment(AppModel.self) private var model
 
@@ -21,13 +21,6 @@ struct SelectionDrawer: View {
             .sorted { $0.count > $1.count }
     }
 
-    private var suspects: [Finding] {
-        guard let project else { return [] }
-        return (snapshot.findings[.crossProject] ?? [])
-            .filter { $0.project == project }
-            .sorted { $0.count > $1.count }
-    }
-
     private var generatedNodes: Int { generated.reduce(0) { $0 + $1.count } }
 
     private var folder: String? {
@@ -40,7 +33,6 @@ struct SelectionDrawer: View {
             header
             stats.padding(.top, 12)
             if !generated.isEmpty { noiseSection }
-            if !suspects.isEmpty { suspectSection }
             actions.padding(.top, 14)
         }
         .padding(14)
@@ -74,8 +66,9 @@ struct SelectionDrawer: View {
         }
     }
 
+    /// A project's path is under its name. A folder's is its name, since `cart` alone could be any.
     private var displayName: String {
-        (node.label as NSString).lastPathComponent
+        project == nil ? node.label : (node.label as NSString).lastPathComponent
     }
 
     /// `work` or `personal` for a project stored under one of those folders.
@@ -86,7 +79,7 @@ struct SelectionDrawer: View {
 
     private var stats: some View {
         HStack(spacing: 6) {
-            StatChip(title: "Nodes", value: node.value.formatted())
+            StatChip(title: "Items", value: node.value.formatted())
             if project != nil, node.value > 0 {
                 StatChip(
                     title: "Generated",
@@ -110,24 +103,11 @@ struct SelectionDrawer: View {
         .padding(.top, 14)
     }
 
-    private var suspectSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("Suspect links into this project", detector: .crossProject, total: suspects.count)
-            ForEach(suspects.prefix(3)) { finding in
-                FindingCard(finding: finding, title: finding.title) {
-                    Button("Review") { review(finding) }
-                        .buttonStyle(SoftButtonStyle())
-                }
-            }
-        }
-        .padding(.top, 14)
-    }
-
     /// The largest item gets the gold button, because that's the decision that matters most.
     @ViewBuilder
     private func hideButton(for finding: Finding) -> some View {
         let button = Button("Hide") { model.remove([finding]) }
-            .help("Save a rule that hides these nodes. You can undo it.")
+            .help("Save a rule that hides these items. You can undo it.")
         if finding.id == generated.first?.id {
             button.buttonStyle(GoldButtonStyle())
         } else {

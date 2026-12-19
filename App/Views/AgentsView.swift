@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Connects AI to the knowledge base: which model builds the graph, the others to switch to, and
-/// the chat apps that can ask it. Every key is checked before it's saved, and nothing else changes
-/// until you confirm a preview.
+/// Connects AI to Graphitree: which model answers your chats, the others to switch to, and the
+/// coding tools and chat apps that ask about your projects. Every key is checked before it's saved,
+/// and nothing else changes until you confirm a preview.
 struct AgentsView: View {
     @Environment(AppModel.self) private var model
 
@@ -17,19 +17,17 @@ struct AgentsView: View {
     @State private var customConnected: [String: Bool] = [:]
     @State private var configured: [String: Bool] = [:]
     @State private var savedModels: [String: String] = [:]
-    /// The optional modules graphify can import. Nil until checked, or when graphify isn't found.
-    @State private var modules: Set<String>?
     @State private var hasChecked = false
 
     @State private var pending: Pending?
     @State private var busy: String?
+    @State private var isApplying = false
     /// The tile or row whose form is open: a provider's id, or a coding tool's key (see `toolKey`).
     @State private var adding: String?
-    @State private var showsMoreTools = false
+    @State private var showsMissingTools = false
     @State private var showsMissingChats = false
 
     @State private var tab: AgentsTab = .models
-    @AppStorage(BuildChoice.defaultsKey) private var buildChoice = BuildChoice.automatic
     @AppStorage("customAgentFiles") private var customFilesData = ""
 
     private var home: String { model.agentHome }
@@ -37,20 +35,26 @@ struct AgentsView: View {
     private var guideExists: Bool { FileManager.default.fileExists(atPath: guidePath) }
     private var customFiles: [String] { customFilesData.split(separator: "\n").map(String.init) }
     private var customTargets: [AgentTarget] { customFiles.map(AgentSetup.customTarget) }
-    private var python: String { model.graphifyPython ?? "python3" }
+
+    /// The connections that still lead to the folder Graphitree's files moved out of. Another program's
+    /// skill is only offered on the move's last screen, because someone can go on using it.
+    private var toFix: [ToolChange] { model.toolChanges.filter(\.isConnection) }
+    /// Whether a connected tool's lines or settings do, so that it reads an old guide.
+    private func leadsToOldFolder(_ file: String) -> Bool { toFix.contains { $0.file == file } }
+    private var updateLabel: some View {
+        Label("Needs updating, above", systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(Palette.gold)
+    }
 
     private var presentChats: [ChatApp] { AICatalog.chatApps.filter { chatStates[$0.id]?.isInstalled ?? true } }
     private var missingChats: [ChatApp] { AICatalog.chatApps.filter { chatStates[$0.id]?.isInstalled == false && !$0.isRetired } }
 
-    private var builderID: String? { BuildChoice.resolve(buildChoice, options: model.aiOptions.map(\.id)) }
-
     var body: some View {
         VStack(spacing: 0) {
-            PanelHeader(title: "AI Models", subtitle: "Which AI builds the graph, and which apps can ask it")
+            PanelHeader(title: "AI Models", subtitle: "Which model answers your chats, and which AI tools ask Graphitree")
             Rectangle().fill(Palette.hairline).frame(height: 1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    builderCard
+                    chatCard
                     Picker("Section", selection: $tab) {
                         ForEach(AgentsTab.allCases) { Text($0.title).tag($0) }
                     }
@@ -59,6 +63,11 @@ struct AgentsView: View {
                     if let message {
                         Text(message).font(.caption).foregroundStyle(Palette.gold)
                     }
+                    ToolChangesView(changes: toFix, apply: { changes in
+                        let problems = await model.apply(changes)
+                        await refresh()
+                        return problems
+                    }, isApplying: $isApplying)
                     Text(tab.intro)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -77,6 +86,17 @@ struct AgentsView: View {
                 tab = AgentsTab(rawValue: raw) ?? (["coding", "keys", "local"].contains(raw) ? .models : tab)
             }
             applyFocus()
+            // For screenshots, `-agentsOpen codex` opens a coding tool at what connecting it changes,
+            // and `-agentsOpen anthropic` a model's form.
+            if let id = UserDefaults.standard.string(forKey: "agentsOpen") {
+                if let tool = AICatalog.codingTools.first(where: { $0.id == id }) {
+                    adding = toolKey(tool)
+                    showsMissingTools = !ToolLocator.isInstalled(tool, home: home)
+                    if guideExists { pending = .tool(id, connect: true) }
+                } else {
+                    adding = id
+                }
+            }
             // Opening the panel checks every connection again.
             Task { await model.checkConnections() }
         }
@@ -92,26 +112,24 @@ struct AgentsView: View {
         }
     }
 
-    // MARK: - What builds the graph
+    // MARK: - What answers the chats
 
-    /// What builds the graph, how it's doing, how to fix it, and one click to switch.
-    private var builderCard: some View {
-        let id = builderID
+    /// The model the Playbook and Workflow chats use, how it's doing, how to fix it, and one click to switch.
+    private var chatCard: some View {
+        let id = model.chatModelID
         let health = id.flatMap { model.connectionHealth[$0] }
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let isBad = model.aiOptions.isEmpty || health?.isBroken == true
+        let isBad = id == nil || health?.isBroken == true
         return VStack(alignment: .leading, spacing: 12) {
-            Label("Builds the graph", systemImage: "hammer.fill")
+            Label("Answers your chats", systemImage: "bubble.left.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Palette.gold.opacity(0.9))
-            if model.aiOptions.isEmpty {
-                heroLine(BuildChoice.codeOnly, title: "Nothing is connected", detail: "Rebuilds read code only. Connect a model below so docs, PDFs and images are read too.")
-            } else if let id {
+            if let id {
                 HStack(spacing: 12) {
                     ModelLogo(id: id, size: 44, level: health?.level)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
-                            Text(BuildChoice.name(of: id)).font(.title3.weight(.semibold))
+                            Text(ChatChoice.name(of: id)).font(.title3.weight(.semibold))
                             StatusPill(health: health, isChecking: model.checkingConnections.contains(id))
                         }
                         Text(rowDetail(id, health: health))
@@ -126,13 +144,17 @@ struct AgentsView: View {
                 }
                 if let health, health.isProblem { fixCallout(id, health) }
             } else {
-                heroLine(BuildChoice.codeOnly, title: "Code only", detail: "Docs, papers and images stay out of the graph. Pick a model below to read them too.")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("No model is connected").font(.title3.weight(.semibold))
+                    Text("Connect one below, and the Playbook and Workflow chats can answer.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            if !model.aiOptions.isEmpty {
+            if model.aiOptions.count > 1 {
                 FlowLayout(spacing: 6) {
                     Text("Switch to").font(.caption).foregroundStyle(.tertiary).frame(height: 30)
                     ForEach(model.aiOptions) { switchChip($0.id) }
-                    switchChip(BuildChoice.codeOnly)
                 }
             }
         }
@@ -140,17 +162,6 @@ struct AgentsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background((isBad ? Palette.coral : Palette.gold).opacity(0.05), in: shape)
         .overlay(shape.strokeBorder((isBad ? Palette.coral : Palette.gold).opacity(0.3)))
-    }
-
-    private func heroLine(_ logo: String, title: String, detail: String) -> some View {
-        HStack(spacing: 12) {
-            ModelLogo(id: logo, size: 44)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.title3.weight(.semibold))
-                Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
     }
 
     private var checkedLine: String {
@@ -161,18 +172,17 @@ struct AgentsView: View {
     }
 
     private func switchChip(_ id: String) -> some View {
-        let isCodeOnly = id == BuildChoice.codeOnly
-        let isOn = isCodeOnly ? builderID == nil : builderID == id
-        let health = isCodeOnly ? nil : model.connectionHealth[id]
+        let isOn = model.chatModelID == id
+        let health = model.connectionHealth[id]
         let isOff = health?.isBroken == true && !isOn
         return Button {
-            model.useForBuilds(id)
+            model.useForChat(id)
         } label: {
             HStack(spacing: 6) {
                 ModelLogo(id: id, size: 18, level: health?.level)
-                Text(isCodeOnly ? "Code only" : BuildChoice.name(of: id)).font(.callout)
+                Text(ChatChoice.name(of: id)).font(.callout)
                 if isOn {
-                    Text("Building").font(.caption2.weight(.semibold)).foregroundStyle(Palette.gold)
+                    Text("In use").font(.caption2.weight(.semibold)).foregroundStyle(Palette.gold)
                 }
             }
             .padding(.leading, 6)
@@ -185,13 +195,13 @@ struct AgentsView: View {
         .buttonStyle(.plain)
         .disabled(isOff)
         .opacity(isOff ? 0.5 : 1)
-        .help(health.map { "\($0.status). \($0.detail)" } ?? (isCodeOnly ? "Rebuilds read code only" : ""))
+        .help(health.map { "\($0.status). \($0.detail)" } ?? "")
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private func fixCallout(_ id: String, _ health: ConnectionHealth) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: health.fix == .signIn || health.fix.map(isAWS) == true ? "terminal" : "wrench.and.screwdriver")
+            Image(systemName: health.fix == .signIn ? "terminal" : "wrench.and.screwdriver")
                 .foregroundStyle(Palette.gold)
             Text(fixExplanation(id, health))
                 .font(.callout)
@@ -205,23 +215,16 @@ struct AgentsView: View {
         .background(Palette.gold.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private func isAWS(_ fix: ConnectionHealth.Fix) -> Bool {
-        if case .signInToAWS = fix { return true }
-        return false
-    }
-
     private func fixExplanation(_ id: String, _ health: ConnectionHealth) -> String {
         switch health.fix {
         case .signIn:
             return "Sign-in happens in your browser. Sign In Again opens Terminal with claude auth login, and Graphitree checks again when you come back."
         case .replaceKey:
-            return id == "bedrock" ? "Change the profile, or add it to ~/.aws." : "Make a new key on \(BuildChoice.name(of: id))'s site, then paste it here. The old one is replaced in your Keychain."
+            return "Make a new key on \(ChatChoice.name(of: id))'s site, then paste it here. The old one is replaced in your Keychain."
         case .startServer:
-            return "Start the server, then check again. Rebuilds leave docs out while it's off."
+            return "Start the server, then check again. It can't answer your chats while it's off."
         case .pickModel:
             return "Pull the model on the server, or pick one it has."
-        case .signInToAWS:
-            return "Sign In to AWS opens Terminal with aws sso login, and Graphitree checks again when you come back."
         case nil:
             return health.detail
         }
@@ -245,16 +248,16 @@ struct AgentsView: View {
 
     // MARK: - Models
 
-    /// A coding tool's key in the lists. Claude Code, which builds, uses its own id; the others get
-    /// a prefix, since Gemini CLI and the Gemini API share one.
-    private func toolKey(_ tool: CodingTool) -> String { tool.graphitreeBackend != nil ? tool.id : "tool:" + tool.id }
+    /// A coding tool's key in the lists. Claude Code, which answers the chats, uses its own id; the
+    /// others get a prefix, since Gemini CLI and the Gemini API share one.
+    private func toolKey(_ tool: CodingTool) -> String { tool.answersChats ? tool.id : "tool:" + tool.id }
 
     private func codingTool(_ key: String) -> CodingTool? {
         if key.hasPrefix("tool:") { return AICatalog.codingTools.first { "tool:" + $0.id == key } }
-        return AICatalog.codingTools.first { $0.id == key && $0.graphitreeBackend != nil }
+        return AICatalog.codingTools.first { $0.id == key && $0.answersChats }
     }
 
-    /// Everything connected: the models that can build, then tools that read the guide.
+    /// Everything connected: the models the chats can use, then tools that read the guide.
     private var connectedKeys: [String] {
         var keys = model.aiOptions.map(\.id)
         for tool in AICatalog.codingTools where !keys.contains(toolKey(tool)) {
@@ -265,6 +268,11 @@ struct AgentsView: View {
 
     private var modelsTab: some View {
         let connected = connectedKeys
+        let tools = AICatalog.codingTools.filter { !connected.contains(toolKey($0)) }
+        // Claude Code is the one tool the chats can use, so it's a model to add as well as a tool.
+        let plan = tools.filter { $0.answersChats }
+        let here = tools.filter { !$0.answersChats && toolStates[$0.id]?.isInstalled != false }
+        let missing = tools.filter { !$0.answersChats && toolStates[$0.id]?.isInstalled == false }
         return VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Connected · \(connected.count)")
             if connected.isEmpty {
@@ -274,30 +282,30 @@ struct AgentsView: View {
                     .modifier(RowCard())
             }
             ForEach(connected, id: \.self) { connectedRow($0) }
-            modulesCard(AICatalog.providers.filter { configured[$0.id] == true })
             sectionTitle("Add a model").padding(.top, 10)
-            addGroup(
-                "With your plan",
-                note: "Only Claude Code builds from Graphitree. The others build with /graphify inside the tool.",
-                keys: AICatalog.codingTools.map(toolKey).filter { !connected.contains($0) }
-            )
-            addGroup(
-                "With an API key",
-                note: "Pay as you go. The key stays in your Keychain.",
-                keys: AICatalog.providers.filter { $0.access == .apiKey && configured[$0.id] != true }.map(\.id)
-            )
-            addGroup(
-                "On this Mac",
-                note: "Free and private, but slower.",
-                keys: AICatalog.providers.filter { $0.access == .local && configured[$0.id] != true }.map(\.id)
-            )
-            DisclosureGroup(isExpanded: $showsMoreTools) {
-                moreTools.padding(.top, 6)
-            } label: {
-                Text("More tools graphify supports (\(AICatalog.otherSkillTools.count))").font(.callout).foregroundStyle(.secondary)
+            addGroup("With your plan", note: "Uses the plan you already have.", keys: plan.map(toolKey))
+            addGroup("With an API key", note: "Pay as you go. The key stays in your Keychain.", keys: modelsToAdd(.apiKey))
+            addGroup("On this Mac", note: "Free and private, but slower.", keys: modelsToAdd(.local))
+            if !here.isEmpty || !missing.isEmpty {
+                sectionTitle("Add a coding tool").padding(.top, 10)
+                Text("These ask Graphitree while they work in your projects. They don't answer the chats here.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                addTiles(here.map(toolKey))
+                if !missing.isEmpty {
+                    DisclosureGroup(isExpanded: $showsMissingTools) {
+                        addTiles(missing.map(toolKey)).padding(.top, 6)
+                    } label: {
+                        Text("Not on this Mac (\(missing.count))").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
             }
-            .padding(.top, 6)
         }
+    }
+
+    private func modelsToAdd(_ access: ModelProvider.Access) -> [String] {
+        AICatalog.providers.filter { $0.access == access && configured[$0.id] != true }.map(\.id)
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -312,20 +320,25 @@ struct AgentsView: View {
         let tool = codingTool(key)
         let provider = tool == nil ? AICatalog.providers.first { $0.id == key } : nil
         let health = model.connectionHealth[key]
-        let canBuild = model.aiOptions.contains { $0.id == key }
-        let isBuilder = builderID == key
+        let canChat = model.aiOptions.contains { $0.id == key }
+        let isInUse = model.chatModelID == key
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let border = isBuilder ? Palette.gold.opacity(0.3) : (health?.isBroken == true ? Palette.coral.opacity(0.35) : Color.white.opacity(0.06))
+        let border = isInUse ? Palette.gold.opacity(0.3) : (health?.isBroken == true ? Palette.coral.opacity(0.35) : Color.white.opacity(0.06))
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 ModelLogo(id: key, size: 32, level: health?.level)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
                         Text(tool?.name ?? provider?.name ?? key).font(.body.weight(.medium))
-                        if canBuild {
+                        if canChat {
                             StatusPill(health: health, isChecking: model.checkingConnections.contains(key))
-                        } else if let tool {
-                            toolStatus(toolStates[tool.id])
+                        } else if let tool, let state = toolStates[tool.id] {
+                            if state.isConnected {
+                                if leadsToOldFolder(tool.instructionsFile(home: home)) { updateLabel } else { toolStatus(state) }
+                            } else {
+                                // Listed for what an earlier version put in it (`CodingToolState.isListed`).
+                                Label("Needs connecting", systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(Palette.gold)
+                            }
                         }
                     }
                     Text(rowDetail(key, health: health))
@@ -334,24 +347,22 @@ struct AgentsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                rowAction(key, health: health, canBuild: canBuild, isBuilder: isBuilder)
-                rowMenu(key, tool: tool, provider: provider, canBuild: canBuild)
+                rowAction(key, health: health, canChat: canChat, isInUse: isInUse)
+                if !canChat, let tool, let state = toolStates[tool.id], !state.isConnected { toolButtons(tool, state: state) }
+                rowMenu(key, tool: tool, provider: provider, canChat: canChat)
             }
             if let tool, let state = toolStates[tool.id], state.isInstalled {
-                HStack(spacing: 6) {
-                    sideChip("/graphify skill", symbol: "hammer", isOn: state.builds)
-                    sideChip("Reads the guide", symbol: "book", isOn: state.reads)
-                    Spacer(minLength: 8)
-                    if !state.isConnected { toolButtons(tool, state: state) }
+                // A row that says how the sign-in is doing says here whether the tool asks, too.
+                if canChat {
+                    HStack(spacing: 8) {
+                        if leadsToOldFolder(tool.instructionsFile(home: home)) { updateLabel } else { guideChip(state.isConnected) }
+                        Spacer(minLength: 8)
+                        if !state.isConnected { toolButtons(tool, state: state) }
+                    }
                 }
                 if case .tool(let id, let connect) = pending, id == tool.id { toolConfirmation(tool, connect: connect) }
             }
             if let provider {
-                if let modules, !modules.contains(provider.module) {
-                    Label("Needs graphify's \(provider.module) module", systemImage: "shippingbox")
-                        .font(.caption)
-                        .foregroundStyle(Palette.gold)
-                }
                 if adding == key {
                     ProviderConnectForm(provider: provider, isSetUp: true) { result in
                         adding = nil
@@ -375,53 +386,53 @@ struct AgentsView: View {
         .overlay(shape.strokeBorder(border))
     }
 
-    /// What a row says under its name: the check's answer, the model, or how the tool builds.
+    /// What a row says under its name: the check's answer, the model, or what the tool does.
     private func rowDetail(_ key: String, health: ConnectionHealth?) -> String {
         if let provider = AICatalog.providers.first(where: { $0.id == key }), codingTool(key) == nil {
             return [modelLine(provider), health?.detail].compactMap { $0 }.joined(separator: ". ")
         }
         if let health { return health.detail }
         if let tool = codingTool(key) {
-            return tool.graphitreeBackend != nil ? "Builds with your Claude plan. Not checked yet." : tool.buildHint
+            return tool.answersChats ? "Uses your Claude plan. Not checked yet." : (toolStates[tool.id].map(tool.detail) ?? "")
         }
         return ""
     }
 
     @ViewBuilder
-    private func rowAction(_ key: String, health: ConnectionHealth?, canBuild: Bool, isBuilder: Bool) -> some View {
+    private func rowAction(_ key: String, health: ConnectionHealth?, canChat: Bool, isInUse: Bool) -> some View {
         if let health, health.isBroken {
             Button(model.fixTitle(key, health)) { fix(key, health) }
                 .buttonStyle(GoldButtonStyle())
-        } else if isBuilder {
-            Label("Builds the graph", systemImage: "hammer.fill")
+        } else if isInUse {
+            Label("Answers your chats", systemImage: "bubble.left.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Palette.gold)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(Palette.gold.opacity(0.12), in: Capsule())
                 .fixedSize()
-        } else if canBuild {
-            Button("Use for Builds") { model.useForBuilds(key) }
+        } else if canChat {
+            Button("Use in Chats") { model.useForChat(key) }
                 .buttonStyle(SoftButtonStyle())
         }
     }
 
-    private func rowMenu(_ key: String, tool: CodingTool?, provider: ModelProvider?, canBuild: Bool) -> some View {
+    private func rowMenu(_ key: String, tool: CodingTool?, provider: ModelProvider?, canChat: Bool) -> some View {
         Menu {
-            if canBuild {
+            if canChat {
                 Button("Check Now") { Task { await model.checkConnections([key]) } }
             }
             if let tool {
-                if tool.graphitreeBackend != nil {
+                if tool.answersChats {
                     Button("Sign In Again…") { model.signInToClaudeCode() }
                 }
-                if let state = toolStates[tool.id], state.reads {
+                if let state = toolStates[tool.id], state.isConnected {
                     Divider()
                     Button("Stop Reading the Guide…") { pending = .tool(tool.id, connect: false) }
                 }
             }
             if let provider {
-                Button(provider.access == .local ? "Change Server or Model…" : (provider.id == "bedrock" ? "Change Profile or Model…" : "Change Key or Model…")) {
+                Button(provider.access == .local ? "Change Server or Model…" : "Change Key or Model…") {
                     adding = provider.id
                     pending = nil
                 }
@@ -448,12 +459,19 @@ struct AgentsView: View {
                     Text(title).font(.callout.weight(.semibold))
                     Text(note).font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 8)], spacing: 8) {
-                    ForEach(keys, id: \.self) { addTile($0) }
-                }
-                if let adding, keys.contains(adding) { addForm(adding) }
+                addTiles(keys)
             }
             .padding(.top, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func addTiles(_ keys: [String]) -> some View {
+        if !keys.isEmpty {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 8)], spacing: 8) {
+                ForEach(keys, id: \.self) { addTile($0) }
+            }
+            if let adding, keys.contains(adding) { addForm(adding) }
         }
     }
 
@@ -486,13 +504,12 @@ struct AgentsView: View {
     private func tileDetail(tool: CodingTool?, provider: ModelProvider?, isMissing: Bool) -> String {
         if let tool {
             if isMissing { return "Not on this Mac" }
-            return tool.graphitreeBackend != nil ? "Your Claude plan" : tool.account
+            return tool.answersChats ? "Your Claude plan" : tool.account
         }
         guard let provider else { return "" }
         switch provider.id {
         case "gemini": return "API key, free tier"
         case "azure": return "Key and endpoint"
-        case "bedrock": return "AWS profile"
         case "ollama": return ModelBrand.of("ollama").appPath != nil ? "On this Mac" : "Get it at ollama.com"
         case "openai-compatible": return "Any OpenAI-style server"
         default: return "API key, billed per use"
@@ -525,15 +542,13 @@ struct AgentsView: View {
                 toolStatus(state)
                 toolButtons(tool, state: state)
             }
-            if let state, state.isInstalled {
-                Text(tool.buildHint).font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
-            } else if state != nil {
-                Text("Graphitree looks for the \(tool.commands.joined(separator: " or ")) command\(tool.apps.isEmpty ? "" : " or \(tool.apps.joined(separator: ", "))"). Install \(tool.name), then come back.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let state {
+                Text(tool.detail(state)).font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             }
-            if case .tool(let id, let connect) = pending, id == tool.id { toolConfirmation(tool, connect: connect) }
+            if let need = tool.neededByChats {
+                Text(need).font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
+            }
+            if case .tool(let id, let connect) = pending, id == tool.id, state?.isInstalled == true { toolConfirmation(tool, connect: connect) }
         }
         .padding(12)
         .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -545,7 +560,7 @@ struct AgentsView: View {
             HStack(spacing: 8) {
                 Image(systemName: guideExists ? "checkmark.circle.fill" : "circle.dashed")
                     .foregroundStyle(guideExists ? Palette.jade : .secondary)
-                Text(guideExists ? "\(guideAge). Graphitree updates it after each rebuild." : "Not written yet.").font(.callout)
+                Text(guideExists ? "\(guideAge). Graphitree keeps it up to date." : "Not written yet.").font(.callout)
                 Spacer(minLength: 8)
                 Button(guideExists ? "Update" : "Write Guide") { Task { await writeGuide() } }
                     .buttonStyle(SoftButtonStyle())
@@ -572,7 +587,7 @@ struct AgentsView: View {
                 .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
             }
             otherWaysSection
-            Text("Graphitree backs up a file before changing it (as name.graphitree-backup-date) and only touches its own marked lines, or its own graphify entry in MCP settings. Keys are kept in your login Keychain under \"\(AIKeychain.standard.service)\".")
+            Text("Graphitree backs up a file before changing it (as name.graphitree-backup-date) and only touches its own marked lines, or its own entry in MCP settings. Keys are kept in your login Keychain under \"\(AIKeychain.standard.service)\".")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -586,25 +601,6 @@ struct AgentsView: View {
         return "Written \(formatter.localizedString(for: date, relativeTo: .now))"
     }
 
-    private var moreTools: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("graphify's installer also puts its skill into these. Graphitree doesn't know where each keeps its instructions, so add that file under Guide, Other ways, to have it read the guide too.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(AICatalog.otherSkillTools.map { "\($0.name) (\($0.platform))" }.joined(separator: " · "))
-                .font(.caption)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
-                Text("graphify install --platform <name>").font(.caption.monospaced()).textSelection(.enabled)
-                copyIcon("graphify install --platform ")
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
     // MARK: Coding tool pieces
 
     @ViewBuilder
@@ -614,8 +610,6 @@ struct AgentsView: View {
                 Text("Not installed").font(.caption).foregroundStyle(.tertiary)
             } else if state.isConnected {
                 Label("Reads the guide", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.jade)
-            } else if state.isPartial {
-                Label("Half set up", systemImage: "circle.lefthalf.filled").font(.caption).foregroundStyle(Palette.gold)
             } else {
                 Text("Not connected").font(.caption).foregroundStyle(.secondary)
             }
@@ -629,13 +623,15 @@ struct AgentsView: View {
         if busy == tool.id {
             ProgressView().controlSize(.small)
         } else if let state, state.isInstalled {
-            if !state.isConnected {
-                Button(state.isPartial ? "Finish Setup" : "Connect") { pending = .tool(tool.id, connect: true) }
+            if !state.isConnected && !guideExists {
+                // The lines lead to the guide, so there's nothing to connect to without one.
+                Button("Write the Guide First") { tab = .guide }
                     .buttonStyle(SoftButtonStyle())
-                    .disabled(!state.reads && !guideExists)
-                    .help(!state.reads && !guideExists ? "Write the guide first. The pointer leads to it." : "Shows exactly what changes before anything is written.")
-            }
-            if state.reads {
+            } else if !state.isConnected {
+                Button("Connect") { pending = .tool(tool.id, connect: true) }
+                    .buttonStyle(SoftButtonStyle())
+                    .help("Shows exactly what changes before anything is written.")
+            } else {
                 Button("Disconnect") { pending = .tool(tool.id, connect: false) }
                     .buttonStyle(SoftButtonStyle())
             }
@@ -643,67 +639,18 @@ struct AgentsView: View {
     }
 
     private func toolConfirmation(_ tool: CodingTool, connect: Bool) -> some View {
-        let state = toolStates[tool.id] ?? CodingToolState(isInstalled: true, builds: false, reads: false)
-        let file = AgentGuide.abbreviate(tool.instructionsFile(home: home))
-        var lines: [String] = []
-        var preview: String?
-        if connect {
-            lines.append("Connecting \(tool.name) sets up both sides:")
-            if !state.builds {
-                let folder = AgentGuide.abbreviate((tool.skillFile(home: home) as NSString).deletingLastPathComponent)
-                lines.append("• Build: runs `graphify \(tool.installArguments.joined(separator: " "))`, which puts graphify's skill in \(folder). \(tool.installerAlsoChanges ?? "")")
-            } else {
-                lines.append("• Build: graphify's skill is already there.")
-            }
-            if !state.reads {
-                var read = "• Read: adds these lines to the end of \(file)."
-                if tool.id == "claude-code", queryRewrite(for: tool.instructionsFile(home: home)) != nil {
-                    read += " It also adds `--graph` with the clean graph to the `graphify query` command already in that file."
-                }
-                lines.append(read)
-                preview = AgentSetup.block(guidePath: guidePath, root: model.graphRoot)
-            } else {
-                lines.append("• Read: the pointer is already there.")
-            }
-        } else {
-            lines.append("Removes Graphitree's lines from \(file). graphify's skill stays, so you can still build from \(tool.name). `graphify uninstall` removes the skill from every tool.")
-        }
-        return confirmation(lines.joined(separator: "\n"), body: preview, confirm: connect ? "Connect" : "Remove It") {
-            Task { await applyTool(tool, connect: connect) }
-        }
+        confirmation(
+            tool.changeSummary(connect: connect, home: home),
+            body: connect ? AgentSetup.block(guidePath: guidePath, root: model.graphRoot) : nil,
+            confirm: connect ? "Connect" : "Remove It"
+        ) { applyPointer(file: tool.instructionsFile(home: home), name: tool.name, connect: connect) }
     }
 
     // MARK: Provider pieces
 
-    /// One command for every module a group of providers still needs, instead of one per row.
-    @ViewBuilder
-    private func modulesCard(_ providers: [ModelProvider]) -> some View {
-        if let modules {
-            let missing = Set(providers.map(\.module)).subtracting(modules).sorted()
-            if !missing.isEmpty {
-                let command = model.moduleInstallCommand(missing)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.circle").foregroundStyle(Palette.gold)
-                        Text("graphify can't call \(missing.count == 1 ? "one of these" : "some of these") yet. Add \(missing.count == 1 ? "the module" : "the modules") it needs to its Python, then check again.")
-                            .font(.callout)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Button("Check Again") { Task { await refresh() } }.buttonStyle(SoftButtonStyle())
-                    }
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(command).font(.caption.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                        copyIcon(command)
-                    }
-                }
-                .modifier(RowCard())
-            }
-        }
-    }
-
     private func modelLine(_ provider: ModelProvider) -> String {
         if let saved = savedModels[provider.id], !saved.isEmpty { return "Model: \(saved)" }
-        return provider.needsModel ? "Model: \(provider.defaultModel)" : "Model: \(provider.defaultModel) (graphify's default)"
+        return "Model: \(provider.defaultModel)"
     }
 
     // MARK: - Chat apps
@@ -740,7 +687,7 @@ struct AgentsView: View {
                     .font(.callout.weight(.medium))
                 Spacer()
             }
-            Text("It answers with your picks by job (\"toasts\" finds Sonner), your stack, how you work, and questions to \(AgentGuide.abbreviate(model.queryGraphPath)) or one folder's graph. Nothing extra to install.")
+            Text("It answers with your picks by job (\"toasts\" finds Sonner), your stack, how you work, and questions about the projects in \(AgentGuide.abbreviate(model.graphRoot)). Nothing extra to install.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -805,7 +752,11 @@ struct AgentsView: View {
                     if !state.isInstalled {
                         Text("Not installed").font(.caption).foregroundStyle(.tertiary)
                     } else if state.isConnected {
-                        Label("Connected", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.jade)
+                        if leadsToOldFolder(app.configFile(home: home)) {
+                            updateLabel
+                        } else {
+                            Label("Connected", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.jade)
+                        }
                         Button("Disconnect") { pending = .chat(app.id, connect: false) }.buttonStyle(SoftButtonStyle())
                     } else {
                         Text("Not connected").font(.caption).foregroundStyle(.secondary)
@@ -835,7 +786,7 @@ struct AgentsView: View {
     private var webAppsRow: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("ChatGPT, claude.ai and other web apps").font(.body.weight(.medium))
-            Text("They only reach MCP servers on the internet, so they can't use one on this Mac. Paste the guide into a project instead, under Other ways.")
+            Text("They only reach MCP servers on the internet, so they can't use one on this Mac. Paste the guide into a project instead, with Copy Guide under Guide.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -909,7 +860,11 @@ struct AgentsView: View {
                 }
                 Spacer(minLength: 8)
                 if isConnected {
-                    Label("Reads the guide", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.jade)
+                    if leadsToOldFolder(target.file) {
+                        updateLabel
+                    } else {
+                        Label("Reads the guide", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.jade)
+                    }
                     Button("Disconnect") { pending = .custom(target.id, connect: false) }.buttonStyle(SoftButtonStyle())
                 } else {
                     Button("Connect") { pending = .custom(target.id, connect: true) }
@@ -927,7 +882,7 @@ struct AgentsView: View {
                     connect ? "Adds these lines to the end of \(AgentGuide.abbreviate(target.file)):" : "Removes Graphitree's lines from \(AgentGuide.abbreviate(target.file)). Everything else stays.",
                     body: connect ? AgentSetup.block(guidePath: guidePath, root: model.graphRoot) : nil,
                     confirm: connect ? "Add It" : "Remove It"
-                ) { applyPointer(file: target.file, name: target.name, connect: connect, rewriteClaude: false) }
+                ) { applyPointer(file: target.file, name: target.name, connect: connect) }
             }
         }
         .modifier(RowCard())
@@ -949,26 +904,16 @@ struct AgentsView: View {
         .padding(.top, 8)
     }
 
-    private func sideChip(_ title: String, symbol: String, isOn: Bool) -> some View {
+    /// Whether a tool the chats can use also asks Graphitree while it works in your projects.
+    private func guideChip(_ isOn: Bool) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: isOn ? "checkmark" : symbol).font(.caption2.weight(.bold))
-            Text(title).font(.caption)
+            Image(systemName: isOn ? "checkmark" : "book").font(.caption2.weight(.bold))
+            Text(isOn ? "Reads the guide" : "Doesn't read the guide yet").font(.caption)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .foregroundStyle(isOn ? Palette.jade : Color.secondary)
         .background((isOn ? Palette.jade : Color.white).opacity(isOn ? 0.12 : 0.05), in: Capsule())
-    }
-
-    private func copyIcon(_ text: String) -> some View {
-        Button("Copy", systemImage: "doc.on.doc") {
-            copy(text)
-            message = "Copied."
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.plain)
-        .foregroundStyle(Palette.gold)
-        .help("Copy")
     }
 
     private func confirmation(_ summary: String, body: String?, confirm: String, action: @escaping () -> Void) -> some View {
@@ -994,47 +939,15 @@ struct AgentsView: View {
 
     // MARK: - Changes
 
-    private func applyTool(_ tool: CodingTool, connect: Bool) async {
-        pending = nil
-        let file = tool.instructionsFile(home: home)
-        guard connect else {
-            applyPointer(file: file, name: tool.name, connect: false, rewriteClaude: false)
-            return
-        }
-        let state = toolStates[tool.id] ?? CodingToolState(isInstalled: true, builds: false, reads: false)
-        if !state.builds {
-            busy = tool.id
-            let error = await model.installSkill(tool)
-            busy = nil
-            if let error {
-                message = "Couldn't install graphify's skill into \(tool.name): \(error)"
-                await refresh()
-                return
-            }
-        }
-        if !state.reads {
-            applyPointer(file: file, name: tool.name, connect: true, rewriteClaude: tool.id == "claude-code")
-        } else {
-            message = "\(tool.name) can now build the graph and reads the guide."
-            await refresh()
-        }
-    }
-
-    private func applyPointer(file: String, name: String, connect: Bool, rewriteClaude: Bool) {
+    private func applyPointer(file: String, name: String, connect: Bool) {
         pending = nil
         do {
             let existing = (try? String(contentsOfFile: file, encoding: .utf8)) ?? ""
             let block = AgentSetup.block(guidePath: guidePath, root: model.graphRoot)
-            let updated: String
-            if connect {
-                let base = rewriteClaude ? (queryRewrite(for: file) ?? existing) : existing
-                updated = AgentSetup.applying(block, to: base)
-            } else {
-                updated = AgentSetup.removing(from: existing)
-            }
+            let updated = connect ? AgentSetup.applying(block, to: existing) : AgentSetup.removing(from: existing)
             try AgentSetup.backUp(file)
             try AgentSetup.write(updated, to: file)
-            message = connect ? "\(name) is connected: it builds the graph and reads the guide." : "Graphitree's lines were removed from \(name)."
+            message = connect ? "\(name) is connected. From its next session, it asks Graphitree before it reads code." : "Graphitree's lines were removed from \(name)."
         } catch {
             message = "Couldn't change \(name): \(error.localizedDescription)"
         }
@@ -1057,12 +970,6 @@ struct AgentsView: View {
             message = "Couldn't change \(app.name): \(error.localizedDescription)"
         }
         Task { await refresh() }
-    }
-
-    /// Claude Code's own query line, pointed at the clean graph, when there is one to point at.
-    private func queryRewrite(for file: String) -> String? {
-        guard model.hasCleanGraph, let text = try? String(contentsOfFile: file, encoding: .utf8) else { return nil }
-        return AgentSetup.pointingQueriesAtCleanGraph(text, cleanGraph: model.cleanGraphPathFromRoot)
     }
 
     private func removeProvider(_ provider: ModelProvider) {
@@ -1103,6 +1010,7 @@ struct AgentsView: View {
         var tools: [String: CodingToolState] = [:]
         for tool in AICatalog.codingTools { tools[tool.id] = CodingToolState.read(tool, home: home) }
         toolStates = tools
+        model.findToolChanges()
         // The Usage page, menu bar and widgets show the tools listed here.
         ShownProviders.shared.refresh()
 
@@ -1133,7 +1041,6 @@ struct AgentsView: View {
         savedModels = models
         model.refreshAIOptions()
 
-        modules = await model.graphifyModules()
         hasChecked = true
     }
 
@@ -1167,8 +1074,8 @@ private enum AgentsTab: String, CaseIterable, Identifiable {
     var intro: String {
         switch self {
         case .models: return "Graphitree checks each connection every six hours, and says here and on the map when one needs you."
-        case .chat: return "Chat apps can't build the graph, but they can ask Graphitree through its MCP server: your picks, your stack and the graph."
-        case .guide: return "The one file every connection leads to. It tells AI tools to ask the graph before reading code."
+        case .chat: return "Chat apps ask Graphitree through its MCP server: your picks, your stack and your projects."
+        case .guide: return "The one file every coding tool is pointed to. It tells them to ask Graphitree before reading code."
         }
     }
 }

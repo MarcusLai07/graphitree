@@ -1,13 +1,30 @@
 import Foundation
 import GRDB
 
-/// One row of the project, community, file, symbol outline.
+/// One row of the outline: a project, a folder in it, a file, or something in a file.
 struct OutlineItem: Identifiable, Hashable, Sendable {
     enum Kind: Hashable, Sendable {
         case project(String)
-        case community(project: String, id: Int?)
-        case file(project: String, community: Int?, path: String)
+        case folder(project: String, path: String)
+        case file(project: String, folder: String, path: String)
         case symbol(id: String, path: String, location: String?)
+
+        /// Where the row is on a map that starts at `root`. Nil for an item, which is looked up by
+        /// its id (`location(ofNode:)`), since it may be hidden.
+        func mapPlace(under root: SceneLevel) -> MapPlace? {
+            let above: [SceneLevel] = root == .projects ? [.projects] : []
+            switch self {
+            case .project(let project):
+                // A map of one project starts inside it, so there's nothing to point at.
+                return root == .projects ? MapPlace(levels: above, target: project) : MapPlace(levels: [.folders(project: project)], target: nil)
+            case .folder(let project, let path):
+                return MapPlace(levels: above + [.folders(project: project)], target: path)
+            case .file(let project, let folder, let path):
+                return MapPlace(levels: above + [.folders(project: project), .files(project: project, folder: folder)], target: path)
+            case .symbol:
+                return nil
+            }
+        }
     }
 
     let kind: Kind
@@ -19,8 +36,8 @@ struct OutlineItem: Identifiable, Hashable, Sendable {
     var id: String {
         switch kind {
         case .project(let project): return "p|\(project)"
-        case .community(let project, let id): return "c|\(project)|\(id.map(String.init) ?? "-")"
-        case .file(let project, let community, let path): return "f|\(project)|\(community.map(String.init) ?? "-")|\(path)"
+        case .folder(let project, let path): return "d|\(project)|\(path)"
+        case .file(let project, _, let path): return "f|\(project)|\(path)"
         case .symbol(let id, _, _): return "s|\(id)"
         }
     }
@@ -31,6 +48,12 @@ struct OutlineItem: Identifiable, Hashable, Sendable {
     }
 
     var isHidden: Bool { count > 0 && hiddenCount >= count }
+
+    /// How much is in it, or for an item, how many links it has.
+    var countLine: String {
+        let line = "\(count.formatted()) \(isExpandable ? "item" : "link")\(count == 1 ? "" : "s")"
+        return isExpandable && hiddenCount > 0 ? line + ", \(hiddenCount.formatted()) hidden" : line
+    }
 }
 
 struct NeighbourRow: Identifiable, Hashable, Sendable {
@@ -39,7 +62,6 @@ struct NeighbourRow: Identifiable, Hashable, Sendable {
     let label: String
     let project: String
     let relation: String
-    let confidence: String
     let isRemoved: Bool
 }
 
@@ -49,8 +71,7 @@ struct NodeDetail: Sendable {
     let path: String
     let location: String?
     let project: String
-    let fileType: String?
-    let communityLabel: String?
+    let kind: String
     let isHidden: Bool
     let hidingRuleID: String?
     let hidingRuleSummary: String?
@@ -137,30 +158,27 @@ extension GraphIndex {
             guard let parent else { return try Self.topLevel(db) }
             switch parent.kind {
             case .project(let project):
-                return try Self.communities(db, project: project)
-            case .community(let project, let community):
-                return try Self.files(db, project: project, community: community)
-            case .file(let project, let community, let path):
+                return try Self.folders(db, project: project)
+            case .folder(let project, let folder):
+                return try Self.files(db, project: project, folder: folder)
+            case .file(let project, _, let path):
                 return try Row.fetchAll(db, sql: """
                     SELECT id, label, source_file, source_location, degree, hidden FROM nodes
-                    WHERE project = ? AND community IS ? AND source_file = ?
+                    WHERE project = ? AND source_file = ?
                     ORDER BY degree DESC, label
-                    """, arguments: [project, community, path]).map(Self.symbolItem)
+                    """, arguments: [project, path]).map(Self.symbolItem)
             case .symbol:
                 return []
             }
         }
     }
 
-    /// A single-project graph opens straight onto its communities.
+    /// The projects, or a single project's folders, as on the map.
     private static func topLevel(_ db: Database) throws -> [OutlineItem] {
         let rows = try Row.fetchAll(db, sql: """
-            SELECT project, COUNT(*), SUM(hidden) FROM nodes GROUP BY project ORDER BY 2 DESC
+            SELECT project, COUNT(*), SUM(hidden) FROM nodes GROUP BY project ORDER BY 2 DESC, 1
             """)
-        let real = rows.filter { ($0[0] as String) != SourcePath.noProject }
-        if real.count == 1, rows.count == 1 {
-            return try communities(db, project: real[0][0])
-        }
+        if rows.count == 1 { return try folders(db, project: rows[0][0]) }
         return rows.map { row in
             let project: String = row[0]
             return OutlineItem(
@@ -173,33 +191,24 @@ extension GraphIndex {
         }
     }
 
-    private static func communities(_ db: Database, project: String) throws -> [OutlineItem] {
+    private static func folders(_ db: Database, project: String) throws -> [OutlineItem] {
         try Row.fetchAll(db, sql: """
-            SELECT n.community, COUNT(*), SUM(n.hidden), c.label FROM nodes n
-            LEFT JOIN communities c ON c.id = n.community
-            WHERE n.project = ? GROUP BY n.community ORDER BY 2 DESC
+            SELECT folder, COUNT(*), SUM(hidden) FROM nodes WHERE project = ? GROUP BY folder ORDER BY 2 DESC, 1
             """, arguments: [project]).map { row in
-            let community: Int? = row[0]
-            let label: String? = row[3]
-            return OutlineItem(
-                kind: .community(project: project, id: community),
-                title: label ?? community.map { "Community \($0)" } ?? "No community",
-                subtitle: "",
-                count: row[1],
-                hiddenCount: row[2] ?? 0
-            )
+            let path: String = row[0]
+            return OutlineItem(kind: .folder(project: project, path: path), title: path, subtitle: "", count: row[1], hiddenCount: row[2] ?? 0)
         }
     }
 
-    private static func files(_ db: Database, project: String, community: Int?) throws -> [OutlineItem] {
+    private static func files(_ db: Database, project: String, folder: String) throws -> [OutlineItem] {
         try Row.fetchAll(db, sql: """
             SELECT source_file, COUNT(*), SUM(hidden) FROM nodes
-            WHERE project = ? AND community IS ? GROUP BY source_file ORDER BY 2 DESC, 1
-            """, arguments: [project, community]).map { row in
+            WHERE project = ? AND folder = ? GROUP BY source_file ORDER BY 2 DESC, 1
+            """, arguments: [project, folder]).map { row in
             let path: String = row[0]
             return OutlineItem(
-                kind: .file(project: project, community: community, path: path),
-                title: path.isEmpty ? "No source file" : (path as NSString).lastPathComponent,
+                kind: .file(project: project, folder: folder, path: path),
+                title: (path as NSString).lastPathComponent,
                 subtitle: path,
                 count: row[1],
                 hiddenCount: row[2] ?? 0
@@ -209,15 +218,11 @@ extension GraphIndex {
 
     // MARK: - Node detail
 
-    func nodeRow(id: String) throws -> (facts: NodeFacts, label: String, location: String?, communityLabel: String?, hidden: Bool)? {
+    func nodeRow(id: String) throws -> (path: String, project: String, kind: String, label: String, location: String?, hidden: Bool)? {
         try queue.read { db in
-            guard let row = try Row.fetchOne(db, sql: """
-                SELECT n.id, n.source_file, n.project, n.label_key, n.file_type, n.label, n.source_location,
-                       COALESCE(c.label, 'Community ' || n.community), n.hidden
-                FROM nodes n LEFT JOIN communities c ON c.id = n.community WHERE n.id = ?
-                """, arguments: [id]) else { return nil }
-            let facts = NodeFacts(id: row[0], path: row[1], project: row[2], labelKey: row[3], fileType: row[4])
-            return (facts, row[5], row[6], row[7], (row[8] as Int) != 0)
+            try Row.fetchOne(db, sql: "SELECT source_file, project, kind, label, source_location, hidden FROM nodes WHERE id = ?", arguments: [id]).map { row in
+                (path: row[0], project: row[1], kind: row[2], label: row[3], location: row[4], hidden: row[5])
+            }
         }
     }
 
@@ -227,19 +232,18 @@ extension GraphIndex {
                 SELECT (SELECT COUNT(*) FROM edges WHERE source = :id) + (SELECT COUNT(*) FROM edges WHERE target = :id AND source != :id)
                 """, arguments: ["id": id]) ?? 0
             let rows = try Row.fetchAll(db, sql: """
-                SELECT n.id, n.label, n.project, e.relation, e.confidence, e.removed, e.rowid
+                SELECT n.id, n.label, n.project, e.relation, e.removed, e.rowid
                 FROM edges e JOIN nodes n ON n.id = CASE WHEN e.source = :id THEN e.target ELSE e.source END
                 WHERE e.source = :id OR e.target = :id
                 ORDER BY e.removed, n.degree DESC LIMIT :limit
                 """, arguments: ["id": id, "limit": limit]).map { row in
                 NeighbourRow(
-                    id: String(row[6] as Int64),
+                    id: String(row[5] as Int64),
                     nodeID: row[0],
                     label: row[1],
                     project: row[2],
-                    relation: row[3] ?? "",
-                    confidence: row[4] ?? "",
-                    isRemoved: (row[5] as Int) != 0
+                    relation: row[3],
+                    isRemoved: (row[4] as Int) != 0
                 )
             }
             return (rows, total)

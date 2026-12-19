@@ -24,7 +24,6 @@ struct ReviewActions {
     let undo: () -> Void
     let list: () -> Void
     let exit: () -> Void
-    let writeClean: () -> Void
 }
 
 /// The bar at the bottom of the canvas while reviewing.
@@ -33,10 +32,7 @@ struct ReviewHUD: View {
     let finding: Finding?
     let position: Int
     let remaining: Int
-    let canWriteClean: Bool
     let actions: ReviewActions
-
-    private var rejectTitle: String { session.detector == .crossProject ? "Reject" : "Hide" }
 
     private var progress: Double {
         let decided = session.kept + session.rejected
@@ -70,7 +66,7 @@ struct ReviewHUD: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            Text("\(session.kept.formatted()) kept · \(session.rejected.formatted()) \(session.detector == .crossProject ? "rejected" : "hidden")")
+            Text("\(session.kept.formatted()) kept · \(session.rejected.formatted()) hidden")
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
         }
@@ -101,7 +97,7 @@ struct ReviewHUD: View {
             Spacer(minLength: 8)
             HUDButton(title: "Keep", symbol: "checkmark", key: "A", action: actions.keep)
                 .help("Keep it. It won't come back as a finding. (A)")
-            HUDButton(title: rejectTitle, symbol: session.detector == .crossProject ? "link.badge.plus" : "eye.slash", key: "X", isPrimary: true, action: actions.reject)
+            HUDButton(title: "Hide", symbol: "eye.slash", key: "X", isPrimary: true, action: actions.reject)
                 .help("Save a rule. You can undo it. (X)")
             Spacer(minLength: 8)
             HUDButton(title: "Open List", symbol: "list.bullet", key: "L", showsTitle: false, action: actions.list)
@@ -113,18 +109,13 @@ struct ReviewHUD: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Nothing left to review").font(.title3.weight(.semibold))
-                Text(canWriteClean
-                    ? "Write the clean graph to use your decisions in queries."
-                    : "Every finding here has been decided.")
+                Text("Every finding here has been decided.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
             if !session.history.isEmpty {
                 HUDButton(title: "Undo", symbol: "arrow.uturn.backward", key: "U", showsTitle: false, action: actions.undo)
-            }
-            if canWriteClean {
-                Button("Write Clean Graph", action: actions.writeClean).buttonStyle(GoldButtonStyle())
             }
             HUDButton(title: "Done", symbol: "xmark", key: "esc", action: actions.exit)
         }

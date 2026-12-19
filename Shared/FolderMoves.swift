@@ -2,9 +2,9 @@ import Darwin
 import Foundation
 
 // Moving and renaming folders on disk. Graphitree checks first (what stops the move, and what else
-// it touches), moves the folder, then fixes what pointed at the old path: the arrangement,
-// `.graphifyignore`, worktree links, a repo's own graph root and, when asked, its remote. Each move
-// is logged with what it fixed, so undo puts all of it back.
+// it touches), moves the folder, then fixes what pointed at the old path: the arrangement, what's
+// left out, cleanup decisions, worktree links and, when asked, its remote. Each move is logged with
+// what it fixed, so undo puts all of it back.
 
 // MARK: - The log
 
@@ -18,19 +18,33 @@ struct FolderMove: Codable, Hashable, Sendable {
     var fixups: MoveFixups? = nil
 }
 
-/// What a move changed besides the folder, for the result and for undo.
+/// What a move changed besides the folder, for the result and for undo. What was added after 0.11 is
+/// optional, because older moves don't have it.
 struct MoveFixups: Codable, Hashable, Sendable {
     /// The label taken away when a main folder moved into a group. Undo puts it back.
     var removedLabel: FolderLabel?
+    /// The graph that folder was saved in. Undo puts it back there.
+    var graph: String?
     /// An area made in Arrange to keep the project where it was, when its label went away.
     var madeArea: String?
+    /// The place saved for it before the move and after. Undo gives it the first back, unless you've put
+    /// it somewhere else or left it out since.
+    var place: PlaceChange?
+
+    struct PlaceChange: Codable, Hashable, Sendable {
+        var before: Placement?
+        /// As Arrange opens it after the move.
+        var after: Placement?
+        var isLeftOut: Bool
+    }
+
     /// The remote before and after Graphitree pointed it at another account.
     var remoteBefore: String?
     var remoteAfter: String?
     /// Linked worktrees whose links were repaired, absolute.
     var worktrees: [String] = []
-    var rootFile = false
-    var ignoreLines = 0
+    var leftOutPaths: Int?
+    var decisions: Int?
     var arrangement = false
     var folderStack = false
     /// Repos inside that follow the workflow, whose record followed.
@@ -42,9 +56,9 @@ struct MoveFixups: Codable, Hashable, Sendable {
     var summary: [String] {
         var lines: [String] = []
         if arrangement { lines.append("the arrangement") }
-        if ignoreLines > 0 { lines.append(ignoreLines == 1 ? "a .graphifyignore line" : "\(ignoreLines) .graphifyignore lines") }
+        if let leftOutPaths { lines.append(counted(leftOutPaths, "left-out path")) }
+        if let decisions { lines.append(counted(decisions, "cleanup decision")) }
         if !worktrees.isEmpty { lines.append(worktrees.count == 1 ? "a worktree link" : "\(worktrees.count) worktree links") }
-        if rootFile { lines.append("its graph's root file") }
         if folderStack { lines.append("its stack in the playbook") }
         if let servedRepos, servedRepos > 0 { lines.append(servedRepos == 1 ? "its place in Workflow › Repos" : "\(servedRepos) places in Workflow › Repos") }
         if remoteAfter != nil { lines.append("its remote") }
@@ -102,8 +116,6 @@ struct MoveCheck: Sendable {
     var remoteChoice: RemoteChoice?
     /// What the person has to do.
     var yours: [String] = []
-    /// The docs graphify reads again, because its cache is keyed by path.
-    var docs = DocsEstimate()
 
     var canMove: Bool { blockers.isEmpty && !request.changesNothing }
 }
@@ -135,7 +147,7 @@ enum FolderMoves {
         if trimmed != name { return "Names can't start or end with a space." }
         if name.contains("/") || name.contains(":") { return "Names can't contain / or :." }
         if name.hasPrefix(".") { return "A name starting with a dot hides the folder." }
-        if FolderScan.skipped.contains(name) { return "\(name) is a name graphify keeps for itself." }
+        if FolderScan.isReserved(name) { return "Graphitree never lists a folder called \(name), so pick another name." }
         return nil
     }
 
@@ -154,8 +166,6 @@ enum FolderMoves {
         if labels.contains(where: { $0.path == request.item && $0.holdsProjects }) {
             found.append("\(request.item)/ holds projects. Graphitree moves one project at a time.")
         }
-        if request.item == PlaybookFile.graphFolder { found.append("This is Graphitree's copy of your playbook.") }
-        if request.item == MemoryCopy.graphFolder { found.append("This is Graphitree's copy of Claude Code's memory.") }
         guard fileManager.fileExists(atPath: parent, isDirectory: &isDirectory), isDirectory.boolValue else {
             return found + ["\(request.newParent.isEmpty ? "The root" : request.newParent + "/") isn't there."]
         }
@@ -174,7 +184,7 @@ enum FolderMoves {
     }
 
     /// Everything the sheet shows before a move. Runs git and lsof, so call it off the main thread.
-    /// `busy` says graphify or a rebuild is working; `accounts` gives the logins for the remote check.
+    /// `busy` says why nothing can move now; `accounts` gives the logins for the remote check.
     static func check(_ request: MoveRequest, root: String, outDirectory: URL, arrangement: Arrangement?, rules: GitRules, accounts: GitAccounts?, busy: String?, playbook: Playbook? = nil) -> MoveCheck {
         var check = MoveCheck(request: request)
         check.blockers = blockers(request, root: root, labels: arrangement?.labels ?? [])
@@ -187,23 +197,31 @@ enum FolderMoves {
 
         // What Graphitree updates.
         if let arrangement {
+            let isMain = !request.item.contains("/")
+            let toMain = !request.target.contains("/")
             let placement = arrangement.placement(of: request.item)
             let carried = arrangement.carried(from: request.item, to: request.target).arrangement
             let after = carried.placement(of: request.target)
             switch (placement, after) {
-            case (.area(let id), .area):
+            case (.area(let id), .area(let next)):
                 let name = arrangement.area(id)?.name ?? "its area"
-                check.updates.append("The arrangement: it stays in \(name), and the next rebuild reads its files under the new path.")
+                if isMain, !toMain, arrangement.isInNoGraph(request.item), let area = carried.area(next), let graph = carried.graph(ofArea: next) {
+                    check.updates.append("The arrangement: it joins \(area.name), in the \(graph.name) graph.")
+                } else {
+                    check.updates.append("The arrangement: it stays in \(name).")
+                }
             case (.leftOut, .leftOut):
                 check.updates.append("The arrangement: it stays left out.")
             case (.area, .leftOut):
                 let reason = carried.leftOutReason(request.target) ?? "Left out"
-                check.updates.append("The arrangement: \(newMain)/ is left out as a whole (\(reason)), so it leaves the graph there.")
+                check.updates.append("The arrangement: \(newMain)/ is left out as a whole (\(reason)), so it leaves the index there.")
             case (.leftOut, .area):
-                check.updates.append("The arrangement: it joins the graph in \(newMain)/.")
+                check.updates.append("The arrangement: it joins the index in \(newMain)/.")
+                // Its own graph can have nothing left to show it in.
+                if arrangement.placement[request.item] == nil, carried.placement[request.target]?.areaID == oldMain, let graph = arrangement.saved.first(where: { $0.id == arrangement.savedGraph(of: oldMain) }) {
+                    check.updates.append("What you decided about it stays in the \(graph.name) graph's backup.")
+                }
             }
-            let isMain = !request.item.contains("/")
-            let toMain = !request.target.contains("/")
             if isMain, let label = arrangement.labels.first(where: { $0.path == request.item }) {
                 if toMain {
                     check.updates.append("Its label, renamed to \(request.newName).")
@@ -223,22 +241,16 @@ enum FolderMoves {
             check.updates.append((served == 1 ? "Its place in Workflow › Repos, so its links keep up." : "The \(served) repos inside it that follow the workflow, so their links keep up.")
                                  + (leavesFolder ? " Skills meant for one kind of repo stay away until you press Update for it there." : ""))
         }
-        let ignoreText = (try? String(contentsOfFile: ignorePath(root: root), encoding: .utf8)) ?? ""
-        let lines = rebasedIgnore(ignoreText, from: request.item, to: request.target).changed
-        if lines > 0 { check.updates.append(lines == 1 ? "Its line in .graphifyignore." : "Its \(lines) lines in .graphifyignore.") }
+        let paths = LeftOut.load(from: outDirectory).lines.filter { !$0.pattern.isEmpty && renamed($0.project, from: request.item, to: request.target) != nil }.count
+        if paths > 0 { check.updates.append("\(counted(paths, "path")) you left out of it.") }
+        let decisions = movedDecisions((try? CurationLog(url: decisionsURL(outDirectory)))?.entries ?? [], from: request.item, to: request.target).count
+        if decisions > 0 { check.updates.append("\(counted(decisions, "cleanup decision")) about it.") }
         let links = worktreeLinks(of: source)
         if let main = links.main {
             check.updates.append("Its worktree link to \(relative(main, root: root)), with git worktree repair.")
         } else if !links.linked.isEmpty {
             let names = links.linked.map { relative($0, root: root) }
             check.updates.append("Its worktree link\(names.count == 1 ? "" : "s") to \(names.joined(separator: ", ")), with git worktree repair.")
-        }
-        if rootFileNamesFolder(source) {
-            check.updates.append("Its own graph's root file, graphify-out/.graphify_root, which names the folder.")
-        }
-        let rulesHere = curationRulesNaming(request.item, outDirectory: outDirectory)
-        if rulesHere > 0 {
-            check.updates.append("\(rulesHere) cleanup rule\(rulesHere == 1 ? "" : "s") for its files, carried over after the rebuild.")
         }
 
         // What changes for git.
@@ -291,7 +303,6 @@ enum FolderMoves {
         if oldMain != newMain, RepoPointer.existingBlock(in: (try? String(contentsOfFile: RepoPointer.targetFile(repo: source), encoding: .utf8)) ?? "") != nil {
             check.yours.append("Its \((RepoPointer.targetFile(repo: source) as NSString).lastPathComponent) has Graphitree's pointer, written for \(oldMain)/. Update it from Pointers after the move; it's committed with the repo.")
         }
-        check.docs = docsToReread(request.item, root: root, outDirectory: outDirectory)
         return check
     }
 
@@ -304,7 +315,7 @@ enum FolderMoves {
         let found = blockers(request, root: root, labels: arrangement?.labels ?? [])
         guard found.isEmpty else { throw PlaybookError(message: found.joined(separator: " ")) }
         guard !request.changesNothing else { throw PlaybookError(message: "That's where it already is.") }
-        let fixups = try relocate(from: request.item, to: request.target, root: root, outDirectory: outDirectory, arrangement: arrangement, remote: newRemote, restoring: nil)
+        let fixups = try relocate(from: request.item, to: request.target, root: root, outDirectory: outDirectory, arrangement: arrangement, remote: newRemote, restoring: nil, now: now)
         let move = FolderMove(from: request.item, to: request.target, at: now, fixups: fixups)
         try save(load(from: outDirectory) + [move], to: outDirectory)
         return move
@@ -323,9 +334,20 @@ enum FolderMoves {
         return try perform(MoveRequest(item: item, newParent: folder), root: root, outDirectory: outDirectory, arrangement: arrangement, now: now)
     }
 
+    /// Moves several, one at a time, stopping at the first problem. Each starts from what was saved with
+    /// the one before.
+    static func move(_ items: [String], into folder: String, root: String, log outDirectory: URL, arrangement: Arrangement) throws {
+        var current = arrangement
+        for item in items {
+            try move(item, into: folder, root: root, log: outDirectory, arrangement: current)
+            let next = current.carried(from: item, to: folder + "/" + (item as NSString).lastPathComponent).arrangement
+            current = Arrangement(map: FolderFile.load(from: outDirectory) ?? next.folderMap, labels: next.labels, graphs: GraphPlans.load(from: outDirectory), projects: next.projects, leftOut: LeftOut.load(from: outDirectory))
+        }
+    }
+
     /// Puts the last move back, if nothing has taken its old place, and undoes its fix-ups.
     @discardableResult
-    static func undoLast(root: String, log outDirectory: URL, arrangement: Arrangement? = nil) throws -> FolderMove? {
+    static func undoLast(root: String, log outDirectory: URL, arrangement: Arrangement? = nil, now: Date = .now) throws -> FolderMove? {
         var moves = load(from: outDirectory)
         guard let last = moves.popLast() else { return nil }
         let fileManager = FileManager.default
@@ -339,14 +361,17 @@ enum FolderMoves {
         if let before = last.fixups?.remoteBefore, let after = last.fixups?.remoteAfter, originURL(repo: absolute(last.to, root: root)) == after {
             remote = before
         }
-        _ = try relocate(from: last.to, to: last.from, root: root, outDirectory: outDirectory, arrangement: last.fixups == nil ? nil : arrangement, remote: remote, restoring: last.fixups)
+        _ = try relocate(from: last.to, to: last.from, root: root, outDirectory: outDirectory, arrangement: last.fixups == nil ? nil : arrangement, remote: remote, restoring: last.fixups, now: now)
         try save(moves, to: outDirectory)
         return last
     }
 
     /// The move itself and every fix-up. Fix-ups that fail are noted, not thrown: the folder has
     /// already moved by then, and the note says what to do by hand.
-    private static func relocate(from old: String, to new: String, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String?, restoring: MoveFixups?) throws -> MoveFixups {
+    private static func relocate(from old: String, to new: String, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String?, restoring: MoveFixups?, now: Date) throws -> MoveFixups {
+        // Read before anything moves, so that a file that can't be read stops it.
+        let leftOut = try LeftOut.now(for: GraphSource(outDirectory: outDirectory))
+        var log = try CurationLog(url: decisionsURL(outDirectory))
         let source = absolute(old, root: root)
         let destination = absolute(new, root: root)
         let links = worktreeLinks(of: source)
@@ -358,6 +383,8 @@ enum FolderMoves {
             throw PlaybookError(message: "Couldn't move \(old): \(reason).")
         }
         FolderScan.forgetDetectedGroups(root: root)
+        // First, because a refresh that has just ended can look for the project these wait for.
+        DataMove.follow(from: old, to: new, in: outDirectory)
 
         // Worktree links, in both directions.
         let git = PlaybookBackup.git()
@@ -379,16 +406,6 @@ enum FolderMoves {
             }
         }
 
-        // A repo's own graph names the folder it was built from.
-        if let rewritten = rootFileNeedsRewrite(repo: destination, oldPath: source) {
-            do {
-                try rewritten.text.write(toFile: rewritten.file, atomically: true, encoding: .utf8)
-                fixups.rootFile = true
-            } catch {
-                fixups.problems.append("Its graphify-out/.graphify_root still names the old folder: \(error.localizedDescription)")
-            }
-        }
-
         if let newRemote {
             let before = originURL(repo: destination)
             if let result = try? ProcessRunner.run(git, ["-C", destination, "remote", "set-url", "origin", newRemote], timeout: 15), result.status == 0 {
@@ -400,47 +417,59 @@ enum FolderMoves {
         }
 
         // The arrangement: labels, areas, placements and graphs follow the folder.
-        var leftOutAfter: Bool?
+        let followed = leftOut.moving(old, to: new)
+        var list = followed.list
         if let arrangement {
+            let savedMap = FolderFile.load(from: outDirectory)
             let carried = arrangement.carried(from: old, to: new, restoring: restoring)
             do {
-                try FolderFile.save(carried.arrangement.folderMap, to: outDirectory)
-                try GraphPlans.save(carried.arrangement.graphs, to: outDirectory)
+                let map = carried.arrangement.folderMap.keeping(savedMap, notIn: arrangement.labels)
+                // A main folder's area is called after it, so it has the new name before and after.
+                func named(_ folder: String) -> String { folder == old && !new.contains("/") ? new : folder }
+                // A new main folder is in the graph the project was in, or the one it was in before the move
+                // that's undone, and not the one it's shown in.
+                var unplaced = Set<String>(), own: String?
+                if old.contains("/"), !new.contains("/") {
+                    unplaced.insert(new)
+                    own = restoring?.removedLabel == nil ? arrangement.ownGraph(of: old) : carried.arrangement.savedGraph(of: new)
+                }
+                if carried.removedLabel != nil, arrangement.isInNoGraph(old), let area = carried.madeArea { unplaced.insert(area) }
+                try GraphPlans.change(in: outDirectory) { saved in
+                    var saved = saved
+                    if let index = saved?.firstIndex(where: { $0.id == own }), saved?[index].areaIDs.contains(new) == false { saved?[index].areaIDs.append(new) }
+                    return carried.arrangement.graphsToSave(from: arrangement, saved: saved, labels: savedMap?.folders ?? arrangement.labels, unplaced: unplaced, renamed: named)
+                }
+                try FolderFile.save(map, to: outDirectory)
                 fixups.arrangement = true
                 fixups.removedLabel = carried.removedLabel
+                fixups.graph = carried.removedLabel == nil ? nil : arrangement.savedGraph(of: old)
                 fixups.madeArea = carried.madeArea
             } catch {
                 fixups.problems.append("The arrangement couldn't be saved: \(error.localizedDescription)")
             }
-            let main = String(new.split(separator: "/").first ?? "")
-            if carried.arrangement.labels.first(where: { $0.path == main })?.isIncluded == true {
-                leftOutAfter = carried.arrangement.placement(of: new).isLeftOut
-            }
+            // A line can be left there by a project that had this place before.
+            let whole = LeftOut.whole(new)
+            if list.names(new), carried.arrangement.leftOutChanges.remove.contains(whole) { list.lines.removeAll { $0 == whole } }
+            // The list alone can leave it out, and Arrange opens it with a place then.
+            let place = carried.arrangement.placement[new], isLeftOut = list.names(new)
+            let opened = carried.arrangement.project(new).flatMap { isLeftOut && new.contains("/") ? Arrangement.leftOut($0, from: place) : nil }
+            if fixups.arrangement { fixups.place = .init(before: arrangement.placement[old], after: opened ?? place, isLeftOut: isLeftOut) }
         }
-
-        // `.graphifyignore`: lines about the old path follow it, and the project's own line matches
-        // whether it's left out.
-        let ignore = ignorePath(root: root)
-        let text = (try? String(contentsOfFile: ignore, encoding: .utf8)) ?? ""
-        var (updated, changed) = rebasedIgnore(text, from: old, to: new)
-        if let leftOutAfter {
-            let line = FolderIgnore.line(for: new)
-            let present = IgnoreFile.patterns(in: updated).contains(line)
-            if leftOutAfter, !present {
-                updated = IgnoreFile.adding([line], to: updated, note: "Left out, kept so by a move in Graphitree, \(Date.now.formatted(date: .abbreviated, time: .omitted))")
-                changed += 1
-            } else if !leftOutAfter, present {
-                updated = IgnoreFile.removing([line], from: updated)
-                changed += 1
-            }
-        }
-        if updated != text {
+        if list != leftOut {
             do {
-                try AgentSetup.backUp(ignore)
-                try AgentSetup.write(updated, to: ignore)
-                fixups.ignoreLines = changed
+                try list.save(to: outDirectory)
+                if followed.count > 0 { fixups.leftOutPaths = followed.count }
             } catch {
-                fixups.problems.append(".graphifyignore couldn't be changed: \(error.localizedDescription)")
+                fixups.problems.append("What's left out of it couldn't be changed: \(error.localizedDescription)")
+            }
+        }
+        let moved = movedDecisions(log.entries, from: old, to: new)
+        if !moved.isEmpty {
+            do {
+                try log.append(log.replacements(moved, at: now))
+                fixups.decisions = moved.count
+            } catch {
+                fixups.problems.append("The cleanup decisions about it couldn't be changed, so what you hid there shows again: \(error.localizedDescription)")
             }
         }
 
@@ -460,9 +489,6 @@ enum FolderMoves {
                 playbook.folderStacks?[new] = own
                 do {
                     try PlaybookFile.save(playbook, to: outDirectory)
-                    if FileManager.default.fileExists(atPath: absolute(PlaybookFile.graphFolder, root: root)) {
-                        _ = try PlaybookFile.writeGraphCopy(playbook, root: root)
-                    }
                     fixups.folderStack = true
                 } catch {
                     fixups.problems.append("Its stack in the playbook still uses the old name: \(error.localizedDescription)")
@@ -485,6 +511,24 @@ enum FolderMoves {
         FolderScan.forgetDetectedGroups(root: root)
     }
 
+    /// The same with a label that says what it's for.
+    static func newFolder(_ name: String, purpose: FolderPurpose, root: String, outDirectory: URL) throws {
+        let leftOut = (try? LeftOut.now(for: GraphSource(outDirectory: outDirectory))) ?? LeftOut(lines: [])
+        let there = Set((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []), here = there.filter { !leftOut.names($0) }
+        var map = FolderFile.load(from: outDirectory) ?? FolderMap()
+        let graphs = GraphPlans.load(from: outDirectory) ?? []
+        // What's decided about one that's gone would be about this one, and can be another account's.
+        if !there.contains(name), graphs.count > 1, map.label(name) != nil || graphs.contains(where: { $0.areaIDs.contains(name) }) {
+            throw PlaybookError(message: "There was a folder called \(name) before, and Graphitree still has what you decided about it. If this is that one, make it in Finder and it has all that again. If it isn't, use another name.")
+        }
+        try newFolder(name, root: root)
+        map.folders.removeAll { $0.path == name }
+        map.folders.append(FolderLabel(path: name, purpose: purpose, holdsProjects: true).apart(from: map, here: here))
+        // With a label that puts it with folders of one graph, it's in that graph.
+        if graphs.count > 1 { try GraphPlans.save(GraphPlans.byName(graphs, map.folders, only: name), to: outDirectory) }
+        try FolderFile.save(map, to: outDirectory)
+    }
+
     /// The lines that give a new folder the same commit identity as an existing rule, for the
     /// person to add to `~/.gitconfig`. Graphitree doesn't edit it.
     static func includeIfLines(folder: String, root: String, like rule: GitRule, home: String = NSHomeDirectory()) -> String {
@@ -503,7 +547,7 @@ enum FolderMoves {
         return AgentGuide.abbreviate(path)
     }
 
-    static func ignorePath(root: String) -> String { absolute(".graphifyignore", root: root) }
+    private static func decisionsURL(_ outDirectory: URL) -> URL { outDirectory.appendingPathComponent(BackupContents.rulesName) }
 
     static func realPath(_ path: String) -> String {
         guard let resolved = Darwin.realpath(path, nil) else { return path }
@@ -557,52 +601,6 @@ enum FolderMoves {
         let owned = others.filter { GitAccounts.owner(ofRemote: $0)?.caseInsensitiveCompare(login) == .orderedSame }
         let chosen = mostUsed(owned) ?? mostUsed(others) ?? "github.com"
         return "git@\(chosen):\(login)/\(name).git"
-    }
-
-    /// `.graphifyignore` with lines about `old` moved to `new`, and how many changed. Comments,
-    /// negations and leading slashes are kept.
-    static func rebasedIgnore(_ text: String, from old: String, to new: String) -> (text: String, changed: Int) {
-        var changed = 0
-        let lines = text.components(separatedBy: "\n").map { line -> String in
-            let rebased = rebasedIgnoreLine(line, from: old, to: new)
-            if rebased != line { changed += 1 }
-            return rebased
-        }
-        return (lines.joined(separator: "\n"), changed)
-    }
-
-    static func rebasedIgnoreLine(_ line: String, from old: String, to new: String) -> String {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return line }
-        var body = Substring(trimmed)
-        var prefix = ""
-        if body.hasPrefix("!") { prefix += "!"; body = body.dropFirst() }
-        if body.hasPrefix("/") { prefix += "/"; body = body.dropFirst() }
-        let escapedOld = old.replacingOccurrences(of: "[", with: "[[]")
-        let escapedNew = new.replacingOccurrences(of: "[", with: "[[]")
-        if body == escapedOld { return prefix + escapedNew }
-        if body.hasPrefix(escapedOld + "/") { return prefix + escapedNew + body.dropFirst(escapedOld.count) }
-        return line
-    }
-
-    /// Whether a repo has its own graph whose root file names the repo's folder.
-    static func rootFileNamesFolder(_ repo: String) -> Bool {
-        guard let text = try? String(contentsOfFile: (repo as NSString).appendingPathComponent("graphify-out/.graphify_root"), encoding: .utf8) else { return false }
-        let named = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Set([repo, realPath(repo)]).contains { named == $0 || named.hasPrefix($0 + "/") }
-    }
-
-    /// The root file of a repo's own graph, when it names the folder's old path, with its new text.
-    static func rootFileNeedsRewrite(repo: String, oldPath: String? = nil) -> (file: String, text: String)? {
-        let file = (repo as NSString).appendingPathComponent("graphify-out/.graphify_root")
-        guard let text = try? String(contentsOfFile: file, encoding: .utf8) else { return nil }
-        let named = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let old = oldPath ?? repo
-        for base in Set([old, realPath(old)]) where named == base || named.hasPrefix(base + "/") {
-            let rewritten = repo + named.dropFirst(base.count)
-            return rewritten == named ? nil : (file, rewritten + (text.hasSuffix("\n") ? "\n" : ""))
-        }
-        return nil
     }
 
     /// Programs whose working folder is inside `path`, such as `zsh (2), node`, from lsof.
@@ -659,112 +657,56 @@ enum FolderMoves {
         return nil
     }
 
-    // MARK: What a move costs
+    // MARK: What was decided about it
 
-    static let docExtensions: Set<String> = ["html", "j2", "jinja", "jinja2", "md", "mdx", "qmd", "rst", "skill", "txt", "pdf", "docx", "xlsx"]
-    static let imageExtensions: Set<String> = ["gif", "jpeg", "jpg", "png", "svg", "webp"]
+    /// A path, or an item's id, in a folder that moved, or nil for one that's somewhere else. An
+    /// item's id starts with its project, then `|`.
+    static func renamed(_ name: String, from old: String, to new: String) -> String? {
+        guard name.hasPrefix(old) else { return nil }
+        let rest = name.dropFirst(old.count)
+        return rest.isEmpty || rest.hasPrefix("/") || rest.hasPrefix("|") ? new + rest : nil
+    }
 
-    /// The docs graphify read for this folder, which it reads again under a new path: its
-    /// semantic cache is keyed by each file's path as well as its content. Token counts follow
-    /// graphify's own estimate (characters / 4, capped per file; a flat amount per image).
-    static func docsToReread(_ item: String, root: String, outDirectory: URL) -> DocsEstimate {
-        guard let data = try? Data(contentsOf: outDirectory.appendingPathComponent("manifest.json")),
-              let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return DocsEstimate() }
-        let prefix = item + "/"
-        var files: [PendingDoc] = []
-        for path in manifest.keys.sorted() where path.hasPrefix(prefix) {
-            let ext = (path as NSString).pathExtension.lowercased()
-            if imageExtensions.contains(ext) {
-                files.append(PendingDoc(path: path, kind: "image", tokens: 1_600))
-            } else if docExtensions.contains(ext) {
-                let size = (try? FileManager.default.attributesOfItem(atPath: absolute(path, root: root))[.size] as? Int) ?? 0
-                files.append(PendingDoc(path: path, kind: ext == "pdf" ? "paper" : "document", tokens: (min(size, 20_000) + 160) / 4))
+    /// The cleanup decisions in force that name a folder that moved, with each as it should now be.
+    static func movedDecisions(_ entries: [CurationEntry], from old: String, to new: String) -> [(old: CurationEntry, new: CurationEntry)] {
+        func renamed(_ name: String?) -> String? { name.map { Self.renamed($0, from: old, to: new) ?? $0 } }
+        return RuleSet(entries: entries).active.compactMap { entry in
+            var moved = entry
+            moved.glob = renamed(entry.glob)
+            moved.node = renamed(entry.node)
+            moved.source = renamed(entry.source)
+            moved.target = renamed(entry.target)
+            // A finding is its kind, then the path or the item.
+            if let finding = entry.finding, let colon = finding.firstIndex(of: ":") {
+                moved.finding = finding[...colon] + (renamed(String(finding[finding.index(after: colon)...])) ?? "")
             }
+            return moved == entry ? nil : (entry, moved)
         }
-        let tokens = files.reduce(0) { $0 + $1.tokens }
-        return DocsEstimate(files: files, chunks: files.isEmpty ? 0 : max(1, Int((Double(tokens) / 60_000).rounded(.up))))
     }
-
-    // MARK: Cleanup rules
-
-    /// How many cleanup rules name a node or path inside this folder.
-    static func curationRulesNaming(_ item: String, outDirectory: URL) -> Int {
-        guard let log = try? CurationLog(url: outDirectory.appendingPathComponent("curation.jsonl")) else { return 0 }
-        return carriedRules(log.entries, from: item, to: item + "-moved", nodeExists: { _ in true }).count
-    }
-
-    /// graphify's node ids start with the file's path in lower case, with everything but letters
-    /// and digits as `_`: `personal/my-app` → `personal_my_app_`.
-    static func idPrefix(for path: String) -> String {
-        String(path.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "_" }) + "_"
-    }
-
-    /// The cleanup decisions still in force that named the old path, rewritten for the new one.
-    /// A rule about a node comes along only when the node exists under its new id, so this runs
-    /// after the rebuild.
-    static func carriedRules(_ entries: [CurationEntry], from old: String, to new: String, nodeExists: (String) -> Bool) -> [CarriedRule] {
-        let revoked = Set(entries.filter { $0.op == CurationEntry.Op.revoke }.compactMap(\.rule))
-        let oldID = idPrefix(for: old)
-        let newID = idPrefix(for: new)
-        func rewritten(_ id: String?) -> String? {
-            guard let id, id.hasPrefix(oldID) else { return nil }
-            let moved = newID + id.dropFirst(oldID.count)
-            return nodeExists(moved) ? moved : nil
-        }
-        var actions: [CarriedRule] = []
-        for entry in entries where !revoked.contains(entry.id) {
-            switch entry.op {
-            case CurationEntry.Op.hidePath:
-                guard let glob = entry.glob else { continue }
-                let rebased = rebasedIgnoreLine(glob, from: old, to: new)
-                if rebased != glob { actions.append(CarriedRule(id: entry.id, action: .hidePath(glob: rebased, note: entry.note ?? ""))) }
-            case CurationEntry.Op.hideNode:
-                if let node = rewritten(entry.node) { actions.append(CarriedRule(id: entry.id, action: .hideNode(id: node, label: entry.label ?? node))) }
-            case CurationEntry.Op.rejectEdges:
-                if let node = rewritten(entry.node) { actions.append(CarriedRule(id: entry.id, action: .rejectCrossLinks(node: node, label: entry.label ?? node))) }
-            case CurationEntry.Op.rejectEdge:
-                let source = rewritten(entry.source)
-                let target = rewritten(entry.target)
-                guard source != nil || target != nil else { continue }
-                let from = source ?? entry.source ?? ""
-                let to = target ?? entry.target ?? ""
-                // Both ends must exist: an end that didn't move keeps its id.
-                guard (source != nil || !(entry.source ?? "").hasPrefix(oldID)), (target != nil || !(entry.target ?? "").hasPrefix(oldID)) else { continue }
-                actions.append(CarriedRule(id: entry.id, action: .rejectLink(source: from, target: to, relation: entry.relation ?? "", note: entry.note ?? "")))
-            default:
-                continue
-            }
-        }
-        return actions
-    }
-}
-
-/// A cleanup rule rewritten for a moved folder, with the id of the rule it replaces.
-struct CarriedRule: Hashable, Sendable {
-    let id: String
-    let action: CurationAction
-}
-
-/// The rules one move can carry over.
-struct RuleCarry: Hashable, Sendable {
-    let move: FolderMove
-    let rules: [CarriedRule]
 }
 
 // MARK: - The arrangement after a move
 
 extension Arrangement {
+    /// With separate graphs, a main folder that's in none of them is only shown in the first. It isn't put
+    /// in that one by a move, so it takes what its new folder gives it.
+    func isInNoGraph(_ folder: String) -> Bool {
+        saved.count > 1 && savedGraph(of: folder) == nil && placement[folder] == nil && !placement(of: folder).isLeftOut
+    }
+
+    /// Whether a project's place is in an area that isn't shown, because its folder is away or switched off.
+    private func isPlacedAway(_ project: String) -> Bool { placement[project]?.areaID.map { area($0) == nil } ?? false }
+
+    /// Whether an area is one that was made, or has a folder that's saved in a graph.
+    private func isSaved(_ id: String) -> Bool { area(id).map { $0.isMade || $0.labelPaths.contains { savedGraph(of: $0) != nil } } ?? true }
+
     /// The arrangement after a folder moved on disk from `old` to `new`. Every project keeps its
     /// area or stays left out, and every graph keeps its areas. A main folder moved into a group
     /// loses its label; if that leaves its area with no label, the area becomes one made in Arrange.
     /// `restoring` is the move being undone: its label comes back, and the area made for it merges
     /// back into the label's area.
     func carried(from old: String, to new: String, restoring: MoveFixups? = nil) -> (arrangement: Arrangement, removedLabel: FolderLabel?, madeArea: String?) {
-        func rebase(_ path: String) -> String {
-            if path == old { return new }
-            if path.hasPrefix(old + "/") { return new + path.dropFirst(old.count) }
-            return path
-        }
+        func rebase(_ path: String) -> String { FolderMoves.renamed(path, from: old, to: new) ?? path }
         let oldIsMain = !old.contains("/")
         let newIsMain = !new.contains("/")
         var labels = self.labels
@@ -780,6 +722,7 @@ extension Arrangement {
             }
         }
         let before = placement(of: old)
+        let isNobodys = removedLabel != nil && isInNoGraph(old)
         if newIsMain, !labels.contains(where: { $0.path == new }) {
             if var label = restoring?.removedLabel {
                 label.path = new
@@ -793,22 +736,29 @@ extension Arrangement {
 
         var next = self
         next.labels = labels
+        for index in next.saved.indices { next.saved[index].areaIDs = next.saved[index].areaIDs.map { labelPaths[$0] ?? $0 } }
+        // Undo: back in the graph the area made for it is in by now, or the one it was in.
+        let back = restoring?.removedLabel == nil ? nil : saved.first { graph in restoring?.madeArea.map(graph.areaIDs.contains) ?? false }?.id ?? restoring?.graph
+        if next.savedGraph(of: new) == nil, let index = next.saved.firstIndex(where: { $0.id == back }) { next.saved[index].areaIDs.append(new) }
         next.projects = projects.map { project in
             ArrangeProject(path: rebase(project.path), nodes: project.nodes, remote: project.remote, hasOwnCommits: project.hasOwnCommits, worktreeOf: project.worktreeOf.map(rebase), isRepo: project.isRepo)
         }
-        next.ignoredLines = Set(ignoredLines.map { FolderMoves.rebasedIgnoreLine($0, from: old, to: new) })
 
         // An area from labels follows its labels. One left with none becomes an area made in Arrange.
         var areaMap: [String: String] = [:]
         var madeArea: String?
         let labelAreasAfter = next.labelAreas
         for info in labelAreas {
-            let followed = Set(info.labelPaths.compactMap { labelPaths[$0] })
+            // Folders that are in no graph can share it, and it isn't theirs.
+            let graph = saved.count > 1 ? info.labelPaths.lazy.compactMap(savedGraph).first : nil
+            let followed = Set(info.labelPaths.filter { graph == nil || savedGraph(of: $0) == graph }.compactMap { labelPaths[$0] })
             if let target = labelAreasAfter.first(where: { !followed.isDisjoint(with: $0.labelPaths) }) {
                 areaMap[info.id] = target.id
-            } else if !projects(in: info.id).isEmpty {
+            } else if projects(in: info.id).contains(where: { !(isNobodys && $0.path == old) && !isPlacedAway($0.path) }) || hasLeftOut(info.id) {
                 let id = "area-" + Self.shortID()
-                next.arrangedAreas.append(ArrangedArea(id: id, name: info.name, purpose: info.purpose))
+                // One that's called after the folder isn't any more when that isn't in it.
+                let isStranger = info.name.lowercased() == old.lowercased() && (isNobodys || before.areaID != info.id)
+                next.arrangedAreas.append(ArrangedArea(id: id, name: isStranger ? next.unusedName(info.purpose.title) : info.name, purpose: info.purpose))
                 areaMap[info.id] = id
                 madeArea = id
             }
@@ -816,42 +766,61 @@ extension Arrangement {
         // Undo: the area made for the move merges back into the restored label's area.
         if let made = restoring?.madeArea, let label = restoring?.removedLabel,
            let target = labelAreasAfter.first(where: { $0.labelPaths.contains(new) || $0.labelPaths.contains(label.path) }),
-           projects(in: made).allSatisfy({ $0.path == old }) {
+           projects(in: made).allSatisfy({ $0.path == old }) || area(made)?.name.lowercased() == label.areaName.lowercased() {
             areaMap[made] = target.id
             next.arrangedAreas.removeAll { $0.id == made }
         }
-        func mapped(_ id: String) -> String { areaMap[id] ?? id }
+        /// An area by its id or by one of its main folders. One that isn't here now keeps its name.
+        func mapped(_ id: String) -> String { areaMap[id] ?? area(id).flatMap { areaMap[$0.id] } ?? labelPaths[id] ?? id }
         next.graphs = graphs.map { graph in
             var graph = graph
             var seen = Set<String>()
-            graph.areaIDs = graph.areaIDs.map(mapped).filter { seen.insert($0).inserted }
+            // A folder that's in no graph can share an area with others now, and doesn't take them along.
+            graph.areaIDs = graph.areaIDs.filter { id in !next.isSaved(mapped(id)) || isSaved(id) }.map(mapped).filter { seen.insert($0).inserted }
             return graph
         }
 
         // Placements: each project where it was. Saved only where that isn't where labels put it.
         let known = Set(projects.map(\.path))
-        var placements = placement.filter { !known.contains($0.key) && $0.key != old }.mapValues { value -> Placement in
-            value.areaID.map { .area(mapped($0)) } ?? value
-        }
+        func mapped(_ value: Placement) -> Placement { (value.areaID ?? value.leftOutFrom).map { value.moved(to: labelPaths[$0] ?? mapped($0)) } ?? value }
+        var placements = placement.filter { !known.contains($0.key) && $0.key != old }.mapValues(mapped)
         next.placement = [:]
         for project in projects {
             let path = rebase(project.path)
-            let was = placement(of: project.path)
+            if isNobodys, project.path == old { continue }
+            // One that's where its folder's label puts it still is.
+            if placement[project.path] == nil, project.path != old, labelPaths[project.mainFolder] != nil { continue }
+            // Where it was counts too when it's only left out with its folder, or when its area isn't here now.
+            var was = placement[project.path]?.areaID.map(Placement.area) ?? placement(of: project.path)
+            // A main folder that's left out says whose it is by its label, which it's about to lose.
+            if project.path == old, removedLabel?.isIncluded == false, project.worktreeOf == nil, let area = placement[old]?.areaID {
+                was = .leftOut(reason: reasonToLeaveOut(old), from: area)
+            } else if placement[project.path] == nil, was.isLeftOut, project.worktreeOf == nil, project.path == old, removedLabel != nil {
+                // Only an area of its own graph: another can have one of that name.
+                let graph = savedGraph(of: old)
+                let own = saved.count > 1 ? labelAreas.filter { graph != nil && $0.labelPaths.contains { savedGraph(of: $0) == graph } } : labelAreas
+                was = .leftOut(reason: reasonToLeaveOut(old), from: own.first { $0.name.lowercased() == removedLabel?.areaName.lowercased() }?.id ?? graph.map { _ in old })
+            }
             // Left out only because its whole folder is: the person didn't choose that for this
             // project, so it takes whatever its new folder gives it.
             let oldMain = String(project.path.split(separator: "/").first ?? "")
-            if placement[project.path] == nil, project.path != oldMain, self.labels.first(where: { $0.path == oldMain })?.isIncluded == false { continue }
-            let value: Placement = was.areaID.map { .area(mapped($0)) } ?? was
-            let fallback = next.defaultPlacement(of: path)
             let main = String(path.split(separator: "/").first ?? "")
-            if value.areaID != nil, path != main, next.labels.first(where: { $0.path == main })?.isIncluded == false {
-                continue // Inside a folder left out as a whole, it's left out with it.
+            if placement[project.path] == nil, project.path != oldMain, self.labels.first(where: { $0.path == oldMain })?.isIncluded == false {
+                // What you decided about it stays with the graph that folder is in.
+                if main != oldMain, let graph = savedGraph(of: oldMain), graph != savedGraph(of: main) { placements[path] = .area(oldMain) }
+                continue
             }
-            if value.isLeftOut, fallback.isLeftOut { continue }
-            if fallback != value { placements[path] = value }
+            // One whose main folder is in no graph isn't put in the one of the others in its area.
+            let isFree = saved.count > 1 && placement[project.path] == nil && !was.isLeftOut && savedGraph(of: oldMain) == nil
+            let value = isFree ? .area(oldMain) : mapped(was)
+            let fallback = next.defaultPlacement(of: path)
+            if value.isLeftOut, fallback.isLeftOut, value.leftOutFrom == main || (value.leftOutFrom == nil && placement[project.path] == nil) { continue }
+            if fallback != value || next.isPut(path, in: value) { placements[path] = value }
         }
+        // Undo, unless it was put somewhere else or left out since. A main folder says the second by its label.
+        if let place = restoring?.place, placement[old] == place.after, !oldIsMain || removedLabel?.isIncluded != place.isLeftOut { placements[new] = place.before }
         next.placement = placements
-        let result = Arrangement(labels: next.labels, arrangedAreas: next.arrangedAreas, placement: next.placement, graphs: next.graphs, projects: next.projects, ignoredLines: next.ignoredLines)
+        let result = Arrangement(labels: next.labels, arrangedAreas: next.arrangedAreas, placement: next.placement, graphs: next.graphs, projects: next.projects, saved: next.saved)
         return (result, removedLabel, madeArea.flatMap { id in result.arrangedAreas.contains { $0.id == id } ? id : nil })
     }
 }

@@ -167,12 +167,11 @@ enum StackScan {
         .init(package: "react-day-picker", name: "React DayPicker", url: "https://daypicker.dev", task: "Date pickers"),
     ]
 
-    private static let skippedFolders: Set<String> = [
+    /// What tools make or download in a project.
+    static let skippedFolders: Set<String> = [
         "node_modules", ".git", "dist", "build", ".next", ".nuxt", ".venv", "venv",
         "Pods", "DerivedData", "build.noindex", ".build", "target", "vendor", "coverage", ".turbo", ".cache",
     ]
-    /// The graph's own folder and copies of it, such as graphify-out.before-fresh.
-    private static let skippedPrefix = "graphify-out"
     private static let manifestNames: Set<String> = ["package.json", "pyproject.toml", "requirements.txt", "Package.swift", "project.yml", "go.mod", "Cargo.toml", "manifest.json", "CMakeLists.txt", "project.godot", "build.gradle.kts"]
 
     /// Walks the root for project folders (those with a manifest), up to `depth` levels down.
@@ -186,7 +185,7 @@ enum StackScan {
         if let walker = fileManager.enumerator(at: rootURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsPackageDescendants]) {
             for case let url as URL in walker {
                 let name = url.lastPathComponent
-                let skipped = skippedFolders.contains(name) || name.hasPrefix(skippedPrefix) || (name.hasPrefix(".") && name != ".github")
+                let skipped = skippedFolders.contains(name) || DataFolder.isOwnName(name) || (name.hasPrefix(".") && name != ".github")
                 if skipped || walker.level > depth {
                     // Only on a folder. Called on a file such as .DS_Store, macOS skips the next
                     // folder the walk reaches instead, and that whole project goes missing.

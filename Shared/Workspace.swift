@@ -1,11 +1,5 @@
 import Foundation
 
-enum CleanStatus: Equatable, Sendable {
-    case notWritten
-    case upToDate(Date)
-    case outOfDate(Date)
-}
-
 struct RuleRow: Identifiable, Hashable, Sendable {
     let id: String
     let batch: String?
@@ -21,38 +15,50 @@ struct WorkspaceSnapshot: Sendable {
     let overview: OverviewData
     let findings: [Detector: [Finding]]
     let rules: [RuleRow]
-    let clean: CleanStatus
+    /// How each project's last refresh went.
+    let projects: [ProjectStatus]
     let unreadableLogLines: Int
     let canUndo: Bool
 
     func count(_ detector: Detector) -> Int { findings[detector]?.count ?? 0 }
 }
 
-struct CleanGraphResult: Equatable, Sendable {
-    let nodes: Int
-    let edges: Int
-    let hyperedges: Int
-}
-
-/// One open graph plus its decisions. Not thread-safe: callers must serialise access.
+/// The index the screens read, plus your decisions. Not thread-safe: callers must serialise access.
 final class Workspace: @unchecked Sendable {
     let source: GraphSource
     private let index: GraphIndex
     private var log: CurationLog
     private var rules: RuleSet
     private var effects: [String: GraphIndex.RuleEffect] = [:]
+    /// The index as it was last shown.
+    private var seen: GraphIndex.Version
 
-    var logURL: URL { source.outDirectory.appendingPathComponent("curation.jsonl") }
-    var cleanURL: URL { source.outDirectory.appendingPathComponent("graph.clean.json") }
+    convenience init(source: GraphSource, cacheDirectory: URL) throws {
+        try self.init(source: source, index: .openCombined(source: source, cacheDirectory: cacheDirectory))
+    }
 
-    init(source: GraphSource, cacheDirectory: URL, progress: @Sendable (IndexPhase) -> Void = { _ in }) throws {
+    init(source: GraphSource, index: GraphIndex) throws {
         self.source = source
-        index = try GraphIndex.open(source: source, cacheDirectory: cacheDirectory, progress: progress)
+        self.index = index
         log = try CurationLog(url: source.outDirectory.appendingPathComponent("curation.jsonl"))
         rules = RuleSet(entries: log.entries)
-        rules.seedNodes = seedTextNodes()
-        progress(.summarising)
+        // Before the rules, so that what's written meanwhile counts as new.
+        seen = try index.version()
         effects = try index.apply(rules)
+    }
+
+    /// What to show when another process, or a refresh, has written to the index since the last
+    /// look. Nil when none has. The map is drawn again only when something in a project changed.
+    func catchUp() throws -> (snapshot: WorkspaceSnapshot, isRedrawn: Bool)? {
+        let now = try index.version()
+        guard now != seen else { return nil }
+        let isRedrawn = now.contents != seen.contents
+        // Whoever wrote it may have read your decisions before the last one was made.
+        if isRedrawn { effects = try index.apply(rules) }
+        let news = try snapshot()
+        // Last, so that a look that fails is made again.
+        seen = now
+        return (news, isRedrawn)
     }
 
     // MARK: - Decisions
@@ -76,36 +82,17 @@ final class Workspace: @unchecked Sendable {
         return try undo(ruleIDs: ids.isEmpty ? [last.id] : ids)
     }
 
+    /// Decisions from before 0.12 can be about a project that wasn't indexed when the files moved.
+    /// Carries over the ones that can be by now. Nil when there are none.
+    func carryWaiting(now: Date = .now) throws -> WorkspaceSnapshot? {
+        guard try DataMove.carryWaiting(&log, in: source.outDirectory, index: index, now: now) else { return nil }
+        return try refreshRules()
+    }
+
     private func refreshRules() throws -> WorkspaceSnapshot {
         rules = RuleSet(entries: log.entries)
-        rules.seedNodes = seedTextNodes()
         effects = try index.apply(rules)
         return try snapshot()
-    }
-
-    /// Starter text seeded repos haven't changed, which the clean graph leaves out.
-    private func seedTextNodes() -> Set<String> {
-        let unchanged = Seeds.unchangedText(root: source.rootPath, outDirectory: source.outDirectory)
-        guard !unchanged.isEmpty else { return [] }
-        let root = source.rootPath.hasSuffix("/") ? source.rootPath : source.rootPath + "/"
-        let paths = Set(unchanged.keys.flatMap { [$0, root + $0] })
-        let nodes = (try? index.nodeLines(inFiles: paths)) ?? []
-        return Seeds.hiddenNodes(nodes, unchanged: unchanged, root: source.rootPath)
-    }
-
-    /// Adds lines to `.graphifyignore`, skipping any already there. Only takes effect on the next build.
-    func addToIgnoreFile(_ lines: [String]) throws {
-        let url = URL(fileURLWithPath: source.rootPath).appendingPathComponent(".graphifyignore")
-        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        let present = Set(existing.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) })
-        let additions = lines.filter { !present.contains($0) }
-        guard !additions.isEmpty else { return }
-
-        var text = existing
-        if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-        if !text.isEmpty { text += "\n" }
-        text += "# Added by Graphitree\n" + additions.joined(separator: "\n") + "\n"
-        try text.write(to: url, atomically: true, encoding: .utf8)
     }
 
     func projectSizes() throws -> [(project: String, nodes: Int)] { try index.projectSizes() }
@@ -119,7 +106,7 @@ final class Workspace: @unchecked Sendable {
             overview: try index.overview(),
             findings: try index.findings(rules: rules),
             rules: ruleRows(),
-            clean: cleanStatus(),
+            projects: try index.projectStatuses(),
             unreadableLogLines: log.unreadableLines,
             canUndo: !rules.active.isEmpty
         )
@@ -156,69 +143,37 @@ final class Workspace: @unchecked Sendable {
     var guideURL: URL { source.outDirectory.appendingPathComponent(AgentGuide.fileName) }
     var playbookMarkdownPath: String { source.outDirectory.appendingPathComponent(PlaybookFile.markdownName).path }
 
-    /// The agent guide for this graph. It points agents at the clean graph once that's up to date.
-    func agentGuideText(findings: [Detector: [Finding]], overview: OverviewData, clean: CleanStatus, now: Date = .now) throws -> String {
-        let hubs = Set((findings[.crossProject] ?? []).map(\.anchor))
-        var (projects, others) = try index.guideProjects(excluding: hubs)
+    /// The agent guide: how to ask, then what's here.
+    func agentGuideText(findings: [Detector: [Finding]], overview: OverviewData, now: Date = .now) throws -> String {
+        var (projects, others) = try index.guideProjects()
         for index in projects.indices {
             projects[index].purpose = readmePurpose(of: projects[index].name)
         }
-        var isClean = false
-        if case .upToDate = clean { isClean = true }
-
-        var traps: [String] = []
-        for finding in ReviewQueue.ordered(findings[.crossProject] ?? []).prefix(6) {
-            traps.append("`\(finding.title)` in \(finding.project): \(finding.affects) \(finding.note.lowercased()), only because a name matches. Don't follow them across projects.")
-        }
-        for finding in ReviewQueue.ordered(findings[.generated] ?? []).prefix(4) where finding.count >= 100 {
-            traps.append("`\(finding.location)` is generated code (\(finding.affects)). Read what it's generated from instead.")
-        }
-        let rc = (try? String(contentsOfFile: (source.rootPath as NSString).appendingPathComponent(".graphifyrc"), encoding: .utf8)) ?? ""
-        let budget = RCFile.value(RCFile.budgetKey, in: rc).flatMap(Int.init) ?? AgentGuide.defaultBudget
-        if overview.nodesWithoutSource > 0 {
-            traps.append("Nodes with no source file, such as `ref_react`, stand for libraries. They join unrelated projects, so don't follow them from one project to another.")
+        let traps = ReviewQueue.ordered(findings[.generated] ?? []).prefix(4).filter { $0.count >= 100 }.map {
+            "`\($0.location)` is generated code (\($0.affects)). Read what it's generated from instead."
         }
         let hasPlaybook = FileManager.default.fileExists(atPath: playbookMarkdownPath)
-        let playbookNodes = hasPlaybook ? ((try? index.nodeCount(inProject: PlaybookFile.graphFolder)) ?? 0) : 0
-        let memoryNodes = (try? index.nodeCount(inProject: MemoryCopy.graphFolder)) ?? 0
+        let places = ProjectPlaces(source: source, leftOut: (try? LeftOut.now(for: source)) ?? LeftOut(lines: []))
         return AgentGuide.text(AgentGuide.Inputs(
             root: source.rootPath,
-            graphPath: isClean ? cleanURL.path : source.graphURL.path,
-            isCleanGraph: isClean,
-            builtAt: overview.builtAt,
-            visibleNodes: overview.visibleNodes,
             projects: projects,
             otherProjects: others,
-            traps: traps,
+            visibleItems: overview.visibleNodes,
+            traps: Array(traps),
             generatedAt: now,
-            queryBudget: budget,
             playbookPath: hasPlaybook ? playbookMarkdownPath : nil,
             playbookSummary: hasPlaybook ? PlaybookFile.guideSummary(PlaybookFile.load(from: source.outDirectory)) : [],
-            playbookProject: playbookNodes > 0 ? PlaybookFile.graphFolder : nil,
-            memoryProject: memoryNodes > 0 ? MemoryCopy.graphFolder : nil,
             folders: guideFolders(),
-            graphs: GraphCuts.load(from: source.outDirectory).compactMap { cut in
-                let url = GraphCuts.url(of: cut, outDirectory: source.outDirectory)
-                guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-                return GuideGraph(name: cut.name, path: url.path, projects: cut.projects, nodes: cut.nodes)
-            },
-            hasCommand: CommandLineTool.isInstalled(home: NSHomeDirectory())
+            graphs: places.graphs.map { GuideGraph(name: $0.name, projects: $0.projects) },
+            command: CommandLineTool.shellCommand(home: NSHomeDirectory())
         ))
     }
 
-    /// The person's folder labels, with each folder's slice when it exists.
+    /// The person's folder labels.
     private func guideFolders() -> [GuideFolder] {
         guard source.scheme.singleRepoName == nil, let map = FolderFile.load(from: source.outDirectory) else { return [] }
-        return map.folders.map { label in
-            let slice = FolderSlices.url(for: label.path, outDirectory: source.outDirectory)
-            return GuideFolder(
-                path: label.path,
-                purpose: label.purpose,
-                note: label.note,
-                holdsProjects: label.holdsProjects,
-                isIncluded: label.isIncluded,
-                slicePath: FileManager.default.fileExists(atPath: slice.path) ? slice.path : nil
-            )
+        return map.folders.filter { source.existingPath(for: $0.path) != nil }.map { label in
+            GuideFolder(path: label.path, purpose: label.purpose, note: label.note, holdsProjects: label.holdsProjects, isIncluded: label.isIncluded)
         }
     }
 
@@ -239,10 +194,6 @@ final class Workspace: @unchecked Sendable {
         try AgentSetup.write(text, to: guideURL.path)
     }
 
-    func resolve(_ answer: QueryAnswer) throws -> [AnswerItem] {
-        try index.resolve(answer)
-    }
-
     func reviewScene(for finding: Finding) throws -> GraphScene {
         try index.reviewScene(for: finding)
     }
@@ -254,20 +205,19 @@ final class Workspace: @unchecked Sendable {
     func nodeDetail(id: String) throws -> NodeDetail? {
         guard let node = try index.nodeRow(id: id) else { return nil }
         let (neighbours, total) = try index.neighbours(of: id)
-        let ruleID = rules.hidingRule(for: node.facts)
+        let ruleID = rules.hidingRule(node: id, path: node.path)
         let rule = ruleID.flatMap { id in rules.active.first { $0.id == id } }
         return NodeDetail(
             id: id,
             label: node.label,
-            path: node.facts.path,
+            path: node.path,
             location: node.location,
-            project: node.facts.project,
-            fileType: node.facts.fileType,
-            communityLabel: node.communityLabel,
+            project: node.project,
+            kind: node.kind,
             isHidden: node.hidden,
             hidingRuleID: ruleID,
-            hidingRuleSummary: ruleID == RuleSet.seedTextRule ? "Starter text, unchanged since Graphitree seeded this repo" : rule.map(Self.summary),
-            absolutePath: node.facts.path.isEmpty ? nil : source.existingPath(for: node.facts.path),
+            hidingRuleSummary: rule.map(Self.summary),
+            absolutePath: source.existingPath(for: node.path),
             neighbours: neighbours,
             neighbourTotal: total
         )
@@ -293,9 +243,7 @@ final class Workspace: @unchecked Sendable {
     private static func summary(of entry: CurationEntry) -> String {
         switch entry.op {
         case CurationEntry.Op.hidePath: return "Hide \(entry.glob ?? "")"
-        case CurationEntry.Op.hideNode: return "Hide node \(entry.note ?? entry.node ?? "")"
-        case CurationEntry.Op.hideConfigLabel: return "Hide config key \(entry.label ?? "")"
-        case CurationEntry.Op.rejectEdges: return "Reject cross-project code links on \(entry.note ?? entry.target ?? "")"
+        case CurationEntry.Op.hideNode: return "Hide \(entry.note ?? entry.node ?? "")"
         case CurationEntry.Op.rejectEdge: return "Reject link \(entry.note ?? "")"
         case CurationEntry.Op.keep: return "Keep \(entry.note ?? entry.finding ?? "")"
         default: return entry.op
@@ -305,116 +253,10 @@ final class Workspace: @unchecked Sendable {
     private static func affects(_ entry: CurationEntry, effect: GraphIndex.RuleEffect) -> String {
         switch entry.op {
         case CurationEntry.Op.keep: return "Stays out of the queue"
-        case CurationEntry.Op.rejectEdges, CurationEntry.Op.rejectEdge:
+        case CurationEntry.Op.rejectEdge:
             return "\(effect.edges.formatted()) \(effect.edges == 1 ? "link" : "links")"
         default:
-            return "\(effect.nodes.formatted()) \(effect.nodes == 1 ? "node" : "nodes")"
+            return "\(effect.nodes.formatted()) \(effect.nodes == 1 ? "item" : "items")"
         }
-    }
-
-    private func cleanStatus() -> CleanStatus {
-        func modified(_ url: URL) -> Date? {
-            (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
-        }
-        guard let written = modified(cleanURL) else { return .notWritten }
-        let newestInput = [modified(logURL), modified(source.graphURL)].compactMap { $0 }.max() ?? .distantPast
-        return written >= newestInput ? .upToDate(written) : .outOfDate(written)
-    }
-
-    // MARK: - Clean output
-
-    /// Writes `graph.clean.json` beside `graph.json` without touching it. Temp file then rename,
-    /// so `graphify query` never sees a partial file.
-    @discardableResult
-    func writeCleanGraph() throws -> CleanGraphResult {
-        let data = try Data(contentsOf: source.graphURL, options: .mappedIfSafe)
-        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rawNodes = root["nodes"] as? [[String: Any]] else {
-            throw CocoaError(.propertyListReadCorrupt)
-        }
-        let edgeKey = root["links"] != nil ? "links" : "edges"
-        let rawEdges = root[edgeKey] as? [[String: Any]] ?? []
-
-        var facts: [String: NodeFacts] = [:]
-        facts.reserveCapacity(rawNodes.count)
-        var hidden = Set<String>()
-        let keptNodes = rawNodes.filter { node in
-            guard let id = node["id"] as? String else { return true }
-            let path = node["source_file"] as? String ?? ""
-            let label = node["label"] as? String ?? id
-            let normLabel = node["norm_label"] as? String
-            let fact = NodeFacts(
-                id: id,
-                path: path,
-                project: source.scheme.project(of: path),
-                labelKey: (normLabel?.isEmpty == false ? normLabel : nil) ?? label,
-                fileType: node["file_type"] as? String
-            )
-            facts[id] = fact
-            guard rules.hidingRule(for: fact) == nil else {
-                hidden.insert(id)
-                return false
-            }
-            return true
-        }
-
-        let keptEdges = rawEdges.filter { edge in
-            guard let source = edge["source"] as? String, let target = edge["target"] as? String else { return true }
-            if hidden.contains(source) || hidden.contains(target) { return false }
-            let relation = edge["relation"] as? String
-            let isSuspect = EdgeKind.isSuspect(
-                relation: relation,
-                sourceProject: facts[source]?.project,
-                targetProject: facts[target]?.project,
-                bothCode: facts[source]?.fileType == "code" && facts[target]?.fileType == "code"
-            )
-            return rules.rejectingRule(source: source, target: target, relation: relation ?? "", isSuspect: isSuspect) == nil
-        }
-
-        root["nodes"] = keptNodes
-        root[edgeKey] = keptEdges
-        var hyperedgeCount = 0
-        if let hyperedges = root["hyperedges"] as? [[String: Any]] {
-            let trimmed = Self.trim(hyperedges, hidden: hidden)
-            root["hyperedges"] = trimmed
-            hyperedgeCount = trimmed.count
-        }
-        if var graph = root["graph"] as? [String: Any], let hyperedges = graph["hyperedges"] as? [[String: Any]] {
-            graph["hyperedges"] = Self.trim(hyperedges, hidden: hidden)
-            root["graph"] = graph
-        }
-
-        let output = try JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes])
-        let temporary = cleanURL.path + ".\(UUID().uuidString).tmp"
-        defer { try? FileManager.default.removeItem(atPath: temporary) }
-        try output.write(to: URL(fileURLWithPath: temporary))
-        try ignoreCleanGraphInGit()
-        guard rename(temporary, cleanURL.path) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        return CleanGraphResult(nodes: keptNodes.count, edges: keptEdges.count, hyperedges: hyperedgeCount)
-    }
-
-    /// A group needs at least two members left to still mean anything.
-    private static func trim(_ hyperedges: [[String: Any]], hidden: Set<String>) -> [[String: Any]] {
-        hyperedges.compactMap { hyperedge in
-            guard let members = hyperedge["nodes"] as? [String] else { return hyperedge }
-            let remaining = members.filter { !hidden.contains($0) }
-            guard remaining.count >= 2 else { return nil }
-            var trimmed = hyperedge
-            trimmed["nodes"] = remaining
-            return trimmed
-        }
-    }
-
-    /// The clean graph is derived and about 50 MB, so it stays out of the graph's backup repo.
-    private func ignoreCleanGraphInGit() throws {
-        let directory = source.outDirectory
-        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(".git").path) else { return }
-        let url = directory.appendingPathComponent(".gitignore")
-        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        guard !existing.split(separator: "\n").contains("graph.clean.json") else { return }
-        let separator = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
-        try (existing + separator + "graph.clean.json\n").write(to: url, atomically: true, encoding: .utf8)
     }
 }

@@ -1,23 +1,26 @@
 import Foundation
 
-// Checks for Arrange and Back up: the arrangement model, the exact graph split, git rules, what
-// each backup holds, and real backups to a local repo. Called from main.swift.
+// Checks for Arrange: the arrangement model, the exact graph split and git rules. Called from
+// main.swift. What a backup holds is checked in BackupChecks.swift, with the same made-up graph.
 
-private func abTemp(_ name: String) -> URL {
+func abTemp(_ name: String) -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-\(name)-\(UUID().uuidString)", isDirectory: true)
     try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
 }
 
 @discardableResult
-private func abGit(_ arguments: [String], in folder: URL, environment: [String: String] = [:]) throws -> ProcessOutput {
+func abGit(_ arguments: [String], in folder: URL, environment: [String: String] = [:]) throws -> ProcessOutput {
     try ProcessRunner.run("/usr/bin/git", ["-c", "user.name=Checks", "-c", "user.email=checks@example.com", "-c", "commit.gpgsign=false"] + arguments, in: folder, environment: environment)
 }
 
-private func abWrite(_ text: String, _ url: URL) throws {
+func abWrite(_ text: String, _ url: URL) throws {
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try text.write(to: url, atomically: true, encoding: .utf8)
 }
+
+/// A small graph of two projects, with links between them and a library.
+let abGraphJSON = #"{"nodes":[{"id":"a1","label":"A one","source_file":"personal/a/one.ts"}],"links":[]}"#
 
 private func abFixtureLabels() -> [FolderLabel] {
     [
@@ -39,7 +42,7 @@ private func abFixtureProjects() -> [ArrangeProject] {
     ]
 }
 
-func arrangeAndBackupChecks() throws {
+func arrangeChecks() throws {
     // MARK: The person's labels
 
     let oldFile = #"{"version":1,"folders":[{"path":"personal","purpose":"personal","holdsProjects":true,"isIncluded":true,"name":"","note":""}]}"#
@@ -131,18 +134,19 @@ func arrangeAndBackupChecks() throws {
     expectEqual(arrangement.placement(of: "demo-app"), .leftOut(reason: "Reference"), "a left-out label leaves its folder out")
     expectEqual(Set(arrangement.areas.map(\.id)), ["personal", "work", "playbook"], "areas come from included labels with projects")
     check(arrangement.placement.isEmpty, "defaults save nothing")
-    expectEqual(arrangement.ignoreChanges.add, ["/demo-app/", "/personal/b-fix/"], "left-out folders and projects get ignore lines")
+    expectEqual(arrangement.leftOutChanges.add, [LeftOut.whole("demo-app")], "a left-out folder is on the list, and a worktree needn't be")
 
-    let ignoredByHand = Arrangement(labels: abFixtureLabels(), projects: abFixtureProjects(), ignoredLines: ["/work/x/"])
-    check(ignoredByHand.placement(of: "work/x").isLeftOut, "a project already in .graphifyignore shows as left out")
+    let leftOutByHand = Arrangement(map: FolderMap(folders: abFixtureLabels()), graphs: nil, projects: abFixtureProjects(), leftOut: LeftOut(lines: [LeftOut.whole("work/x"), .init(project: "work/y", pattern: "/dist/")]))
+    check(leftOutByHand.placement(of: "work/x").isLeftOut, "a project that's on the list shows as left out")
+    check(!leftOutByHand.placement(of: "work/y").isLeftOut, "and one with a folder on the list doesn't")
 
     let before = arrangement
     check(arrangement.put(["personal/a"], in: .leftOut) == nil, "a project can be left out")
-    expectEqual(arrangement.placement["personal/a"], .leftOut(reason: "Left out"), "leaving one out saves a placement")
-    check(arrangement.ignoreChanges.add.contains("/personal/a/"), "a project left out gets its own ignore line")
+    expectEqual(arrangement.placement["personal/a"], .leftOut(reason: "Left out", from: "personal"), "leaving one out saves a placement, with where it was")
+    check(arrangement.leftOutChanges.add.contains(LeftOut.whole("personal/a")), "a project left out goes on the list")
     check(arrangement.changes(from: before).contains("a: Personal → Left out"), "the change is listed")
     check(arrangement.put(["personal/a"], in: .area("personal")) == nil && arrangement.placement["personal/a"] == nil, "putting it back where its label puts it saves nothing")
-    check(arrangement.ignoreChanges.remove.contains("/personal/a/"), "putting it back takes its ignore line away")
+    check(arrangement.leftOutChanges.remove.contains(LeftOut.whole("personal/a")), "putting it back takes it off")
 
     check(arrangement.put(["demo-app"], in: .area("personal")) == nil, "a left-out main folder can be brought into an area")
     check(arrangement.labels.first { $0.path == "demo-app" }?.isIncluded == true, "bringing it in switches its label on")
@@ -168,6 +172,9 @@ func arrangeAndBackupChecks() throws {
     let mapData = try JSONEncoder().encode(map)
     let decoded = try JSONDecoder().decode(FolderMap.self, from: mapData)
     expectEqual(decoded, map, "folders.json keeps placements and made areas")
+    let places: [String: Placement] = ["a/area": .area("work"), "a/out": .leftOut(reason: "Left out", from: "area-1"), "a/nobody": .leftOut(reason: "Reference")]
+    expectEqual(try JSONDecoder().decode([String: Placement].self, from: JSONEncoder().encode(places)), places, "and where a project that's left out was")
+    expectEqual(try JSONDecoder().decode([String: Placement].self, from: Data(#"{"a":"work","b":"left-out:Left out"}"#.utf8)), ["a": .area("work"), "b": .leftOut(reason: "Left out")], "what 0.11 saved is read")
     let olderMap = try JSONDecoder().decode(FolderMap.self, from: Data(#"{"version":1,"folders":[{"path":"work","purpose":"work","name":"","note":"","holdsProjects":true,"isIncluded":true}]}"#.utf8))
     check(olderMap.placement.isEmpty && olderMap.arrangedAreas.isEmpty && olderMap.folders.count == 1, "an older folders.json still loads")
     let plainText = String(decoding: try JSONEncoder().encode(FolderMap(folders: abFixtureLabels())), as: UTF8.self)
@@ -201,60 +208,6 @@ func arrangeAndBackupChecks() throws {
     expectEqual(workGraph?.backup.login, "work-me", "the new graph backs up to its account")
     check(byAccount.graph(ofProject: "playbook")?.id == workGraph?.id, "a whole area of one account moves as one")
 
-    // MARK: The graph split
-
-    let graphJSON = #"""
-    {"directed":false,"multigraph":false,"built_at_commit":"abc",
-     "graph":{"schema_version":2,"hyperedges":[{"id":"h1","nodes":["a1","a2","x1"]},{"id":"h2","nodes":["a1","x1"]}]},
-     "hyperedges":[{"id":"h1","nodes":["a1","a2","x1"]},{"id":"h2","nodes":["a1","x1"]}],
-     "nodes":[
-      {"id":"a1","label":"A one","source_file":"personal/a/one.ts","community":1,"weight":0.1},
-      {"id":"a2","label":"A two","source_file":"personal/a/two.ts","community":1},
-      {"id":"x1","label":"X one","source_file":"work/x/one.ts","community":2},
-      {"id":"lib","label":"react","source_file":"","community":3},
-      {"id":"far","label":"unlinked lib","community":3}
-     ],
-     "links":[
-      {"source":"a1","target":"a2","relation":"calls"},
-      {"source":"a1","target":"x1","relation":"references"},
-      {"source":"a2","target":"lib","relation":"imports"},
-      {"source":"x1","target":"x1","relation":"calls","source_file":"personal/a/one.ts"}
-     ]}
-    """#
-    let root = try JSONSerialization.jsonObject(with: Data(graphJSON.utf8)) as! [String: Any]
-    let groups: Set<String> = ["personal", "work"]
-    let parts = try GraphPartition.split(root) { SourcePath.project(of: $0, groups: groups) }
-    expectEqual(Set(parts.keys), ["personal/a.json", "work/x.json", "_links.json", "_unattributed.json", "_index.json"], "the graph splits into a file per project plus links, libraries and the rest")
-    let summary = try GraphPartition.verify(parts)
-    expectEqual(summary, try GraphPartition.summary(of: root), "the parts join back into exactly the graph")
-    let joined = try GraphPartition.join(parts)
-    expectEqual((joined["hyperedges"] as? [[String: Any]])?.count, 2, "hyperedges are kept")
-    expectEqual(((joined["graph"] as? [String: Any])?["hyperedges"] as? [[String: Any]])?.count, 2, "hyperedges inside graph are kept too")
-    expectEqual(joined["built_at_commit"] as? String, "abc", "graph-level fields are kept")
-    let linksText = String(decoding: parts["_links.json"]!, as: UTF8.self)
-    check(linksText.contains("\"target\":\"x1\"") && linksText.contains("\"target\":\"lib\""), "links between projects and to libraries go in _links.json")
-    check(String(decoding: parts["work/x.json"]!, as: UTF8.self).contains("\"source\":\"x1\",\"source_file\":\"personal/a/one.ts\""), "an edge goes by its nodes, not its source_file")
-    let again = try GraphPartition.split(root) { SourcePath.project(of: $0, groups: groups) }
-    check(again == parts, "splitting twice gives byte-identical files")
-    var tampered = parts
-    tampered["work/x.json"] = Data(#"{"nodes":[],"links":[]}"#.utf8)
-    check((try? GraphPartition.verify(tampered)) == nil, "a part that lost a node fails the check")
-    check(GraphPartition.fileName(for: "../../etc") == "etc.json", "a part's name can't climb out of graph/")
-
-    let personalCut = BackupContents.cut(root) { $0.hasPrefix("personal/") }
-    let cutIDs = Set((personalCut["nodes"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
-    expectEqual(cutIDs, ["a1", "a2", "lib"], "a cut keeps its projects and the libraries they link to")
-    expectEqual((personalCut["hyperedges"] as? [[String: Any]])?.count, 1, "a cut trims top-level hyperedges")
-    expectEqual(((personalCut["graph"] as? [String: Any])?["hyperedges"] as? [[String: Any]])?.count, 1, "a cut trims hyperedges inside graph too")
-
-    // The existing folder slices trim both copies of hyperedges now.
-    let sliceOut = abTemp("slices")
-    try abWrite(graphJSON, sliceOut.appendingPathComponent("graph.json"))
-    try FolderSlices.write(graph: sliceOut.appendingPathComponent("graph.json"), outDirectory: sliceOut, folders: ["work"])
-    let workSlice = try JSONSerialization.jsonObject(with: Data(contentsOf: FolderSlices.url(for: "work", outDirectory: sliceOut))) as? [String: Any]
-    expectEqual(((workSlice?["graph"] as? [String: Any])?["hyperedges"] as? [[String: Any]])?.count, 0, "a folder slice no longer carries other folders' hyperedges")
-    try? FileManager.default.removeItem(at: sliceOut)
-
     // MARK: Git rules
 
     let home = abTemp("home")
@@ -278,7 +231,7 @@ func arrangeAndBackupChecks() throws {
     try? FileManager.default.removeItem(at: home)
 
     expectEqual(GitAccounts.owner(ofRemote: "git@github-personal:MarcusLai07/lumen.git"), "MarcusLai07", "the owner is read through an SSH alias")
-    expectEqual(GitAccounts.owner(ofRemote: "https://github.com/CTG-Business/project-scm.git"), "CTG-Business", "the owner is read from HTTPS")
+    expectEqual(GitAccounts.owner(ofRemote: "https://github.com/Acme-Works/stock-room.git"), "Acme-Works", "the owner is read from HTTPS")
     expectEqual(GitAccounts.owner(ofRemote: "ssh://git@github.com/a/b.git"), "a", "the owner is read from an ssh:// URL")
     let fakeRules = GitRules(global: GitIdentity(name: "Work Me", email: "work@example.com"), rules: [GitRule(folder: "/r/personal/", configFile: "/h/.gitconfig-home", identity: GitIdentity(name: "Home Me", email: "home@example.com"))])
     let remotes = ["/r/personal/a": "git@github-personal:home-me/a.git", "/r/personal/b": "https://github.com/home-me/b.git", "/r/work/x": "git@github-work:some-org/x.git", "/r/work/y": "https://github.com/work-me/y.git"]
@@ -289,135 +242,4 @@ func arrangeAndBackupChecks() throws {
     expectEqual(accounts.identity(forLogin: "home-me")?.email, "home@example.com", "a backup to the personal login signs as the personal identity")
     expectEqual(accounts.identity(forLogin: "work-me")?.email, "work@example.com", "a backup to the other login signs with the global identity")
     expectEqual(accounts.login(for: "/r/personal/a"), "home-me", "a path's login follows its rule")
-
-    // MARK: What a backup holds
-
-    let out = abTemp("graphify-out")
-    try abWrite(graphJSON, out.appendingPathComponent("graph.json"))
-    try abWrite(#"{"personal/a/one.ts":{"ast_hash":"1"},"work/x/one.ts":{"ast_hash":"2"},".claude/settings.json":{"ast_hash":"3"}}"#, out.appendingPathComponent("manifest.json"))
-    try abWrite(#"{"nodes":[{"id":"a1","source_file":"personal/a/one.ts"}]}"#, out.appendingPathComponent("cache/semantic/v1/aaa.json"))
-    try abWrite(#"{"nodes":[{"id":"x1","source_file":"work/x/one.ts"}]}"#, out.appendingPathComponent("cache/semantic/v1/xxx.json"))
-    try abWrite(#"{"1":"Personal A","2":"Work X","3":"Libraries"}"#, out.appendingPathComponent(".graphify_labels.json"))
-    try abWrite(#"{"1":"sigA","2":"sigX","3":"sigL"}"#, out.appendingPathComponent(".graphify_labels.json.sig"))
-    try abWrite("""
-    {"id":"r1","op":"hide_node","node":"x1"}
-    {"id":"r2","op":"hide_path","glob":"personal/a/generated/**"}
-    {"id":"r3","op":"hide_path","glob":"**/dist/**"}
-    {"id":"r4","op":"revoke","rule":"r1"}
-    """, out.appendingPathComponent("curation.jsonl"))
-    try abWrite("# Guide listing work/x\n", out.appendingPathComponent(AgentGuide.fileName))
-    try abWrite("# Playbook\n", out.appendingPathComponent(PlaybookFile.markdownName))
-    try abWrite("{}", out.appendingPathComponent(PlaybookFile.jsonName))
-    try abWrite("<html></html>", out.appendingPathComponent("graph.html"))
-    try abWrite("# Report\n", out.appendingPathComponent("GRAPH_REPORT.md"))
-    try abWrite("{}", out.appendingPathComponent("2026-11-12/graph.json"))
-    try abWrite("{}", out.appendingPathComponent("cache/ast/v1/a.json"))
-    let backupLabels = [FolderLabel(path: "personal", purpose: .personal, holdsProjects: true), FolderLabel(path: "work", purpose: .work, holdsProjects: true)]
-    let backupProjects = [ArrangeProject(path: "personal/a", nodes: 2), ArrangeProject(path: "work/x", nodes: 1)]
-    var single = Arrangement(labels: backupLabels, projects: backupProjects)
-    let whole = try BackupContents.build(graphID: single.graphs[0].id, arrangement: single, outDirectory: out)
-    check(whole.files.keys.contains("graph/personal/a.json") && whole.files.keys.contains("graph/work/x.json"), "one graph's backup holds every project")
-    check(whole.files.keys.contains(AgentGuide.fileName) && whole.files.keys.contains("graph.html") && whole.files.keys.contains(PlaybookFile.markdownName), "one graph's backup holds the guide, the map and the playbook")
-    check(!whole.files.keys.contains { $0.hasPrefix("2026-") || $0.hasPrefix("cache/ast") || $0 == "graph.json" }, "dated copies, the parse cache and the raw graph stay on this Mac")
-    check(whole.items.contains { $0.id == "stays-dated" && $0.files == 1 }, "dated copies are listed under Stays")
-    expectEqual(whole.files.keys.filter { $0.hasPrefix("cache/semantic/") }.count, 2, "AI-extracted meaning is saved")
-
-    single.put(["work/x"], in: .leftOut)
-    let withoutWork = try BackupContents.build(graphID: single.graphs[0].id, arrangement: single, outDirectory: out)
-    check(!withoutWork.files.keys.contains("graph/work/x.json"), "a left-out project isn't in the backup")
-    check(!String(decoding: withoutWork.files["manifest.json"] ?? Data(), as: UTF8.self).contains("work/x"), "nor in its rebuild index")
-
-    var split = Arrangement(labels: backupLabels, projects: backupProjects)
-    split.splitByAccount(split.graphs[0].id) { $0.hasPrefix("personal/") ? "home-me" : "work-me" }
-    guard let personal = split.graph(ofProject: "personal/a"), let work = split.graph(ofProject: "work/x") else {
-        check(false, "splitting by account gives two graphs")
-        return
-    }
-    let personalBundle = try BackupContents.build(graphID: personal.id, arrangement: split, outDirectory: out)
-    let workBundle = try BackupContents.build(graphID: work.id, arrangement: split, outDirectory: out)
-    let personalText = personalBundle.files.filter { $0.key != BackupContents.joinScriptName }.values.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n")
-    check(!personalText.contains("work/x") && !personalText.contains("Work X") && !personalText.contains("sigX"), "nothing from the work graph is in the personal backup")
-    check(!personalBundle.files.keys.contains("cache/semantic/v1/xxx.json") && personalBundle.files.keys.contains("cache/semantic/v1/aaa.json"), "each backup carries only its own AI-extracted meaning")
-    check(String(decoding: personalBundle.files["curation.jsonl"] ?? Data(), as: UTF8.self).contains("r2") && String(decoding: personalBundle.files["curation.jsonl"] ?? Data(), as: UTF8.self).contains("r3"), "rules for its paths and rules for everywhere come along")
-    check(!String(decoding: personalBundle.files["curation.jsonl"] ?? Data(), as: UTF8.self).contains("r4"), "a revoke follows the rule it undoes")
-    check(String(decoding: workBundle.files["curation.jsonl"] ?? Data(), as: UTF8.self).contains("r4"), "and goes with that rule's graph")
-    check(!personalBundle.files.keys.contains(AgentGuide.fileName) && !personalBundle.files.keys.contains("graph.html"), "whole-graph pages stay out of separate backups")
-    let homeBundle = split.graphs.first(where: \.isHome)?.id == personal.id ? personalBundle : workBundle
-    let otherBundle = homeBundle.graphID == personal.id ? workBundle : personalBundle
-    check(homeBundle.files.keys.contains(PlaybookFile.markdownName) && !otherBundle.files.keys.contains(PlaybookFile.markdownName), "only the home backup carries the playbook")
-    check(String(decoding: personalBundle.files[".graphify_labels.json"] ?? Data(), as: UTF8.self).contains("Libraries"), "a library community both graphs use is named in both")
-
-    // MARK: Backing up to a repo
-
-    let store = abTemp("backups")
-    let bare = abTemp("remote").appendingPathComponent("kb.git")
-    try abGit(["init", "--quiet", "--bare", "-b", "main", bare.path], in: store)
-    var target = Arrangement(labels: backupLabels, projects: backupProjects)
-    target.setBackup(BackupPlan(destination: .github, login: "home-me", repo: "machine-wide-kb", when: .manual), forGraph: target.graphs[0].id)
-    let graph = target.graphs[0]
-    let me = GitIdentity(name: "Home Me", email: "home@example.com")
-    let first = try BackupRunner.run(bundle: try BackupContents.build(graphID: graph.id, arrangement: target, outDirectory: out), graph: graph, identity: me, message: "First backup", store: store, remote: bare.path, createRepo: false)
-    check(first.commit != nil && first.pushed, "the first backup commits and pushes")
-    expectEqual(try abGit(["--git-dir", bare.path, "log", "-1", "--format=%an <%ae>", "main"], in: store).output.trimmingCharacters(in: .whitespacesAndNewlines), "Home Me <home@example.com>", "the commit is signed as the account's identity")
-    let tree = Set(try abGit(["--git-dir", bare.path, "ls-tree", "-r", "--name-only", "main"], in: store).output.split(separator: "\n").map(String.init))
-    check(tree.contains("graph/_index.json") && tree.contains(BackupContents.readmeName) && !tree.contains("graph.json"), "the remote holds the parts and the README, not the raw graph")
-    let mirrorAfterFirst = BackupStore.mirror(for: graph.backup, graph: graph, in: store)
-    let unchangedLines = BackupDiff.lines(bundle: try BackupContents.build(graphID: graph.id, arrangement: target, outDirectory: out), mirror: mirrorAfterFirst)
-    check(unchangedLines.isEmpty, "Review shows nothing to change right after a backup")
-    var preview = target
-    preview.put(["work/x"], in: .leftOut)
-    let previewLines = BackupDiff.lines(bundle: try BackupContents.build(graphID: graph.id, arrangement: preview, outDirectory: out), mirror: mirrorAfterFirst)
-    check(previewLines.contains { $0.path == "graph/" && $0.detail.contains("removed") }, "Review shows a left-out project's files being removed")
-    let repeated = try BackupRunner.run(bundle: try BackupContents.build(graphID: graph.id, arrangement: target, outDirectory: out), graph: graph, identity: me, message: "Again", store: store, remote: bare.path, createRepo: false)
-    check(repeated.commit == nil && !repeated.pushed, "backing up again with no changes commits nothing")
-    target.put(["work/x"], in: .leftOut)
-    _ = try BackupRunner.run(bundle: try BackupContents.build(graphID: graph.id, arrangement: target, outDirectory: out), graph: target.graphs[0], identity: me, message: "Without work", store: store, remote: bare.path, createRepo: false)
-    let treeAfter = try abGit(["--git-dir", bare.path, "ls-tree", "-r", "--name-only", "main"], in: store).output
-    check(!treeAfter.contains("graph/work/x.json"), "a project left out disappears from the backup")
-    check(BackupStore.records(in: store)[graph.id]?.lastSuccess != nil, "the last backup is recorded")
-
-    // A commit pushed from elsewhere is taken in; split histories stop the backup.
-    let elsewhere = abTemp("elsewhere")
-    try abGit(["clone", "--quiet", bare.path, elsewhere.appendingPathComponent("kb").path], in: elsewhere)
-    try abWrite("note\n", elsewhere.appendingPathComponent("kb/NOTE.md"))
-    try abGit(["add", "-A"], in: elsewhere.appendingPathComponent("kb"))
-    try abGit(["commit", "--quiet", "-m", "From another Mac"], in: elsewhere.appendingPathComponent("kb"))
-    try abGit(["push", "--quiet", "origin", "main"], in: elsewhere.appendingPathComponent("kb"))
-    target.put(["work/x"], in: .area("work"))
-    let caughtUp = try BackupRunner.run(bundle: try BackupContents.build(graphID: graph.id, arrangement: target, outDirectory: out), graph: target.graphs[0], identity: me, message: "After another Mac", store: store, remote: bare.path, createRepo: false)
-    check(caughtUp.pushed, "a commit pushed from elsewhere is taken in first, then the backup goes on top")
-    let mirror = BackupStore.mirror(for: target.graphs[0].backup, graph: target.graphs[0], in: store)
-    try abWrite("local\n", mirror.appendingPathComponent("LOCAL.md"))
-    try abGit(["add", "-A"], in: mirror)
-    try abGit(["commit", "--quiet", "-m", "Only on this Mac"], in: mirror)
-    try abWrite("other\n", elsewhere.appendingPathComponent("kb/OTHER.md"))
-    try abGit(["pull", "--quiet", "--ff-only"], in: elsewhere.appendingPathComponent("kb"))
-    try abGit(["add", "-A"], in: elsewhere.appendingPathComponent("kb"))
-    try abGit(["commit", "--quiet", "-m", "Split from this Mac"], in: elsewhere.appendingPathComponent("kb"))
-    try abGit(["push", "--quiet", "origin", "main"], in: elsewhere.appendingPathComponent("kb"))
-    let remoteHead = try abGit(["--git-dir", bare.path, "rev-parse", "main"], in: store).output
-    check((try? BackupRunner.run(bundle: try BackupContents.build(graphID: graph.id, arrangement: target, outDirectory: out), graph: target.graphs[0], identity: me, message: "Diverged", store: store, remote: bare.path, createRepo: false)) == nil, "split histories stop the backup")
-    expectEqual(try abGit(["--git-dir", bare.path, "rev-parse", "main"], in: store).output, remoteHead, "and nothing is pushed over the other Mac's work")
-    check(BackupStore.records(in: store)[graph.id]?.lastError != nil, "the failure is recorded")
-
-    // A bundle whose graph parts don't join up is never committed.
-    let freshStore = abTemp("backups-fresh")
-    let freshBare = abTemp("remote-fresh").appendingPathComponent("kb.git")
-    try abGit(["init", "--quiet", "--bare", "-b", "main", freshBare.path], in: freshStore)
-    let good = try BackupContents.build(graphID: graph.id, arrangement: target, outDirectory: out)
-    var broken = good.files
-    broken["graph/personal/a.json"] = Data(#"{"nodes":[],"links":[]}"#.utf8)
-    let brokenBundle = BackupBundle(graphID: good.graphID, files: broken, items: good.items, summary: good.summary, projects: good.projects)
-    check((try? BackupRunner.run(bundle: brokenBundle, graph: target.graphs[0], identity: me, message: "Broken", store: freshStore, remote: freshBare.path, createRepo: false)) == nil, "a failed join check blocks the commit")
-    let freshHead = try abGit(["--git-dir", freshBare.path, "rev-parse", "--verify", "--quiet", "main"], in: freshStore)
-    check(freshHead.status != 0, "nothing reached the remote")
-
-    var local = Arrangement(labels: backupLabels, projects: backupProjects)
-    local.setBackup(BackupPlan(destination: .local), forGraph: local.graphs[0].id)
-    let localOutcome = try BackupRunner.run(bundle: try BackupContents.build(graphID: local.graphs[0].id, arrangement: local, outDirectory: out), graph: local.graphs[0], identity: me, message: "Local", store: freshStore)
-    check(localOutcome.commit != nil && !localOutcome.pushed, "a this-Mac-only backup commits without pushing")
-
-    for folder in [out, store, bare.deletingLastPathComponent(), elsewhere, freshStore, freshBare.deletingLastPathComponent()] {
-        try? FileManager.default.removeItem(at: folder)
-    }
 }

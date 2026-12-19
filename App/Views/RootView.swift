@@ -26,7 +26,7 @@ struct RootView: View {
 
         ZStack {
             CanvasBackdrop().ignoresSafeArea()
-            // A new install connects a model before anything else. The graph opens behind it.
+            // Without codegraph, or with files still to move, that comes first. The map opens behind it.
             if model.firstRunOpen {
                 FirstRunView()
             } else {
@@ -54,6 +54,14 @@ struct RootView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .alert("Changed in the Old Folder", isPresented: Binding(
+            get: { !model.changedInOldFolder.isEmpty && !model.firstRunOpen },
+            set: { if !$0 { model.closeOldFolderNotice() } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(MoveWords.changedInOldFolder(model.changedInOldFolder, old: AgentGuide.abbreviate(model.oldFolder.path), new: AgentGuide.abbreviate(model.outDirectory.path)))
+        }
     }
 
     private func route(_ request: AppRouter.Request?) {
@@ -72,19 +80,26 @@ struct RootView: View {
     @ViewBuilder
     private var content: some View {
         switch model.state {
-        case .loading(let phase):
-            VStack(spacing: 12) {
-                ProgressView().controlSize(.large)
-                Text(phase.rawValue).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .loading:
+            ProgressView()
+                .controlSize(.large)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready(let snapshot):
             // Each graph gets a fresh stage, so a position in the old graph doesn't carry over.
             GraphView(snapshot: snapshot, panel: $panel, isChoosingFolder: $isChoosingFolder)
                 .id(model.outDirectory)
+        case .nothingMapped:
+            ContentUnavailableView {
+                Label("Map Your Code", systemImage: "point.3.connected.trianglepath.dotted")
+            } description: {
+                Text("Choose the folder your projects are in, or a single repo. Graphitree makes a folder called \(DataFolder.name) in it, for your Playbook and what you decide. Each project's index goes in the project, kept out of git.")
+            } actions: {
+                Button("Choose a Folder to Map…") { isChoosingFolder = true }
+                    .buttonStyle(GoldButtonStyle())
+            }
         case .failed(let message):
             ContentUnavailableView {
-                Label("Couldn't Open the Graph", systemImage: "exclamationmark.triangle")
+                Label("Couldn't Open the Map", systemImage: "exclamationmark.triangle")
             } description: {
                 Text(message)
             } actions: {
@@ -108,10 +123,24 @@ struct PanelContent: View {
             TriageView(detector: detector, findings: snapshot.findings[detector] ?? [])
                 .id(detector)
         case .build:
-            BuildView(snapshot: snapshot, openModels: { open(.agents) }, openPlaybook: { open(.playbook) }, openFolders: { open(.folders($0)) })
+            BuildView(
+                status: BuildView.Status(
+                    projects: model.projects, refreshing: model.refreshing, count: model.refreshCount, problem: model.refreshError,
+                    needsCodegraph: model.codegraph != .ready, needsMove: model.folderToMove != nil, leftOut: model.leftOut()
+                ),
+                snapshot: snapshot,
+                actions: BuildView.Actions(
+                    refresh: { project, rebuild in
+                        if let project { model.refresh(project, rebuild: rebuild) } else { model.refreshAll(rebuild: rebuild) }
+                    },
+                    stop: { model.stopRefreshing() },
+                    setUp: { model.setUp() },
+                    putBack: { await model.putBack($0) }
+                )
+            )
         case .folders(let start):
             // A link to another tab while Folders is open starts it afresh on that tab.
-            FoldersView(openBuild: { open(.build) }, start: start)
+            FoldersView(start: start)
                 .id(start)
         case .agents:
             AgentsView()

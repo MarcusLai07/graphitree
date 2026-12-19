@@ -92,7 +92,7 @@ struct InsightsView: View {
     @ViewBuilder
     private func emptyQuestions(_ insights: UsageInsights) -> some View {
         if !insights.emptyQuestions.isEmpty {
-            section("Questions that found nothing", "The graph may be missing what these ask about: check what Folders leaves out, or read docs in Build.") {
+            section("Questions that found nothing", "The index may be missing what these ask about: Build lists what's left out. It holds code, not documents.") {
                 ForEach(insights.emptyQuestions, id: \.self) { question in
                     Text("“\(question)”").font(.callout).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
                 }

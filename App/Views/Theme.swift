@@ -182,7 +182,7 @@ private struct ShowOnMapKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// Closes the panel and shows a project, community, file or symbol on the map. Nil where
+    /// Closes the panel and shows a project, folder, file or item on the map. Nil where
     /// there's no map, such as in screenshots.
     var showOnMap: ((OutlineItem.Kind) -> Void)? {
         get { self[ShowOnMapKey.self] }

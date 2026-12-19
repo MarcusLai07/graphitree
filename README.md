@@ -1,12 +1,12 @@
 # Graphitree
 
-A native macOS app to see, sort out and clean up [graphify](https://github.com/Graphify-Labs/graphify) knowledge graphs.
+A native macOS app that maps the code in all your projects, answers your AI tools' questions about it, and keeps the Playbook and workflow they follow.
 
-Built on [graphify](https://github.com/Graphify-Labs/graphify) by Graphify Labs, and installed with [uv](https://github.com/astral-sh/uv) by Astral. Please support them. See [Credits](#credits).
+It reads your code with [codegraph](https://github.com/colbymchenry/codegraph) by Colby Mchenry. See [Credits](#credits).
 
 ## Install
 
-Graphitree runs on macOS 15 or later, on Apple silicon or Intel. It shows the knowledge graphs [graphify](https://github.com/Graphify-Labs/graphify) makes of your code, and it installs graphify for you if you don't have it.
+Graphitree runs on macOS 15 or later, on Apple silicon or Intel. The first time you open it, it asks to download codegraph, the program that reads your code (60 MB, about 300 MB unpacked).
 
 ### Download
 
@@ -14,7 +14,7 @@ Graphitree runs on macOS 15 or later, on Apple silicon or Intel. It shows the kn
 2. Open it and drag **Graphitree** onto **Applications**. Open Graphitree from Applications, not from the disk image or Downloads: macOS runs a copy opened there from a temporary place, and the `graphitree` command and AI tool settings it sets up would point there.
 3. Open Graphitree. The first time, macOS stops it and says Apple couldn't verify it's free of malware. That's because Graphitree is signed with its developer's free Apple account, which can't have Apple notarize it. Click **Done**, not Move to Trash.
 4. Open **System Settings › Privacy & Security** and scroll down to **Security**. Next to "“Graphitree.app” was blocked to protect your Mac", click **Open Anyway**, confirm, and enter your login password. The button stays for about an hour after step 3. If it's gone, open Graphitree again.
-5. Graphitree walks you through the rest. If graphify isn't installed, it offers **Install graphify**. That puts uv, Astral's tool for Python apps, and graphify in `~/.local/bin` in a minute or two, without changing your shell settings. Then you connect an AI model and choose folders, and it builds your map.
+5. Graphitree walks you through the rest. First it offers to install codegraph. **Install** downloads one version from codegraph's releases on GitHub, checks it, and keeps it in Graphitree's own folder. Your shell and your AI tools aren't changed, and a codegraph you installed yourself is never used or changed. Then you choose the folder your projects are in, and it indexes them.
 
 From then on it opens normally.
 
@@ -24,15 +24,11 @@ Instead of steps 3 and 4 you can run this in Terminal. It removes the mark macOS
 xattr -dr com.apple.quarantine /Applications/Graphitree.app
 ```
 
-To install graphify yourself instead of in step 5, run these in Terminal, then come back to Graphitree:
+### Coming from 0.11 or earlier
 
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
+Those versions showed graphs made by graphify, and kept Graphitree's own files in graphify's folder, `graphify-out/`. The first time you open a newer one, it installs codegraph, then copies your Playbook, folder labels, separate graphs, cleanup decisions, left-out folders and served workflow to a folder of its own beside it, `graphitree-data/`. It lists what moved and anything that couldn't, and shows each change to your AI tools' settings before making it.
 
-```bash
-~/.local/bin/uv tool install graphifyy
-```
+The old folder stays as it is until you delete it. graphify stays too, and the last step says how to remove it. codegraph reads code only, so documents, images and AI memory notes are no longer on the map. The files themselves aren't touched.
 
 ### Updates
 
@@ -48,9 +44,10 @@ It removes:
 - The `graphitree` command link, the background job, and the open-at-login job.
 - Its AI keys and its own sign-in to Claude in the Keychain. These can't be put back. Claude Code's sign-in stays.
 - Its Privacy & Security permissions. macOS doesn't let it reset the `graphitree` command's own Documents access, which the background job asks for, so if you turned that job on, check System Settings › Privacy & Security › Files & Folders afterwards.
-- The app, its settings, Application Support folder, the folder it shares with its widgets and the widgets' own sandbox folder, caches and logs, and the backup copies it made of other tools' files. All of these go to the Trash.
+- Each project's index (`.graphitree/`), worktrees' included, and any `codegraph.json` Graphitree wrote. These are deleted rather than moved to the Trash, since they can be made again from your code.
+- The app, its copy of codegraph, its settings, Application Support folder, the folder it shares with its widgets and the widgets' own sandbox folder, caches and logs, and the backup copies it made of other tools' files. All of these go to the Trash.
 
-It keeps your graph folder with your Playbook, graphify, and any Playbook lines in your repos, which are part of each repo. If Graphitree installed graphify for you, the list says so. `uv tool uninstall graphifyy` removes it. `Shared/Uninstall.swift` has the full list.
+It keeps `graphitree-data/`, with your Playbook and decisions, and any Playbook lines in your repos, which are part of each repo. If an earlier Graphitree installed graphify for you, that stays too, and the list says how to remove it. `Shared/Uninstall.swift` has the full list.
 
 A downloaded copy is removed from wherever it is, Downloads included. The disk image you downloaded stays, so delete it yourself.
 
@@ -58,11 +55,12 @@ A downloaded copy is removed from wherever it is, Downloads included. The disk i
 
 | File | Owner | Notes |
 |---|---|---|
-| `graphify-out/graph.json` | graphify | Read only. The rebuild screen asks graphify to rewrite it. |
-| `graphify-out/curation.jsonl` | You, through the app | Append-only decisions. Undo adds a `revoke` line. |
-| `graphify-out/graph.clean.json` | Derived | `graph.json` with the rules applied. Gitignored. |
-| `.graphifyignore` | You | Only changed by "Add to .graphifyignore", after confirming. |
-| `~/Library/Application Support/Graphitree/Indexes` | The app | Disposable SQLite indexes. |
+| `.graphitree/` in each project and worktree | codegraph, for Graphitree | The project's index. Kept out of git. It's brought up to date before each answer about that project, and removed when you leave the project out. |
+| `codegraph.json` in a project | The app | Only where codegraph would otherwise index something you left out. Kept out of git by a line in `.git/info/exclude`. One of your own is never changed. |
+| `graphitree-data/` beside your projects | You, through the app | Your Playbook (`playbook.json`, `PLAYBOOK.md`), folder labels, separate graphs, what's left out, and the guide your AI tools read. |
+| `graphitree-data/curation.jsonl` | You, through the app | Append-only cleanup decisions. Undo adds a `revoke` line. |
+| `~/Library/Application Support/Graphitree/codegraph` | The app | Its copy of codegraph. |
+| `~/Library/Application Support/Graphitree/Indexes` | The app | One index read from all the projects' own, for the map and for questions across projects. Disposable. |
 | `~/.claude/projects`, `~/Library/Application Support/Claude/local-agent-mode-sessions` | Claude Code, Claude Desktop | Read only, by the Usage page, to count Claude Code's calls on this Mac. |
 | `~/.codex/sessions`, `~/.codex/archived_sessions` | Codex | Read only, by the Usage page, for Codex's calls and its plan's limits. Compressed logs (`.jsonl.zst`) are read with Homebrew's `zstd` when it's installed. |
 | `~/.gemini/tmp`, `~/.cache/.gemini/tmp`, `~/.gemini/projects.json` | Gemini CLI | Read only, by the Usage page, for Gemini CLI's calls, while AI Models lists it under Connected. |
@@ -76,15 +74,13 @@ A downloaded copy is removed from wherever it is, Downloads included. The disk i
 | `~/Library/Application Support/Graphitree/ClaudeUsage` | The app | The last plan reading, a reading every 5 minutes while the app runs (`usage-history.jsonl`), and a disposable transcript cache. |
 | `~/Library/Group Containers/<team>.com.marcuslai.Graphitree/widget-feed.json` | The app | The latest readings, for the desktop widgets, rewritten after each reading. The widgets only read it. |
 | `~/Library/LaunchAgents/com.marcuslai.Graphitree.menubar.plist` | The app | Only with Open at login on. Starts Graphitree in the menu bar when you log in. |
-| `~/.claude/projects/*/memory/*.md` | Claude Code | Read only, and only with AI memory on in Build. The notes Claude Code keeps from past sessions in each project. |
-| `graphify-out/served/skills/` | The app | Only once the workflow is served to a repo. The Playbook skills its stations name, rewritten when the Playbook or the workflow is saved. Served repos link here. |
-| `graphify-out/workflow-serving.json` | The app | Which repos the workflow is served to, with the station each repo's own skills cover, and the links, notice and exclude lines Graphitree added. |
+| `graphitree-data/served/skills/` | The app | Only once the workflow is served to a repo. The Playbook skills its stations name, rewritten when the Playbook or the workflow is saved. Served repos link here. |
+| `graphitree-data/workflow-serving.json` | The app | Which repos the workflow is served to, with the station each repo's own skills cover, and the links, notice and exclude lines Graphitree added. |
 | A served repo's `.agents/skills/`, `.claude/skills/`, `AGENTS.md` or `CLAUDE.md`, and `.git/info/exclude` | The app, then you | Only when you serve the workflow to that repo. Links to served skills, a notice written once, and exclude lines for the links. Stop Serving takes them away. Graphitree commits and pushes the notice only when you choose it, and only that file. |
-| `ai-memory/` under the graph's folder | The app | Only with AI memory on. A copy of those notes, laid out by project, where graphify's docs pass reads them. Notes from folders left out of the graph aren't copied. Rewritten when the notes change and before each rebuild, and removed when you turn it off. Files without Graphitree's first line are never touched. |
 
-To query the cleaned graph: `graphify query "<question>" --graph graphify-out/graph.clean.json`
+From a terminal, `graphitree ask "<question>"` answers about the project you're in, and `graphitree affected "<name>"` says where something is used. Your AI tools ask the same things with that command or Graphitree's MCP server. In a git worktree the answer is about the worktree. In a folder that holds projects, such as `work/`, it's names and places across those, and anywhere else across all of them, with your cleanup decisions applied.
 
-Ask the graph runs that same `graphify query` on `graph.json`, and on `graph.clean.json` when it's up to date. It sets `GRAPHIFY_QUERY_LOG_DISABLE=1`, so Graphitree's questions don't land in graphify's query log.
+codegraph runs with its tracking, update check, background process and file watcher off. Your code stays on this Mac. Parts of it reach an AI model only when a tool of yours asks for them.
 
 ## Playbook lab
 
@@ -116,10 +112,10 @@ It has five tabs, and opens on the one you used last:
 Import, Export and Reset are in the menu at the top.
 
 - **By hand:** click a station to rename it, change its job, gate and steps, move it, add one beside it, or remove it. Removing a station also removes its ways in and paths back, after you confirm. Ways in, paths back and routes are edited in Routes.
-- **By prompt:** say what to change in **Change the workflow**. The model Build uses (Claude Code, an API key or a model on this Mac) sends back the whole workflow with the change. You see what changes and the new line before choosing Apply or Discard, and Undo works until you close Workflow. Claude Code runs with no tools for this.
+- **By prompt:** say what to change in **Change the workflow**. The model that answers your chats in AI Models (Claude Code, an API key or a model on this Mac) sends back the whole workflow with the change. You see what changes and the new line before choosing Apply or Discard, and Undo works until you close Workflow. Claude Code runs with no tools for this.
 - **Skills:** two ready prompts with your workflow written in. **Use skills as they are** finds skills for your stations and installs the ones you pick without changing them. **Make skills your own** saves the original, tests before and after, and records every cut. Copy one into your AI tool, or use **Start in Terminal…** to pick a folder and open Claude Code there. The prompt goes through a temporary file, which is removed when Claude Code exits. Either prompt ends by asking whether your workflow should change, as a request you paste into Change the workflow. **Add Skills from a Folder…** brings the finished skills back: pick a skill's folder, a folder of skills, a repo, or a plugin or bundle of plugins (`skills/`, `plugins/<plugin>/skills/`), read each one, pick the station it's for (or **Suggest Stations**), and they go into Playbook › Skills with their other text files, on their stations, in one save. A skill the Playbook already has stays unless you replace it.
 
-The workflow is kept in the graph's `playbook.json` as `workflow`, so it's backed up with the playbook. Until you change it, nothing is written and you get Graphitree's current default. **Reset…** puts the default back.
+The workflow is kept in `playbook.json` as `workflow`, so it's backed up with the playbook. Until you change it, nothing is written and you get Graphitree's current default. **Reset…** puts the default back.
 
 ### Import and Export
 
@@ -165,7 +161,7 @@ The switch in **Team**, also at the top of **Repos**, says how work runs. **One 
 A station can name skills from Playbook › Skills, and so can **For all work**, for skills that belong to no one station, such as house rules. **Serve Repos…** in the Repos tab makes repos follow the workflow without copying skill files in. Tick the ones you want, or **Select All** for every repo that's only yours, and pick how they run. If one can't be served, the rest still are, and it says why.
 
 - A repo's own skills come first. **Change Stations…** in its ⋯ menu says which station each one covers, or **Suggest Stations** asks your AI model and you check its picks. Graphitree's skills for those stations stay out.
-- Stations its own skills leave empty get Graphitree's skills as links: `.agents/skills/<name>` for every tool, and `.claude/skills/<name>` for Claude Code, which doesn't read `.agents/skills` yet. The links point at `graphify-out/served/skills/`, which Graphitree rewrites from the Playbook, so a change there reaches every served repo. Nothing is linked over a file or skill already there, and drafts aren't served.
+- Stations its own skills leave empty get Graphitree's skills as links: `.agents/skills/<name>` for every tool, and `.claude/skills/<name>` for Claude Code, which doesn't read `.agents/skills` yet. The links point at `graphitree-data/served/skills/`, which Graphitree rewrites from the Playbook, so a change there reaches every served repo. Nothing is linked over a file or skill already there, and drafts aren't served.
 - The links are listed in the repo's `.git/info/exclude`, so git doesn't see them.
 - A notice is written once into `AGENTS.md`, or into `CLAUDE.md` when that's the only one. It tells AI tools to run `graphitree workflow` or call the MCP tool `get_workflow`, which always answer with the workflow as it is now. Inside a served repo they also say which of its own skills to use where. A repo with no agent file gets a new `AGENTS.md`.
 - Claude Code starts a new worktree from what's on the remote, so a session there sees the notice only once it's committed and pushed. **Commit the notice and push it** does that as you serve, and each repo's line says first what will happen there. **Commit and Push…** does it later. Only the notice's file goes in the commit, and your other changes stay as they are. Graphitree never forces a push, pulls or merges. It doesn't commit on a branch other than main, and doesn't push when commits of yours are waiting on main, since they would go too.
@@ -229,21 +225,15 @@ The Usage page's **Menu Bar & Alerts** button sets these up.
 
 ## Credits
 
+### codegraph
+
+[codegraph](https://github.com/colbymchenry/codegraph) by Colby Mchenry, under the MIT License, reads your code. Every index, and so every map and answer in Graphitree, starts with it. If Graphitree is useful to you, please star [colbymchenry/codegraph](https://github.com/colbymchenry/codegraph) on GitHub.
+
 ### graphify
 
-Graphitree exists because of [graphify](https://github.com/Graphify-Labs/graphify) by Graphify Labs. graphify does the hard part: it reads your code, docs and configs and turns them into the knowledge graph that Graphitree shows, cleans up and backs up. Every map in Graphitree is graphify's work.
+Graphitree began as a viewer for the knowledge graphs [graphify](https://github.com/Graphify-Labs/graphify) by Graphify Labs makes, and used them up to 0.11.
 
-If Graphitree is useful to you, please support graphify:
-
-- Star [Graphify-Labs/graphify](https://github.com/Graphify-Labs/graphify) on GitHub.
-- Sponsor its creator through [GitHub Sponsors](https://github.com/sponsors/safishamsi).
-- Join its [Discord](https://discord.gg/graphify) or [Discussions](https://github.com/Graphify-Labs/graphify/discussions), or [contribute](https://github.com/Graphify-Labs/graphify/blob/v8/CONTRIBUTING.md).
-
-graphify is a trademark of Graphify Labs. Graphitree is an independent app, not affiliated with or endorsed by them.
-
-### uv, by Astral
-
-[uv](https://github.com/astral-sh/uv) is how Graphitree installs graphify for you, with the Python it runs on, in a minute and without touching the rest of your Mac. Astral builds it, and much of today's Python tooling, in the open. Support their work by starring [astral-sh/uv](https://github.com/astral-sh/uv) and seeing what else they make at [astral.sh](https://astral.sh).
+Graphitree is an independent app, not affiliated with or endorsed by either project. graphify is a trademark of Graphify Labs.
 
 ### Everything else
 
@@ -305,15 +295,15 @@ On another Mac, import it with `-f` in place of `-x`, or pass the file to `relea
 Scripts/test.sh
 ```
 
-These compare the app against independent Python calculations:
+The checks use made-up repos and a stand-in for codegraph. To run the real one on made-up repos too, which takes a few minutes:
 
 ```bash
-Scripts/test.sh --real <graphify-out> > actual.json
-python3 -I Scripts/verify_audit.py <graphify-out> actual.json
-python3 -I Scripts/verify_clean.py <graphify-out>
+Scripts/test.sh --codegraph ~/Library/Application\ Support/Graphitree/codegraph/1.6.7/bin/codegraph
 ```
 
-`verify_clean.py` needs a `graph.clean.json` and `curation.jsonl` in that folder.
+Do that before a release that changes codegraph's version (`Shared/Codegraph/CodegraphSetup.swift`). Graphitree reads codegraph's database, and the stand-in can't notice a new layout.
+
+`Scripts/shot.sh <panel> out.png` draws a screen without opening a window. Pictures come from a made-up home folder, which it makes the first time, so none can show your projects or settings. `Scripts/test.sh --made-up <folder>` makes one somewhere else, and `MADE_UP_HOME=<folder>` tells `shot.sh` to use it.
 
 ### Graph pane
 
@@ -344,6 +334,6 @@ cd playground && npm install && npm run build:app
 
 ### Usage page
 
-The engine is in `Shared/Usage/` (Codex's reader is `CodexSessions.swift`, Antigravity's `AntigravityUsage.swift`) and the views are in `App/Views/Usage/`. `Tests/UsageChecks.swift`, `Tests/CodexChecks.swift` and `Tests/AntigravityChecks.swift` cover them. `Scripts/shot.sh usage out.png -usageTab requests` renders a tab from the last stored reading, without asking the keychain; add `-usage.provider codex -codexHome <folder>` to render Codex from another folder.
+The engine is in `Shared/Usage/` (Codex's reader is `CodexSessions.swift`, Antigravity's `AntigravityUsage.swift`) and the views are in `App/Views/Usage/`. `Tests/UsageChecks.swift`, `Tests/CodexChecks.swift` and `Tests/AntigravityChecks.swift` cover them. `Scripts/shot.sh usage out.png -usageTab requests` renders a tab, without asking the keychain. The made-up home has no calls in it, so add `-usage.provider codex -codexHome <folder>` to draw Codex from a folder that has some.
 
-The menu bar is in `App/MenuBar/`: `UsageFeed.swift` keeps both plans read while the app runs and writes the widgets' feed (`Shared/Usage/WidgetFeed.swift`), and `AlertSender.swift` sends what `Shared/Usage/UsageAlerts.swift` finds due. The widget extension is `Widget/`, which compiles only the usage files its drawing needs (see `GraphitreeWidget` in `project.yml`). Its app group is `<team ID>.com.marcuslai.Graphitree`, which macOS lets both use without a provisioning profile; `Scripts/package.sh` fails if a profile ends up in the app. `Tests/WidgetChecks.swift` covers the feed, the notification rules, the login job and the history import. `Scripts/shot.sh widgets <folder>/` draws the menu bar, its menu and every widget size from the last stored reading (`-sample YES` for made-up figures, `-plan codex`, `-showLeft YES`), `Scripts/shot.sh usagesettings out.png` the settings sheet, and `Scripts/shot.sh toolcard <folder>/` Antigravity's limits card from made-up readings, read, then with agy closed.
+The menu bar is in `App/MenuBar/`: `UsageFeed.swift` keeps both plans read while the app runs and writes the widgets' feed (`Shared/Usage/WidgetFeed.swift`), and `AlertSender.swift` sends what `Shared/Usage/UsageAlerts.swift` finds due. The widget extension is `Widget/`, which compiles only the usage files its drawing needs (see `GraphitreeWidget` in `project.yml`). Its app group is `<team ID>.com.marcuslai.Graphitree`, which macOS lets both use without a provisioning profile; `Scripts/package.sh` fails if a profile ends up in the app. `Tests/WidgetChecks.swift` covers the feed, the notification rules, the login job and the history import. `Scripts/shot.sh widgets <folder>/` draws the menu bar, its menu and every widget size (`-sample YES` for made-up figures, without which there are none, `-plan codex`, `-showLeft YES`), `Scripts/shot.sh usagesettings out.png` the settings sheet, and `Scripts/shot.sh toolcard <folder>/` Antigravity's limits card from made-up readings, read, then with agy closed.

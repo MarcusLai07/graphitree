@@ -8,21 +8,20 @@ struct TriageView: View {
     @State private var selection = Set<Finding.ID>()
     @State private var sortOrder = [KeyPathComparator(\Finding.count, order: .reverse)]
     @State private var showsInspector = true
-    @State private var isConfirmingIgnore = false
+    @State private var isConfirmingLeaveOut = false
 
     private var sorted: [Finding] { findings.sorted(using: sortOrder) }
     private var selected: [Finding] { sorted.filter { selection.contains($0.id) } }
-    private var ignorable: [Finding] { selected.filter { $0.ignoreLine != nil } }
 
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader(title: detector.title, subtitle: "\(findings.count.formatted()) \(findings.count == 1 ? "finding" : "findings") to review") {
-                Button(detector.removeTitle, systemImage: detector == .crossProject ? "link.badge.plus" : "eye.slash") {
+                Button("Hide", systemImage: "eye.slash") {
                     act { model.remove($0) }
                 }
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(selection.isEmpty)
-                .help("\(detector.removeTitle) (⌘⌫)")
+                .help("Hide on the map and in searches (⌘⌫)")
 
                 Button("Keep", systemImage: "checkmark") {
                     act { model.keep($0) }
@@ -31,12 +30,9 @@ struct TriageView: View {
                 .disabled(selection.isEmpty)
                 .help("Keep and remove from this list (⇧⌘K)")
 
-                if detector == .generated {
-                    Button("Add to .graphifyignore…", systemImage: "nosign") {
-                        isConfirmingIgnore = true
-                    }
-                    .disabled(ignorable.isEmpty)
-                }
+                Button("Leave Out of the Index…", systemImage: "nosign") { isConfirmingLeaveOut = true }
+                    .disabled(selection.isEmpty)
+                    .help("Never read it, so no answer has it")
 
                 Button("Details", systemImage: "sidebar.right") { showsInspector.toggle() }
                     .labelStyle(.iconOnly)
@@ -63,17 +59,28 @@ struct TriageView: View {
                 }
             }
         }
-        .alert("Add to .graphifyignore?", isPresented: $isConfirmingIgnore) {
-            Button("Add and Hide") { act { model.addToIgnoreFile($0) } }
+        .alert("Leave out of the index?", isPresented: $isConfirmingLeaveOut) {
+            Button("Leave Out") { act { leaveOut($0) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("""
-                Future graphify builds will skip:
+            Text(leaveOutMessage)
+        }
+    }
 
-                \(ignorable.compactMap(\.ignoreLine).joined(separator: "\n"))
+    private var leaveOutMessage: String {
+        var parts = ["These won't be read any more, so no answer has them:", selected.map(\.path).joined(separator: "\n")]
+        let hidden = model.hiddenOnly(selected)
+        if !hidden.isEmpty {
+            parts.append("\(hidden.joined(separator: ", ")) \(hidden.count == 1 ? "has its" : "have their") own codegraph.json, which Graphitree doesn't change. There, it's only hidden on the map and in searches.")
+        }
+        parts.append("Put it back any time in Build.")
+        return parts.joined(separator: "\n\n")
+    }
 
-                These are also hidden now. Undo restores the nodes, but the ignore lines stay until you remove them from the file.
-                """)
+    private func leaveOut(_ findings: [Finding]) {
+        let source = GraphSource(outDirectory: model.outDirectory)
+        Task {
+            if let problem = await model.leaveOut(findings.map { LeftOut.line(for: $0.path, in: source) }) { model.errorMessage = problem }
         }
     }
 
@@ -111,7 +118,7 @@ struct TriageView: View {
         .alternatingRowBackgrounds(.disabled)
         .contextMenu(forSelectionType: Finding.ID.self) { ids in
             if !ids.isEmpty {
-                Button(detector.removeTitle) { act(on: ids) { model.remove($0) } }
+                Button("Hide") { act(on: ids) { model.remove($0) } }
                 Button("Keep") { act(on: ids) { model.keep($0) } }
             }
         }
@@ -210,12 +217,6 @@ struct FindingInspector: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                         .lineLimit(1)
-                    if let rejection = detail.rejection {
-                        Button("Reject", systemImage: "xmark.circle") { model.perform([rejection]) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .help("Reject only this link")
-                    }
                 }
             }
             .scrollContentBackground(.hidden)

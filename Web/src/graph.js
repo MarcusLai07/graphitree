@@ -3,7 +3,7 @@
 import Graph from "graphology";
 import forceAtlas2 from "graphology-layout-forceatlas2";
 import Sigma from "sigma";
-import { layerDashed, layerPlain, pathLine, sdfCircle } from "sigma/rendering";
+import { layerPlain, pathLine, sdfCircle } from "sigma/rendering";
 import { animateNodes } from "sigma/utils";
 
 // Matches `Palette` in App/Views/Theme.swift. The page is transparent over the native canvas.
@@ -22,10 +22,6 @@ const theme = {
   activeEdge: "#f1cf86",
   // A selected ring-one item can own hundreds of tree lines, so they stay quieter than real links.
   activeTreeEdge: "rgba(241,207,134,0.26)",
-  suspect: "#ff5fd2",
-  // Most links between projects are suspect, so at rest they're only a hint.
-  restingSuspect: "#6d3a68",
-  dimSuspect: "#2c1a30",
 };
 
 const post = (message) => window.webkit?.messageHandlers?.studio?.postMessage(message);
@@ -116,7 +112,7 @@ const renderer = new Sigma(graph, container, {
   },
   customNodeState: { isActive: false },
   customEdgeState: { isActive: false },
-  customGraphState: { hasFocus: false, isReviewing: false },
+  customGraphState: { hasFocus: false },
   primitives: {
     nodes: {
       shapes: [sdfCircle()],
@@ -125,21 +121,7 @@ const renderer = new Sigma(graph, container, {
     },
     edges: {
       paths: [pathLine()],
-      variables: {
-        plainColor: { type: "color", default: "transparent" },
-        dashColor: { type: "color", default: "transparent" },
-        dashLength: { type: "number", default: 0 },
-        gapLength: { type: "number", default: 0 },
-      },
-      // Every edge runs both layers. A plain edge has a zero gap, which turns the dashes off.
-      layers: [
-        layerPlain({ color: { attribute: "plainColor" } }),
-        layerDashed({
-          dashColor: { attribute: "dashColor" },
-          dashSize: { attribute: "dashLength", default: 0, mode: "pixels" },
-          gapSize: { attribute: "gapLength", default: 0, mode: "pixels" },
-        }),
-      ],
+      layers: [layerPlain()],
     },
   },
   styles: {
@@ -183,36 +165,18 @@ const renderer = new Sigma(graph, container, {
       {
         size: { attribute: "size" },
         color: { attribute: "baseColor" },
-        plainColor: { attribute: "baseColor" },
-        dashColor: "transparent",
-        dashLength: 0,
-        gapLength: 0,
         depth: "edges",
       },
-      { whenData: "isSuspect", then: { plainColor: "transparent", dashColor: theme.restingSuspect, dashLength: 3, gapLength: 5 } },
       {
-        when: (attributes, state, graphState) => graphState.hasFocus && !state.isActive && !attributes.isSuspect,
-        then: { plainColor: theme.dimEdge },
+        when: (_attributes, state, graphState) => graphState.hasFocus && !state.isActive,
+        then: { color: theme.dimEdge },
       },
       {
-        when: (attributes, state, graphState) => graphState.hasFocus && !state.isActive && attributes.isSuspect,
-        then: { dashColor: theme.dimSuspect },
-      },
-      {
-        when: (attributes, state) => state.isActive && !attributes.isSuspect,
+        whenState: "isActive",
         then: {
-          plainColor: { whenData: "tree", then: theme.activeTreeEdge, else: theme.activeEdge },
+          color: { whenData: "tree", then: theme.activeTreeEdge, else: theme.activeEdge },
           depth: "topEdges",
         },
-      },
-      {
-        when: (attributes, state) => state.isActive && attributes.isSuspect,
-        then: { dashColor: theme.suspect, depth: "topEdges" },
-      },
-      // A review scene is one finding, so its suspect links are the point and stay bright.
-      {
-        when: (attributes, _state, graphState) => graphState.isReviewing && attributes.isSuspect && !graphState.hasFocus,
-        then: { dashColor: theme.suspect },
       },
     ],
   },
@@ -247,12 +211,10 @@ watchPixelRatio();
 
 let activeNodes = new Set();
 let activeEdges = new Set();
-let flowEdges = [];
 
 function applyEmphasis() {
   // Review keeps the whole finding lit, and only hovering narrows it.
   const focus = isReviewing ? hovered : hovered ?? selected;
-  const flowSource = hovered ?? selected;
   const nodes = new Set();
   const edges = new Set();
   if (focus !== null && graph.hasNode(focus)) {
@@ -277,10 +239,6 @@ function applyEmphasis() {
   activeEdges = edges;
   renderer.setGraphState({ hasFocus: nodes.size > 0 });
 
-  // Moving dots only ever run along the suspect links of the thing in focus.
-  flowEdges = flowSource === null || !graph.hasNode(flowSource)
-    ? []
-    : graph.edges(flowSource).filter((edge) => graph.getEdgeAttribute(edge, "isSuspect")).slice(0, 40);
   drawOverlays();
   startOverlayLoop();
 }
@@ -584,40 +542,18 @@ function drawLensChip(x, y, bracket, share, noise, value, progress) {
   over.restore();
 }
 
-function drawFlow(now) {
-  if (flowEdges.length === 0) return;
-  over.save();
-  over.fillStyle = theme.suspect;
-  over.shadowColor = theme.suspect;
-  over.shadowBlur = 8;
-  flowEdges.forEach((edge, index) => {
-    const [source, target] = graph.extremities(edge);
-    const from = screenPosition(source);
-    const to = screenPosition(target);
-    for (let dot = 0; dot < 2; dot++) {
-      const phase = index * 0.17 + dot * 0.5;
-      const t = allowsMotion ? (now / 1800 + phase) % 1 : (phase % 1);
-      over.beginPath();
-      over.arc(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, 1.7, 0, Math.PI * 2);
-      over.fill();
-    }
-  });
-  over.restore();
-}
-
 function drawOverlays() {
   const now = performance.now();
   const { width, height } = renderer.getDimensions();
   sizeOverlays();
   drawUnder();
   over.clearRect(0, 0, width, height);
-  drawFlow(now);
   drawLens(now);
 }
 
 function overlayNeedsAnimation() {
   if (!allowsMotion) return false;
-  return flowEdges.length > 0 || (selected !== null && performance.now() - lensStarted < LENS_DURATION);
+  return selected !== null && performance.now() - lensStarted < LENS_DURATION;
 }
 
 // The overlays only animate while something moves, so an idle graph costs nothing.
@@ -1052,13 +988,32 @@ function playEntrance() {
   camera.animate(home, { duration: 420, easing: "cubicOut" });
 }
 
-function render(scene, layoutName, entrance) {
+// What to keep for a new picture of the same place: the camera, when someone moved it, and what's selected.
+function currentView() {
+  const at = selected === null ? undefined : renderer.getNodeDisplayData(selected);
+  return { camera: isHome() ? null : renderer.getCamera().getState(), selected, at: at && { x: at.x, y: at.y } };
+}
+
+// A new layout can put what's selected somewhere else, so the camera moves along with it.
+function restoreView(view) {
+  const isThere = view.selected !== null && graph.hasNode(view.selected);
+  if (view.camera) {
+    const now = isThere && view.at ? renderer.getNodeDisplayData(view.selected) : undefined;
+    const moved = now ? { x: now.x - view.at.x, y: now.y - view.at.y } : { x: 0, y: 0 };
+    renderer.getCamera().setState({ ...view.camera, x: view.camera.x + moved.x, y: view.camera.y + moved.y });
+    headingHome = false;
+  }
+  if (isThere) setSelected(view.selected);
+}
+
+// `keepsView` is for a new picture of the same place, after a refresh.
+function render(scene, layoutName, entrance, keepsView) {
+  const before = keepsView && graph.order > 0 ? currentView() : null;
   hovered = null;
   selected = null;
   isolatedGroup = null;
   activeNodes = new Set();
   activeEdges = new Set();
-  flowEdges = [];
   forceCache = null;
   seedPositions = {};
   slotByGroup = new Map(scene.groups.map((group) => [group.id, group.slot]));
@@ -1070,7 +1025,7 @@ function render(scene, layoutName, entrance) {
   const nodes = scene.nodes.filter((node) => !seen.has(node.id) && seen.add(node.id));
 
   graph.clear();
-  // Each ring is sized on its own, so a few projects aren't shrunk by thousands of communities.
+  // Each ring is sized on its own, so a few projects aren't shrunk by thousands of files.
   const rings = new Map();
   for (const node of nodes) {
     const key = node.ring ?? "all";
@@ -1116,8 +1071,6 @@ function render(scene, layoutName, entrance) {
       weight: edge.weight,
       tree: Boolean(edge.tree),
       baseColor: edgeBaseColour(edge),
-      // Mostly false matches, so the whole line is treated as suspect.
-      isSuspect: (edge.suspect ?? 0) * 2 >= edge.weight && !edge.tree,
     });
   }
 
@@ -1125,7 +1078,8 @@ function render(scene, layoutName, entrance) {
 
   applyLayout(layoutName || layout, false);
   renderer.setGraphState({ hasFocus: false });
-  if (entrance) playEntrance();
+  if (before) restoreView(before);
+  else if (entrance) playEntrance();
   drawOverlays();
   post({ type: "rendered", nodes: graph.order, edges: graph.size });
 }
@@ -1145,7 +1099,6 @@ window.studio = {
   },
   setReviewing(reviewing) {
     isReviewing = reviewing;
-    renderer.setGraphState({ isReviewing });
     applyEmphasis();
   },
   spotlight(ids) {

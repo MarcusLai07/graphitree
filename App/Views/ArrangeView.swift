@@ -7,7 +7,6 @@ import SwiftUI
 /// confirmed in a sheet, and undoable.
 struct ArrangeView: View {
     @Environment(AppModel.self) private var model
-    let openBuild: () -> Void
     let openBackup: () -> Void
     let openTidy: () -> Void
 
@@ -24,8 +23,6 @@ struct ArrangeView: View {
     @State private var moveSheet: MoveSheetItem?
     @State private var newFolderFor: ArrangeProject?
     @State private var moved: FolderMove?
-    @State private var rulesToCarry: [RuleCarry] = []
-    @State private var needsRebuild = false
     @State private var showsLabels = false
     /// The area whose folders' notes are open.
     @State private var notesFor: String?
@@ -60,6 +57,7 @@ struct ArrangeView: View {
         }
         .task(id: model.outDirectory) { await load() }
         .onChange(of: history.count) { updateUndo() }
+        .onChange(of: model.revision) { Task { await updateCounts() } }
         .onDisappear { model.panelUndo = nil }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { item in
             TextField("Name", text: $renameText)
@@ -107,7 +105,7 @@ struct ArrangeView: View {
                                 .font(.caption2)
                                 .foregroundStyle(Palette.jade)
                         }
-                        Text("Drag projects into areas and graphs. Each graph gets its own cut of the map and its own backup. Left out projects aren't built, mapped or backed up; their folders stay on disk.")
+                        Text("Drag projects into areas and graphs. Questions and backups stay within a graph. Left-out projects aren't indexed or mapped; their folders stay on disk.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -123,21 +121,15 @@ struct ArrangeView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
-                    .help("One graph lets AI tools follow links across everything. Separate graphs keep them apart, each with its own backup.")
+                    .help("With one graph, an AI tool can ask about everything at once. Separate graphs keep them apart, each with its own backup.")
                     Button("Labels…", systemImage: "tag") { showsLabels = true }
                         .buttonStyle(SoftButtonStyle())
                         .help("Edit what your main folders can be: names, icons, colours and what AI tools are told")
                 }
                 if let message {
-                    HStack(spacing: 8) {
-                        Text(message).font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
-                        if needsRebuild {
-                            Button("Open Build", action: openBuild).buttonStyle(SoftButtonStyle())
-                        }
-                    }
+                    Text(message).font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
                 }
                 if let moved { moveResult(moved) }
-                carryCards
                 tidyLink(arrangement)
                 ForEach(arrangement.graphs) { graph in island(graph, in: arrangement) }
                 dropZone(id: "new", title: "Drop an area or a project here to give it a graph of its own", symbol: "plus") { payload in
@@ -157,7 +149,7 @@ struct ArrangeView: View {
     /// Tidy Up's suggestions, as one line: they're about what's on disk, so they live in their own tab.
     @ViewBuilder
     private func tidyLink(_ arrangement: Arrangement) -> some View {
-        let tips = (scan.map { TidyTips.tips(scan: $0, labels: arrangement.labels, ignored: arrangement.ignoredLines, root: root) } ?? [])
+        let tips = (scan.map { TidyTips.tips(scan: $0, labels: arrangement.labels, leftOut: LeftOut(lines: model.leftOut()), root: root) } ?? [])
             .filter { $0.isOpen(dismissed: dismissedTips) }
         if !tips.isEmpty {
             HStack(spacing: 10) {
@@ -182,11 +174,11 @@ struct ArrangeView: View {
             HStack(spacing: 8) {
                 Circle().fill(graphColor(graph, in: arrangement)).frame(width: 12, height: 12)
                 Text(graph.name).font(.body.weight(.semibold))
-                Text("\(arrangement.nodes(inGraph: graph.id).formatted()) nodes · \(arrangement.projects(inGraph: graph.id).count) projects")
+                Text("\(arrangement.nodes(inGraph: graph.id).formatted()) items · \(arrangement.projects(inGraph: graph.id).count) projects")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                 if graph.isHome && arrangement.graphs.count > 1 {
-                    Text("Home").font(.caption2).foregroundStyle(Palette.gold).help("This graph's backup also carries the playbook.")
+                    Text("Home").font(.caption2).foregroundStyle(Palette.gold).help("A project that isn't in any graph counts as in this one.")
                 }
                 Spacer(minLength: 8)
                 destinationBadge(graph)
@@ -209,6 +201,9 @@ struct ArrangeView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { selectedGraph = graph.id }
+            if graph.areaIDs.isEmpty, arrangement.graphs.count > 1 {
+                Text("Nothing is shown in it now: its folders are switched off, empty or not here. What you decided about them stays in this graph's backup.").font(.caption).foregroundStyle(.secondary)
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
                 ForEach(graph.areaIDs.compactMap(arrangement.area)) { area in
                     areaBox(area, in: arrangement)
@@ -257,7 +252,7 @@ struct ArrangeView: View {
                 Label(area.name, systemImage: "square.stack.3d.up").padding(6).background(Palette.panel, in: Capsule())
             }
             if projects.isEmpty {
-                Text("Drop projects here").font(.caption).foregroundStyle(.tertiary).padding(.vertical, 6)
+                Text(arrangement.hasLeftOut(area.id) ? "Its projects are left out" : "Drop projects here").font(.caption).foregroundStyle(.tertiary).padding(.vertical, 6)
             } else {
                 FlowLayout(spacing: 6) {
                     ForEach(projects) { project in chip(project, colour: colour, in: arrangement) }
@@ -324,7 +319,7 @@ struct ArrangeView: View {
             Button("Give It a Graph of Its Own") { change { $0.moveArea(area.id, to: .newGraph) } }
             Divider()
             Button("Leave It Out") { change { $0.moveArea(area.id, to: .leftOut) } }
-            if area.isMade && arrangement.projects(in: area.id).isEmpty {
+            if area.isMade && arrangement.projects(in: area.id).isEmpty && !arrangement.hasLeftOut(area.id) {
                 Button("Remove Area") { change { $0.removeArea(area.id) } }
             }
             if !area.labelPaths.isEmpty {
@@ -356,8 +351,10 @@ struct ArrangeView: View {
                 Text(reason).font(.caption2).foregroundStyle(.secondary)
             } else if project.nodes > 0 {
                 Text(project.nodes.formatted()).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            } else if model.projects.contains(where: { $0.project == project.path && $0.state == .noCode }) {
+                Text("no code").font(.caption2).foregroundStyle(.secondary).help("There's nothing in it codegraph can read.")
             } else {
-                Text("new").font(.caption2).foregroundStyle(Palette.jade).help("Not in the graph yet. It joins on the next rebuild.")
+                Text("new").font(.caption2).foregroundStyle(Palette.jade).help("Not in the index yet.")
             }
         }
         .padding(.horizontal, 8)
@@ -432,7 +429,7 @@ struct ArrangeView: View {
             HStack(spacing: 6) {
                 Image(systemName: "archivebox")
                 Text("Left out").font(.callout.weight(.semibold))
-                Text("Not built, not on the map, not backed up. The folders stay on disk.").font(.caption).foregroundStyle(.secondary)
+                Text("Not indexed and not on the map. The folders stay on disk, and what you decided about them stays in their graph's backup.").font(.caption).foregroundStyle(.secondary)
             }
             if projects.isEmpty {
                 Text("Nothing left out").font(.caption).foregroundStyle(.tertiary)
@@ -476,7 +473,7 @@ struct ArrangeView: View {
                     }
                     Text("Changes").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4)
                     if changes.isEmpty {
-                        Text("None yet. This is how the graph is built today.").font(.caption).foregroundStyle(.tertiary)
+                        Text("None yet. This is how it's arranged today.").font(.caption).foregroundStyle(.tertiary)
                     } else {
                         ForEach(changes.prefix(8), id: \.self) { line in
                             Text(line).font(.caption).fixedSize(horizontal: false, vertical: true)
@@ -484,8 +481,8 @@ struct ArrangeView: View {
                         if changes.count > 8 { Text("and \(changes.count - 8) more").font(.caption).foregroundStyle(.tertiary) }
                     }
                     Text(arrangement.graphs.count > 1
-                         ? "Separate graphs keep AI tools from following links between them. Each is cut from the same build, so splitting costs nothing to build."
-                         : "One graph lets AI tools follow links across all your projects. Areas still colour the map.")
+                         ? "A question an AI tool asks about everything stays in one graph, and each graph has its own backup. Every project is indexed once either way, so splitting costs nothing."
+                         : "With one graph, an AI tool can ask about everything at once. Areas still colour the map.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -505,10 +502,11 @@ struct ArrangeView: View {
                     .buttonStyle(SoftButtonStyle())
                     .disabled(!isDirty)
                 Spacer(minLength: 4)
+                if isDirty, model.moveBusyReason != nil { Text("Save once the refresh is done").font(.caption).foregroundStyle(.secondary) }
                 if isSaving { ProgressView().controlSize(.small) }
                 Button("Save Arrangement") { Task { await save() } }
                     .buttonStyle(GoldButtonStyle())
-                    .disabled(!isDirty || isSaving || model.isRebuilding)
+                    .disabled(!isDirty || isSaving || model.moveBusyReason != nil)
             }
             .padding(12)
         }
@@ -558,7 +556,6 @@ struct ArrangeView: View {
         draft = next
         if let selectedGraph, !next.graphs.contains(where: { $0.id == selectedGraph }) { self.selectedGraph = nil }
         message = nil
-        needsRebuild = false
     }
 
     private func drop(_ payload: String, on target: Arrangement.Target) -> Bool {
@@ -615,14 +612,13 @@ struct ArrangeView: View {
         case .success(let move):
             moved = move
             message = nil
-            needsRebuild = false
         case .failure(let error):
             message = "Couldn't move: \(error.message)"
         }
         Task { await load() }
     }
 
-    /// What the last move did, with undo and the code rebuild that picks up the new path.
+    /// What the last move did, with undo.
     private func moveResult(_ move: FolderMove) -> some View {
         let fixed = move.fixups?.summary ?? []
         let problems = move.fixups?.problems ?? []
@@ -632,8 +628,9 @@ struct ArrangeView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(isRename ? "Renamed \((move.from as NSString).lastPathComponent) to \((move.to as NSString).lastPathComponent)" : "Moved \((move.from as NSString).lastPathComponent) to \(MoveRequest.parent(of: move.to).isEmpty ? "the top level" : MoveRequest.parent(of: move.to) + "/")")
                     .font(.callout.weight(.medium))
-                Text((fixed.isEmpty ? "" : "Also updated \(fixed.joined(separator: ", ")). ") + "Rebuild code so the graph reads its files under the new path. Its docs come back with the next docs pass, so this rebuild allows a smaller graph.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !fixed.isEmpty {
+                    Text("Also updated \(fixed.joined(separator: ", ")).").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 ForEach(problems, id: \.self) { Text($0).font(.caption).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 8)
@@ -650,13 +647,6 @@ struct ArrangeView: View {
             }
             .buttonStyle(SoftButtonStyle())
             .disabled(model.lastFolderMove != move)
-            Button("Rebuild Code") {
-                model.startRebuild(force: true)
-                moved = nil
-                openBuild()
-            }
-            .buttonStyle(GoldButtonStyle())
-            .disabled(model.isRebuilding)
             Button("Dismiss", systemImage: "xmark") { moved = nil }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
@@ -665,34 +655,11 @@ struct ArrangeView: View {
         .modifier(RowCard())
     }
 
-    /// Cleanup rules that named a moved folder's old path, once the rebuild has made the new nodes.
-    @ViewBuilder
-    private var carryCards: some View {
-        ForEach(rulesToCarry, id: \.move) { item in
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "wand.and.stars").foregroundStyle(Palette.gold).frame(width: 18)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(item.rules.count) cleanup rule\(item.rules.count == 1 ? "" : "s") named \(item.move.from)").font(.callout.weight(.medium))
-                    Text("The folder is \(item.move.to) now, and the rebuild found the same nodes there. Carrying the rules over hides the same things again; the old rules are withdrawn.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                Button("Carry Over") {
-                    model.carryRules(item.rules)
-                    rulesToCarry.removeAll { $0.move == item.move }
-                }
-                .buttonStyle(SoftButtonStyle())
-            }
-            .modifier(RowCard())
-        }
-    }
-
     private func load(keepingDraft: Bool = false) async {
         let result = await model.scanFolders()
         let arrangement = await model.loadArrangement(scan: result)
         scan = result
         saved = arrangement
-        rulesToCarry = await model.rulesToCarry()
         if !keepingDraft || draft == nil {
             draft = arrangement
             history = []
@@ -705,19 +672,37 @@ struct ArrangeView: View {
     }
 
     private func save() async {
-        guard let draft else { return }
+        guard let draft, let saved else { return }
         isSaving = true
-        let leavesOut = Set(draft.ignoreChanges.add).subtracting(saved?.ignoreChanges.add ?? [])
-        let failure = await model.saveArrangement(draft)
-        isSaving = false
+        let leavesOut = !Set(draft.leftOutChanges.add).subtracting(saved.leftOutChanges.add).isEmpty
+        let failure = await model.saveArrangement(draft, from: saved)
         if let failure {
+            isSaving = false
             message = failure
             return
         }
-        saved = draft
+        // Opened again, so that the next change starts from the graphs as they're saved now.
+        let opened = await model.loadArrangement(scan: scan)
+        isSaving = false
+        self.saved = opened
+        // What was changed while it saved stays, to be saved next.
+        if self.draft == draft { self.draft = opened } else { self.draft?.saved = opened.saved }
         history = []
-        message = leavesOut.isEmpty ? "Saved. The map follows the new areas." : "Saved. Rebuild with Allow a Smaller Graph for left out projects to leave the graph."
-        needsRebuild = !leavesOut.isEmpty
+        message = leavesOut ? "Saved. What you left out is gone from the map and from answers, and stays on disk." : "Saved. The map follows the new areas."
+    }
+
+    /// Counts follow the index while projects are read, such as after a move.
+    private func updateCounts() async {
+        let counts = await model.nodesByProject()
+        guard !counts.isEmpty else { return }
+        func counted(_ arrangement: Arrangement) -> Arrangement {
+            var arrangement = arrangement
+            for index in arrangement.projects.indices { arrangement.projects[index].nodes = counts[arrangement.projects[index].path] ?? 0 }
+            return arrangement
+        }
+        saved = saved.map(counted)
+        draft = draft.map(counted)
+        history = history.map(counted)
     }
 }
 

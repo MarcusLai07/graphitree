@@ -30,8 +30,6 @@ enum Palette {
     static let slate = Color(hex: 0x5F6B72)
     /// Reserved for focus, selection and the one main action.
     static let gold = Color(hex: 0xF1CF86)
-    /// Reserved for suspect links.
-    static let magenta = Color(hex: 0xFF5FD2)
 
     /// Matches `series` and `other` in `Web/src/graph.js`.
     static func series(_ slot: Int) -> Color {

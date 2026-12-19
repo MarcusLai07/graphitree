@@ -14,7 +14,12 @@ struct PathGlob {
         parts = expanded.split(separator: "/").map(String.init)
     }
 
-    var isExactPath: Bool { !pattern.contains("*") && !pattern.hasSuffix("/") && pattern.contains("/") }
+    /// `/index.ts` is one file too, but it isn't written the way its path is.
+    var isExactPath: Bool { !pattern.contains("*") && !pattern.hasSuffix("/") && !pattern.hasPrefix("/") && pattern.contains("/") }
+
+    /// The pattern for one path. At the top of a repo that takes a slash before it, because a name on
+    /// its own matches in every folder.
+    static func only(_ path: String) -> String { path.contains("/") ? path : "/" + path }
 
     func matches(_ path: String) -> Bool {
         let segments = path.split(separator: "/").map(String.init)
@@ -79,8 +84,6 @@ struct CurationEntry: Codable, Equatable, Sendable {
     enum Op {
         static let hidePath = "hide_path"
         static let hideNode = "hide_node"
-        static let hideConfigLabel = "hide_config_label"
-        static let rejectEdges = "reject_edges"
         static let rejectEdge = "reject_edge"
         static let keep = "keep"
         static let revoke = "revoke"
@@ -91,8 +94,6 @@ struct CurationEntry: Codable, Equatable, Sendable {
 enum CurationAction: Hashable, Sendable {
     case hidePath(glob: String, note: String)
     case hideNode(id: String, label: String)
-    case hideConfigLabel(key: String)
-    case rejectCrossLinks(node: String, label: String)
     case rejectLink(source: String, target: String, relation: String, note: String)
     case keep(findingID: String, note: String)
 }
@@ -167,14 +168,6 @@ struct CurationLog {
                 entry.op = CurationEntry.Op.hideNode
                 entry.node = id
                 entry.note = label
-            case .hideConfigLabel(let key):
-                entry.op = CurationEntry.Op.hideConfigLabel
-                entry.label = key
-            case .rejectCrossLinks(let node, let label):
-                entry.op = CurationEntry.Op.rejectEdges
-                entry.target = node
-                entry.scope = "cross_project"
-                entry.note = label
             case .rejectLink(let source, let target, let relation, let note):
                 entry.op = CurationEntry.Op.rejectEdge
                 entry.source = source
@@ -190,9 +183,25 @@ struct CurationLog {
         }
     }
 
-    func revocations(of ruleIDs: [String], at date: Date = Date()) -> [CurationEntry] {
+    /// Takes decisions back and makes each again as it should now be. A new one keeps the old one's
+    /// date, and its batch, so undoing still takes back what was decided together.
+    func replacements(_ changed: [(old: CurationEntry, new: CurationEntry)], at date: Date) -> [CurationEntry] {
         let timestamp = ISO8601DateFormatter().string(from: date)
         var number = nextNumber
+        return changed.flatMap { old, new -> [CurationEntry] in
+            defer { number += 2 }
+            var back = CurationEntry(id: "r\(number)", at: timestamp, op: CurationEntry.Op.revoke)
+            back.rule = old.id
+            var again = new
+            again.id = "r\(number + 1)"
+            return [back, again]
+        }
+    }
+
+    /// `pending` are lines that will be written first.
+    func revocations(of ruleIDs: [String], after pending: [CurationEntry] = [], at date: Date = Date()) -> [CurationEntry] {
+        let timestamp = ISO8601DateFormatter().string(from: date)
+        var number = nextNumber + pending.count
         return ruleIDs.map { ruleID in
             defer { number += 1 }
             var entry = CurationEntry(id: "r\(number)", at: timestamp, op: CurationEntry.Op.revoke)
@@ -202,18 +211,7 @@ struct CurationLog {
     }
 }
 
-struct NodeFacts {
-    let id: String
-    let path: String
-    let project: String
-    let labelKey: String
-    let fileType: String?
-
-    var isConfigKey: Bool { SourcePath.isConfigKey(labelKey: labelKey, path: path) }
-}
-
 /// The rules in force after revocations, compiled for fast matching.
-/// Both the SQLite index and the clean-graph writer use this, so preview and output can't disagree.
 final class RuleSet {
     let active: [CurationEntry]
     private(set) var keptFindings: Set<String> = []
@@ -221,14 +219,8 @@ final class RuleSet {
     private var exactPaths: [String: String] = [:]
     private var globs: [(glob: PathGlob, rule: String)] = []
     private var nodes: [String: String] = [:]
-    private var configLabels: [String: String] = [:]
-    private var hubs: [String: String] = [:]
     private var pairs: [String: String] = [:]
     private var pathCache: [String: String?] = [:]
-    /// Nodes of starter text a seeded repo hasn't changed (Seeds.unchangedText). Not a rule in the
-    /// log: it follows the files, so a node comes back as soon as the repo changes its text.
-    var seedNodes: Set<String> = []
-    static let seedTextRule = "seed-text"
 
     init(entries: [CurationEntry]) {
         let revoked = Set(entries.filter { $0.op == CurationEntry.Op.revoke }.compactMap(\.rule))
@@ -242,12 +234,6 @@ final class RuleSet {
             case CurationEntry.Op.hideNode:
                 guard let node = entry.node else { continue }
                 nodes[node] = entry.id
-            case CurationEntry.Op.hideConfigLabel:
-                guard let label = entry.label else { continue }
-                configLabels[label] = entry.id
-            case CurationEntry.Op.rejectEdges:
-                guard let target = entry.target else { continue }
-                hubs[target] = entry.id
             case CurationEntry.Op.rejectEdge:
                 guard let source = entry.source, let target = entry.target, let relation = entry.relation else { continue }
                 pairs[Self.pairKey(source, target, relation)] = entry.id
@@ -262,7 +248,7 @@ final class RuleSet {
         active = live
     }
 
-    /// Graphs are undirected and a rebuild can swap endpoints, so the key ignores direction.
+    /// Links have no direction here, so the key doesn't either.
     private static func pairKey(_ a: String, _ b: String, _ relation: String) -> String {
         (a < b ? "\(a)\u{1F}\(b)" : "\(b)\u{1F}\(a)") + "\u{1F}\(relation)"
     }
@@ -274,20 +260,9 @@ final class RuleSet {
         return rule
     }
 
-    /// The rule hiding this node, if any.
-    func hidingRule(for node: NodeFacts) -> String? {
-        if let rule = nodes[node.id] { return rule }
-        if seedNodes.contains(node.id) { return Self.seedTextRule }
-        if !node.path.isEmpty, let rule = pathRule(node.path) { return rule }
-        if node.isConfigKey { return configLabels[node.labelKey] }
-        return nil
-    }
+    /// The rule hiding this item, if any.
+    func hidingRule(node: String, path: String) -> String? { nodes[node] ?? pathRule(path) }
 
-    /// The rule rejecting this edge, if any. Hub rejection only touches suspect links, so
-    /// semantic links between projects survive it.
-    func rejectingRule(source: String, target: String, relation: String, isSuspect: Bool) -> String? {
-        if let rule = pairs[Self.pairKey(source, target, relation)] { return rule }
-        guard isSuspect else { return nil }
-        return hubs[source] ?? hubs[target]
-    }
+    /// The rule rejecting this link, if any.
+    func rejectingRule(source: String, target: String, relation: String) -> String? { pairs[Self.pairKey(source, target, relation)] }
 }

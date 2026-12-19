@@ -347,12 +347,6 @@ struct Playbook: Codable, Equatable, Sendable {
             && rules.isEmpty && skills.isEmpty && workflow == nil
     }
 
-    /// Libraries grouped by task, tasks in alphabetical order with untitled ones last. Within a
-    /// task, the pick comes first and what to avoid last.
-    var librariesByTask: [(task: String, libraries: [PlaybookLibrary])] {
-        Self.byTask(libraries)
-    }
-
     /// Libraries grouped by category, then by task inside each one. Known categories keep their
     /// fixed order; libraries with none come last.
     var librariesByCategory: [(category: String, tasks: [(task: String, libraries: [PlaybookLibrary])])] {
@@ -1000,61 +994,6 @@ enum PlaybookFile {
     /// A date as 2026-11-23, in the Mac's time zone.
     static func day(_ date: Date) -> String {
         ISO8601DateFormatter.string(from: date, timeZone: .current, formatOptions: [.withFullDate])
-    }
-
-    // MARK: The copy graphify reads
-
-    /// graphify skips graphify-out, so a copy goes in a folder of its own under the graph's root,
-    /// where the docs pass turns it into nodes like any other doc.
-    static let graphFolder = "playbook"
-    static let graphCopyDefaultsKey = "playbookInGraph"
-
-    static func graphCopyURL(root: String) -> URL {
-        URL(fileURLWithPath: root, isDirectory: true)
-            .appendingPathComponent(graphFolder, isDirectory: true)
-            .appendingPathComponent(markdownName)
-    }
-
-    /// On unless the root is itself a git repo, so Graphitree never adds a folder to someone's repo unasked.
-    static func addsToGraphByDefault(root: String) -> Bool {
-        !FileManager.default.fileExists(atPath: (root as NSString).appendingPathComponent(".git"))
-    }
-
-    static func addsToGraph(root: String, defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: graphCopyDefaultsKey) as? Bool ?? addsToGraphByDefault(root: root)
-    }
-
-    static func graphCopy(_ playbook: Playbook) -> String {
-        let body = markdown(playbook).components(separatedBy: "\n").dropFirst().joined(separator: "\n")
-        return "<!-- A copy of graphify-out/\(markdownName) that Graphitree keeps here so graphify adds it to the knowledge graph. Edit it in Graphitree's Playbook panel: changes made here are overwritten. -->\n" + body
-    }
-
-    /// Writes the copy only when it changed, so its date says when the playbook last changed.
-    /// Returns true when the file was written.
-    @discardableResult
-    static func writeGraphCopy(_ playbook: Playbook, root: String) throws -> Bool {
-        let url = graphCopyURL(root: root)
-        let text = graphCopy(playbook)
-        if (try? String(contentsOf: url, encoding: .utf8)) == text { return false }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try text.write(to: url, atomically: true, encoding: .utf8)
-        return true
-    }
-
-    /// Takes the copy out, and its folder when nothing else is in it.
-    static func removeGraphCopy(root: String) {
-        let url = graphCopyURL(root: root)
-        try? FileManager.default.removeItem(at: url)
-        let folder = url.deletingLastPathComponent()
-        if let rest = try? FileManager.default.contentsOfDirectory(atPath: folder.path), rest.allSatisfy({ $0 == ".DS_Store" }) {
-            try? FileManager.default.removeItem(at: folder)
-        }
-    }
-
-    /// When the copy changed after the graph was built, the graph still has the old playbook.
-    static func graphCopyIsNewer(than builtAt: Date, root: String) -> Bool {
-        guard let changed = (try? FileManager.default.attributesOfItem(atPath: graphCopyURL(root: root).path))?[.modificationDate] as? Date else { return false }
-        return changed > builtAt
     }
 
     // MARK: The short version for the guide

@@ -50,7 +50,6 @@ struct ConstellationItem {
     let project: String
     let value: Int
     var isNoise = false
-    var isHidden = false
 }
 
 /// Builds a constellation: one thing at the centre, what it covers or reaches around it.
@@ -101,23 +100,16 @@ struct ConstellationBuilder {
         }
     }
 
-    /// Projects on the first ring and their members behind them. Suspect lines run to the projects.
-    mutating func addByProject(_ items: [ConstellationItem], suspect: Bool) {
+    /// Projects on the first ring and their members behind them.
+    mutating func addByProject(_ items: [ConstellationItem]) {
         let byProject = Dictionary(grouping: items, by: \.project)
         let ranked = byProject.map { (project: $0.key, members: $0.value, total: $0.value.reduce(0) { $0 + $1.value }) }
             .sorted { $0.total != $1.total ? $0.total > $1.total : $0.project < $1.project }
         for entry in ranked {
             let group = ownerGroup(entry.project)
             let projectID = "project\u{1F}" + entry.project
-            let label = entry.project == SourcePath.noProject ? "No project" : entry.project
-            nodes.append(SceneNode(id: projectID, label: label, value: entry.total, group: group, ghost: false, ring: 1))
-            edges.append(SceneEdge(
-                source: GraphScene.ringCenterID,
-                target: projectID,
-                weight: entry.total,
-                tree: suspect ? nil : true,
-                suspect: suspect ? entry.total : nil
-            ))
+            nodes.append(SceneNode(id: projectID, label: entry.project, value: entry.total, group: group, ghost: false, ring: 1))
+            edges.append(SceneEdge(source: GraphScene.ringCenterID, target: projectID, weight: entry.total, tree: true))
             let members = entry.members.sorted { $0.value != $1.value ? $0.value > $1.value : $0.label < $1.label }
             for member in members.prefix(membersPerProject) {
                 let id = "review\u{1F}" + member.id
@@ -127,7 +119,7 @@ struct ConstellationBuilder {
                     label: member.label,
                     value: value,
                     group: group,
-                    ghost: member.isHidden,
+                    ghost: false,
                     ring: 2,
                     parent: projectID,
                     noise: member.isNoise ? value : nil
@@ -153,68 +145,26 @@ struct ConstellationBuilder {
 }
 
 extension GraphIndex {
-    /// One finding drawn as a constellation, for review mode.
-    /// `limit` caps a ring of files or symbols. Links are grouped by project, so all of them are read.
-    func reviewScene(for finding: Finding, limit: Int = 160, linkLimit: Int = 5_000) throws -> GraphScene {
+    /// One finding drawn as a constellation, for review mode. `limit` caps the ring.
+    func reviewScene(for finding: Finding, limit: Int = 160) throws -> GraphScene {
         try queue.read { db in
             var builder = ConstellationBuilder(finding: finding, scheme: source.scheme)
-            switch finding.detector {
-            case .crossProject:
-                let rows = try Row.fetchAll(db, sql: """
-                    SELECT n.id, n.label, n.project, COUNT(*) FROM edges e
-                    JOIN nodes n ON n.id = CASE WHEN e.source = :hub THEN e.target ELSE e.source END
-                    WHERE e.removed = 0 AND e.suspect_cross = 1 AND (e.source = :hub OR e.target = :hub)
-                    GROUP BY n.id ORDER BY 4 DESC LIMIT :limit
-                    """, arguments: ["hub": finding.anchor, "limit": linkLimit])
-                builder.addByProject(rows.map { ConstellationItem(id: $0[0], label: $0[1], project: $0[2], value: $0[3]) }, suspect: true)
-
-            case .generated, .duplicates, .missing:
-                let column: String
-                switch finding.detector {
-                case .generated: column = "noise_group"
-                case .duplicates: column = "project"
-                default: column = finding.anchor == finding.project ? "project" : "source_file"
-                }
-                let files = try Row.fetchAll(db, sql: """
-                    SELECT source_file, COUNT(*) FROM nodes WHERE hidden = 0 AND \(column) = ?
-                    GROUP BY 1 ORDER BY 2 DESC LIMIT ?
+            let files = try Row.fetchAll(db, sql: """
+                SELECT source_file, COUNT(*) FROM nodes WHERE hidden = 0 AND \(Self.column(finding)) = ?
+                GROUP BY 1 ORDER BY 2 DESC LIMIT ?
+                """, arguments: [finding.anchor, limit])
+            if files.count > 1 {
+                builder.addRing(files.map { row in
+                    let path: String = row[0]
+                    return ConstellationItem(id: "file\u{1F}" + path, label: (path as NSString).lastPathComponent, project: finding.project, value: row[1])
+                })
+            } else {
+                // A single file says little, so show what's inside it instead.
+                let symbols = try Row.fetchAll(db, sql: """
+                    SELECT id, label, project, degree FROM nodes WHERE hidden = 0 AND \(Self.column(finding)) = ?
+                    ORDER BY degree DESC LIMIT ?
                     """, arguments: [finding.anchor, limit])
-                if files.count > 1 {
-                    builder.addRing(files.map { row in
-                        let path: String = row[0]
-                        return ConstellationItem(id: "file\u{1F}" + path, label: (path as NSString).lastPathComponent, project: finding.project, value: row[1])
-                    })
-                } else {
-                    // A single file says little, so show what's inside it instead.
-                    let symbols = try Row.fetchAll(db, sql: """
-                        SELECT id, label, project, degree FROM nodes WHERE hidden = 0 AND \(column) = ?
-                        ORDER BY degree DESC LIMIT ?
-                        """, arguments: [finding.anchor, limit])
-                    builder.addRing(symbols.map { ConstellationItem(id: $0[0], label: $0[1], project: $0[2], value: $0[3]) })
-                }
-
-            case .configLabels:
-                let rows = try Row.fetchAll(db, sql: """
-                    SELECT id, source_file, project FROM nodes
-                    WHERE hidden = 0 AND config_key = 1 AND label_key = ? LIMIT ?
-                    """, arguments: [finding.anchor, linkLimit])
-                builder.addByProject(rows.map { row in
-                    let path: String = row[1]
-                    return ConstellationItem(id: row[0], label: (path as NSString).lastPathComponent, project: row[2], value: 1)
-                }, suspect: false)
-
-            case .noSource:
-                let rows = try Row.fetchAll(db, sql: """
-                    SELECT n.id, n.label, n.project, COUNT(*) FROM edges e
-                    JOIN nodes n ON n.id = CASE WHEN e.source = :node THEN e.target ELSE e.source END
-                    WHERE e.removed = 0 AND (e.source = :node OR e.target = :node)
-                    GROUP BY n.id ORDER BY 4 DESC LIMIT :limit
-                    """, arguments: ["node": finding.anchor, "limit": linkLimit])
-                builder.addByProject(rows.map { ConstellationItem(id: $0[0], label: $0[1], project: $0[2], value: $0[3]) }, suspect: false)
-
-            case .isolated:
-                // Nothing links to it, so the centre stands alone.
-                break
+                builder.addRing(symbols.map { ConstellationItem(id: $0[0], label: $0[1], project: $0[2], value: $0[3]) })
             }
             return builder.scene
         }

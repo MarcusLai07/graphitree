@@ -51,6 +51,9 @@ enum ProcessRunner {
         process.waitUntilExit()
         group.wait()
         timer.cancel()
+        // Otherwise they stay open until whatever called this is done, and a background job may have few.
+        try? output.fileHandleForReading.close()
+        try? errors.fileHandleForReading.close()
         return ProcessOutput(
             status: process.terminationStatus,
             output: String(decoding: data, as: UTF8.self),
@@ -226,6 +229,8 @@ enum PlaybookBackupStore {
     private static func key(_ outDirectory: URL) -> String { "playbookBackup:" + outDirectory.standardizedFileURL.path }
     static let legacyClaimedKey = "playbookBackupLegacyClaimed"
 
+    static func isSaved(for outDirectory: URL, defaults: UserDefaults = .standard) -> Bool { defaults.data(forKey: key(outDirectory)) != nil }
+
     /// This graph's settings. Versions before per-graph settings kept one set for every graph:
     /// the first graph to ask takes it over, and the check before each push catches a wrong guess.
     static func load(for outDirectory: URL, defaults: UserDefaults = .standard) -> PlaybookBackupSettings {
@@ -259,8 +264,7 @@ enum PlaybookBackupStore {
     }
 }
 
-/// A copy of the playbook in its own git repo, pushed to a private GitHub repo. It's separate
-/// from graphify-out, which has its own history and holds the large graph.
+/// A copy of the playbook in its own git repo, pushed to a private GitHub repo.
 enum PlaybookBackup {
     static let files = [PlaybookFile.jsonName, PlaybookFile.markdownName]
 

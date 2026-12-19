@@ -3,20 +3,17 @@ import Foundation
 struct GraphEntry: Identifiable, Hashable, Sendable {
     let name: String
     let outDirectory: URL
-    let modifiedAt: Date
 
     var id: String { outDirectory.path }
 }
 
-/// Finds every graphify output folder under a root, machine-wide graph first.
+/// Finds every folder Graphitree maps under a root, the machine-wide one first.
 enum GraphCatalog {
-    /// Graphs for folders the person mapped elsewhere, named after the folder.
+    /// Folders the person mapped elsewhere, named after the folder.
     static func mapped(_ roots: [String], excluding known: Set<String>) -> [GraphEntry] {
         roots.compactMap { root in
-            let out = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("graphify-out", isDirectory: true)
-            guard !known.contains(out.standardizedFileURL.path),
-                  let attributes = try? FileManager.default.attributesOfItem(atPath: out.appendingPathComponent("graph.json").path) else { return nil }
-            return GraphEntry(name: (root as NSString).lastPathComponent, outDirectory: out, modifiedAt: attributes[.modificationDate] as? Date ?? .distantPast)
+            guard let out = DataFolder.inside(URL(fileURLWithPath: root, isDirectory: true)), !known.contains(out.standardizedFileURL.path) else { return nil }
+            return GraphEntry(name: (root as NSString).lastPathComponent, outDirectory: out)
         }
     }
 
@@ -26,28 +23,17 @@ enum GraphCatalog {
         let rootPath = root.standardizedFileURL.path
 
         func visit(_ directory: URL, depth: Int) {
-            guard depth <= maxDepth,
-                  let children = try? fileManager.contentsOfDirectory(
-                      at: directory,
-                      includingPropertiesForKeys: [.isDirectoryKey],
-                      options: [.skipsHiddenFiles]
-                  ) else { return }
+            guard depth <= maxDepth else { return }
+            if let out = DataFolder.inside(directory) {
+                let path = directory.standardizedFileURL.path
+                found.append(GraphEntry(name: path == rootPath ? "Machine-wide" : String(path.dropFirst(rootPath.count + 1)), outDirectory: out))
+            }
+            let children = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
             for child in children {
+                let name = child.lastPathComponent
                 guard (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true,
-                      child.lastPathComponent != "node_modules" else { continue }
-                if child.lastPathComponent == "graphify-out" {
-                    let graph = child.appendingPathComponent("graph.json")
-                    guard let attributes = try? fileManager.attributesOfItem(atPath: graph.path) else { continue }
-                    let parent = child.deletingLastPathComponent().standardizedFileURL.path
-                    let relative = parent == rootPath ? "" : String(parent.dropFirst(rootPath.count + 1))
-                    found.append(GraphEntry(
-                        name: relative.isEmpty ? "Machine-wide" : relative,
-                        outDirectory: child,
-                        modifiedAt: attributes[.modificationDate] as? Date ?? .distantPast
-                    ))
-                } else {
-                    visit(child, depth: depth + 1)
-                }
+                      name != "node_modules", !DataFolder.isOwnName(name) else { continue }
+                visit(child, depth: depth + 1)
             }
         }
 

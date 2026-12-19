@@ -60,24 +60,30 @@ func menuBarAndWidgetChecks() throws {
         try "#!/bin/sh\n".write(toFile: path, atomically: true, encoding: .utf8)
         try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
     }
+    func put(_ text: String, _ path: String) throws { try AgentSetup.write(text, to: toolsHome.path + "/" + path) }
+    let pointer = AgentSetup.block(guidePath: "/g/AGENT_GUIDE.md", root: "/g") + "\n"
+    let skill = "---\nname: graphify\n---\n"
     try install("codex")
-    check(!UsageProvider.shown(home: toolsHome.path).contains(.codex), "Codex installed without graphify's skill or Graphitree's pointer isn't listed under Connected, so its usage doesn't show")
-    let codexSkill = toolsHome.appendingPathComponent(".codex/skills/graphify/SKILL.md")
-    try manager.createDirectory(at: codexSkill.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try "skill".write(to: codexSkill, atomically: true, encoding: .utf8)
-    check(UsageProvider.shown(home: toolsHome.path).contains(.codex), "with graphify's skill in it, as AI Models lists it under Connected, it shows")
-    let codexState = CodingToolState(isInstalled: true, builds: true, reads: false)
-    check(codexState.isListed && !codexState.isConnected, "the skill alone lists a tool under Connected, though setup isn't finished")
+    expectEqual(UsageProvider.shown(home: toolsHome.path), [], "Codex on this Mac with nothing of Graphitree's in it isn't listed under Connected, so its usage doesn't show")
+    try put(skill, ".codex/skills/graphify/SKILL.md")
+    expectEqual(UsageProvider.shown(home: toolsHome.path), [.codex], "a tool with only the skill an earlier version put in it still shows, so its usage doesn't vanish")
+    try install("gemini")
+    try put("# Mine\n\n" + pointer, ".gemini/GEMINI.md")
+    expectEqual(UsageProvider.shown(home: toolsHome.path), [.codex, .gemini], "one with only Graphitree's pointer shows")
+    try install("copilot")
+    try put(skill, ".copilot/skills/graphify/SKILL.md")
+    try put(pointer, ".copilot/copilot-instructions.md")
+    expectEqual(UsageProvider.shown(home: toolsHome.path), [.codex, .gemini, .copilot], "and so does one with both")
+    try put(skill, ".config/opencode/skills/graphify/SKILL.md")
+    try put(pointer, ".config/opencode/AGENTS.md")
+    expectEqual(UsageProvider.shown(home: toolsHome.path), [.codex, .gemini, .copilot], "a tool that's no longer on this Mac doesn't show, whatever it left behind")
     try install("claude")
-    check(UsageProvider.shown(home: toolsHome.path).contains(.claude), "Claude Code shows once Graphitree can build with it, skill or not")
-    expectEqual(UsageProvider.shown(home: toolsHome.path), [.claude, .codex], "shown tools keep the switch's order")
+    expectEqual(UsageProvider.shown(home: toolsHome.path), [.claude, .codex, .gemini, .copilot], "Claude Code shows once it's on this Mac, since the chats can use it, and shown tools keep the switch's order")
     try install("agy")
-    check(!UsageProvider.shown(home: toolsHome.path).contains(.antigravity),
-          "agy installed with nothing of Graphitree's in ~/.gemini/config isn't listed under Connected, so Antigravity's usage doesn't show")
-    let antigravityRules = toolsHome.appendingPathComponent(".gemini/config/AGENTS.md")
-    try manager.createDirectory(at: antigravityRules.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try "\(AgentSetup.startMarker)\nA made-up pointer.\n\(AgentSetup.endMarker)\n".write(to: antigravityRules, atomically: true, encoding: .utf8)
-    expectEqual(UsageProvider.shown(home: toolsHome.path), [.claude, .codex, .antigravity],
+    expectEqual(UsageProvider.shown(home: toolsHome.path), [.claude, .codex, .gemini, .copilot],
+                "agy installed with nothing of Graphitree's in ~/.gemini/config isn't listed under Connected, so Antigravity's usage doesn't show")
+    try put(pointer, ".gemini/config/AGENTS.md")
+    expectEqual(UsageProvider.shown(home: toolsHome.path), [.claude, .codex, .gemini, .antigravity, .copilot],
                 "with Graphitree's pointer in its rules, as AI Models lists it under Connected, Antigravity shows, after Gemini's place")
 
     // MARK: Beside the menu bar icon

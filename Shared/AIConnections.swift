@@ -2,50 +2,39 @@ import Foundation
 import Security
 
 // Everything Graphitree can connect, split by what it's for:
-// - building the graph: coding tools you sign in to, API keys, and models on this Mac;
-// - asking the knowledge base: chat apps, through Graphitree's own MCP server (`graphitree mcp`).
-// A coding tool does both, so connecting it sets up both.
+// - answering the Playbook and Workflow chats: Claude Code, API keys, and models on this Mac;
+// - asking Graphitree about your projects: coding tools, through a pointer to the guide in their
+//   instructions file, and chat apps, through Graphitree's own MCP server (`graphitree mcp`).
+// Claude Code does both.
 
 // MARK: - Coding tools
 
-/// A coding agent that signs in with its own account. It can run graphify's skill to build the
-/// graph, and it works in your repos, so it can read the guide too.
+/// A coding agent that signs in with its own account. It works in your repos, and Graphitree's
+/// lines in its instructions file tell it to read the guide and ask first.
 struct CodingTool: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
     /// What the person signs in with.
     let account: String
-    /// graphify's name for the tool, as in `graphify install --platform <platform>`.
-    let platform: String
     /// Commands whose presence means the tool is installed.
     let commands: [String]
     /// App bundles whose presence means the tool is installed.
     let apps: [String]
-    /// Where graphify puts its skill, from the home folder.
+    /// Where graphify's skill is, from the home folder, if an earlier version put it there. A tool that
+    /// has only that is still listed, and the move offers to take it away (`ToolChange`).
     let skillPath: String
     /// The instructions file the tool reads at the start of every session, from the home folder.
     let instructionsPath: String
-    /// What else graphify's installer changes, said in the preview.
-    let installerAlsoChanges: String?
-    /// How to build the graph from inside the tool.
-    let buildHint: String
-    /// The graphify backend Graphitree can drive with this tool's sign-in, if there is one.
-    let graphitreeBackend: String?
+    /// Whether the Playbook and Workflow chats can run this tool, with its own sign-in.
+    var answersChats = false
 
     func skillFile(home: String) -> String { home + "/" + skillPath }
     func instructionsFile(home: String) -> String { home + "/" + instructionsPath }
-    var installArguments: [String] { ["install", "--platform", platform] }
 }
 
-/// Another tool graphify can install its skill into. Graphitree lists these but doesn't set them up.
-struct OtherSkillTool: Hashable, Sendable {
-    let name: String
-    let platform: String
-}
+// MARK: - Models with a key, or on this Mac
 
-// MARK: - Models graphify calls itself
-
-/// A model graphify can call directly while it builds, with an API key or on this Mac.
+/// A model the chats can call directly, with an API key or on this Mac.
 struct ModelProvider: Identifiable, Hashable, Sendable {
     enum Access: Hashable, Sendable {
         case apiKey
@@ -53,7 +42,7 @@ struct ModelProvider: Identifiable, Hashable, Sendable {
     }
 
     struct Setting: Hashable, Sendable {
-        /// The environment variable graphify reads.
+        /// What the value is saved under: the environment variable its maker uses.
         let variable: String
         let label: String
         let placeholder: String
@@ -62,17 +51,11 @@ struct ModelProvider: Identifiable, Hashable, Sendable {
     }
 
     let id: String
-    /// graphify's `--backend` name.
-    let backend: String
     let name: String
     let access: Access
-    /// graphify's default model, shown as the placeholder for the model field.
+    /// The model the chats use when none is saved, shown as the placeholder for the model field.
     let defaultModel: String
     let settings: [Setting]
-    /// Set for the person when they can't be asked, such as the key a local server ignores.
-    let fixedEnvironment: [String: String]
-    /// The Python module graphify needs to talk to this provider.
-    let module: String
     /// Where to get a key, or how to start the server.
     let note: String
     /// Whether the model field must be filled, because there's no sensible default.
@@ -81,7 +64,7 @@ struct ModelProvider: Identifiable, Hashable, Sendable {
 
 // MARK: - Chat apps
 
-/// An app that can ask Graphitree's MCP server. Chat apps can't build the graph.
+/// An app that can ask Graphitree's MCP server.
 struct ChatApp: Identifiable, Hashable, Sendable {
     enum Format: Hashable, Sendable {
         /// `{"mcpServers": {name: {command, args}}}`, used by most clients.
@@ -112,101 +95,97 @@ enum AICatalog {
             id: "claude-code",
             name: "Claude Code",
             account: "Claude Pro or Max plan, or an Anthropic API key",
-            platform: "claude",
             commands: ["claude"],
             apps: ["Claude.app"],
             skillPath: ".claude/skills/graphify/SKILL.md",
             instructionsPath: ".claude/CLAUDE.md",
-            installerAlsoChanges: "graphify also lists its skill in ~/.claude/CLAUDE.md, so /graphify works.",
-            buildHint: "Type /graphify in Claude Code, including the Code tab in the Claude app. Graphitree can also build with this plan.",
-            graphitreeBackend: "claude-cli"
+            answersChats: true
         ),
         CodingTool(
             id: "codex",
             name: "Codex CLI",
             account: "ChatGPT Plus, Pro or Business, or an OpenAI API key",
-            platform: "codex",
             commands: ["codex"],
             apps: ["Codex.app"],
-            // graphify still installs here. Codex now prefers ~/.agents/skills, but keeps reading
-            // this folder for older installs, so the two agree until graphify moves.
             skillPath: ".codex/skills/graphify/SKILL.md",
-            instructionsPath: ".codex/AGENTS.md",
-            installerAlsoChanges: nil,
-            buildHint: "Ask Codex to run the graphify skill on a folder.",
-            graphitreeBackend: nil
+            instructionsPath: ".codex/AGENTS.md"
         ),
         CodingTool(
             id: "gemini",
             name: "Gemini CLI",
             // Since 18 June 2026, personal Google accounts, AI Pro and Ultra included, use Antigravity.
             account: "Gemini Code Assist Standard or Enterprise, or a Gemini API key",
-            platform: "gemini",
             commands: ["gemini"],
             apps: [],
             skillPath: ".gemini/skills/graphify/SKILL.md",
-            instructionsPath: ".gemini/GEMINI.md",
-            installerAlsoChanges: nil,
-            buildHint: "Type /graphify in Gemini CLI.",
-            graphitreeBackend: nil
+            instructionsPath: ".gemini/GEMINI.md"
         ),
         CodingTool(
             id: "antigravity",
             name: "Antigravity",
             account: "A Google account, including Google AI Pro and Ultra",
-            platform: "antigravity",
             commands: ["agy"],
             apps: ["Antigravity.app"],
             // The app and the `agy` CLI share ~/.gemini/config for skills, rules and MCP settings.
             skillPath: ".gemini/config/skills/graphify/SKILL.md",
-            instructionsPath: ".gemini/config/AGENTS.md",
-            installerAlsoChanges: nil,
-            buildHint: "Ask Antigravity to use the graphify skill on a folder.",
-            graphitreeBackend: nil
+            instructionsPath: ".gemini/config/AGENTS.md"
         ),
         CodingTool(
             id: "copilot",
             name: "GitHub Copilot CLI",
             account: "A GitHub Copilot plan",
-            platform: "copilot",
             commands: ["copilot"],
             apps: [],
             skillPath: ".copilot/skills/graphify/SKILL.md",
-            instructionsPath: ".copilot/copilot-instructions.md",
-            installerAlsoChanges: nil,
-            buildHint: "Type /graphify in Copilot CLI.",
-            graphitreeBackend: nil
+            instructionsPath: ".copilot/copilot-instructions.md"
         ),
         CodingTool(
             id: "opencode",
             name: "OpenCode",
             account: "Any provider it supports, by sign-in or API key",
-            platform: "opencode",
             commands: ["opencode"],
             apps: [],
             skillPath: ".config/opencode/skills/graphify/SKILL.md",
-            instructionsPath: ".config/opencode/AGENTS.md",
-            installerAlsoChanges: "graphify also adds its OpenCode plugin to ~/.config/opencode/plugins.",
-            buildHint: "Type /graphify in OpenCode.",
-            graphitreeBackend: nil
+            instructionsPath: ".config/opencode/AGENTS.md"
         ),
-    ]
-
-    /// Tools graphify's own installer supports that Graphitree doesn't set up.
-    static let otherSkillTools: [OtherSkillTool] = [
-        OtherSkillTool(name: "Kimi CLI", platform: "kimi"),
-        OtherSkillTool(name: "Amp", platform: "amp"),
-        OtherSkillTool(name: "Factory Droid", platform: "droid"),
-        OtherSkillTool(name: "Kiro", platform: "kiro"),
-        OtherSkillTool(name: "Kilo Code", platform: "kilo"),
-        OtherSkillTool(name: "Aider", platform: "aider"),
-        OtherSkillTool(name: "Trae", platform: "trae"),
-        OtherSkillTool(name: "OpenClaw", platform: "claw"),
-        OtherSkillTool(name: "Hermes", platform: "hermes"),
-        OtherSkillTool(name: "Pi", platform: "pi"),
-        OtherSkillTool(name: "CodeBuddy", platform: "codebuddy"),
-        OtherSkillTool(name: "Devin CLI", platform: "devin"),
-        OtherSkillTool(name: "Any Agent Skills tool", platform: "agents"),
+        // These also read one instructions file for every project, as their own docs say. Kimi CLI,
+        // Aider, Trae and Hermes don't, and OpenClaw's moves with its profile and agents, so for
+        // those the person adds a file by hand, under Guide.
+        CodingTool(
+            id: "amp", name: "Amp", account: "An Amp account",
+            commands: ["amp"], apps: [],
+            skillPath: ".config/agents/skills/graphify/SKILL.md", instructionsPath: ".config/amp/AGENTS.md"
+        ),
+        CodingTool(
+            id: "droid", name: "Factory Droid", account: "A Factory account",
+            commands: ["droid"], apps: [],
+            skillPath: ".factory/skills/graphify/SKILL.md", instructionsPath: ".factory/AGENTS.md"
+        ),
+        CodingTool(
+            id: "kiro", name: "Kiro", account: "A Kiro account",
+            commands: ["kiro-cli"], apps: ["Kiro.app"],
+            skillPath: ".kiro/skills/graphify/SKILL.md", instructionsPath: ".kiro/steering/AGENTS.md"
+        ),
+        CodingTool(
+            id: "kilo", name: "Kilo Code", account: "A Kilo account, or a provider's API key",
+            commands: ["kilo"], apps: [],
+            skillPath: ".config/kilo/skills/graphify/SKILL.md", instructionsPath: ".config/kilo/AGENTS.md"
+        ),
+        CodingTool(
+            id: "pi", name: "Pi", account: "Any provider it supports, by sign-in or API key",
+            commands: ["pi"], apps: [],
+            skillPath: ".pi/agent/skills/graphify/SKILL.md", instructionsPath: ".pi/agent/AGENTS.md"
+        ),
+        CodingTool(
+            id: "codebuddy", name: "CodeBuddy", account: "A CodeBuddy account",
+            commands: ["codebuddy"], apps: [],
+            skillPath: ".codebuddy/skills/graphify/SKILL.md", instructionsPath: ".codebuddy/CODEBUDDY.md"
+        ),
+        CodingTool(
+            id: "devin-cli", name: "Devin CLI", account: "A Devin account",
+            commands: ["devin"], apps: [],
+            skillPath: ".config/devin/skills/graphify/SKILL.md", instructionsPath: ".config/devin/AGENTS.md"
+        ),
     ]
 
     private static func key(_ variable: String, _ label: String = "API key") -> ModelProvider.Setting {
@@ -215,75 +194,61 @@ enum AICatalog {
 
     static let providers: [ModelProvider] = [
         ModelProvider(
-            id: "anthropic", backend: "claude", name: "Anthropic (Claude)", access: .apiKey,
-            defaultModel: "claude-sonnet-4-6", settings: [key("ANTHROPIC_API_KEY")], fixedEnvironment: [:],
-            module: "anthropic", note: "Get a key at console.anthropic.com. Billed per use.", needsModel: false
+            id: "anthropic", name: "Anthropic (Claude)", access: .apiKey,
+            defaultModel: ChatEngine.anthropicDefaultModel, settings: [key("ANTHROPIC_API_KEY")],
+            note: "Get a key at console.anthropic.com. Billed per use.", needsModel: false
         ),
         ModelProvider(
-            id: "openai", backend: "openai", name: "OpenAI (GPT)", access: .apiKey,
-            defaultModel: "gpt-4.1-mini", settings: [key("OPENAI_API_KEY")], fixedEnvironment: [:],
-            module: "openai", note: "Get a key at platform.openai.com. Billed per use.", needsModel: false
+            id: "openai", name: "OpenAI (GPT)", access: .apiKey,
+            defaultModel: "gpt-4.1-mini", settings: [key("OPENAI_API_KEY")],
+            note: "Get a key at platform.openai.com. Billed per use.", needsModel: false
         ),
         ModelProvider(
-            id: "gemini", backend: "gemini", name: "Google Gemini", access: .apiKey,
-            defaultModel: "gemini-3-flash-preview", settings: [key("GEMINI_API_KEY")], fixedEnvironment: [:],
-            module: "openai", note: "Get a key at aistudio.google.com. Has a free tier.", needsModel: false
+            id: "gemini", name: "Google Gemini", access: .apiKey,
+            defaultModel: "gemini-3-flash-preview", settings: [key("GEMINI_API_KEY")],
+            note: "Get a key at aistudio.google.com. Has a free tier.", needsModel: false
         ),
         ModelProvider(
-            id: "kimi", backend: "kimi", name: "Moonshot Kimi", access: .apiKey,
-            defaultModel: "kimi-k2.6", settings: [key("MOONSHOT_API_KEY")], fixedEnvironment: [:],
-            module: "openai", note: "Get a key at platform.moonshot.ai. Billed per use.", needsModel: false
+            id: "kimi", name: "Moonshot Kimi", access: .apiKey,
+            defaultModel: "kimi-k2.6", settings: [key("MOONSHOT_API_KEY")],
+            note: "Get a key at platform.moonshot.ai. Billed per use.", needsModel: false
         ),
         ModelProvider(
-            id: "deepseek", backend: "deepseek", name: "DeepSeek", access: .apiKey,
-            defaultModel: "deepseek-v4-flash", settings: [key("DEEPSEEK_API_KEY")], fixedEnvironment: [:],
-            module: "openai", note: "Get a key at platform.deepseek.com. Billed per use.", needsModel: false
+            id: "deepseek", name: "DeepSeek", access: .apiKey,
+            defaultModel: "deepseek-v4-flash", settings: [key("DEEPSEEK_API_KEY")],
+            note: "Get a key at platform.deepseek.com. Billed per use.", needsModel: false
         ),
         ModelProvider(
-            id: "azure", backend: "azure", name: "Azure OpenAI", access: .apiKey,
+            id: "azure", name: "Azure OpenAI", access: .apiKey,
             defaultModel: "gpt-4o",
             settings: [
                 key("AZURE_OPENAI_API_KEY"),
                 ModelProvider.Setting(variable: "AZURE_OPENAI_ENDPOINT", label: "Endpoint", placeholder: "https://name.openai.azure.com", isSecret: false, isRequired: true),
             ],
-            fixedEnvironment: [:],
-            module: "openai", note: "Your organisation's Azure deployment. The model is the deployment name.", needsModel: false
+            note: "Your organisation's Azure deployment. The model is the deployment name.", needsModel: false
         ),
         ModelProvider(
-            id: "bedrock", backend: "bedrock", name: "Amazon Bedrock", access: .apiKey,
-            defaultModel: "anthropic.claude-3-5-sonnet-20241022-v2:0",
-            settings: [
-                ModelProvider.Setting(variable: "AWS_PROFILE", label: "AWS profile", placeholder: "default", isSecret: false, isRequired: true),
-                ModelProvider.Setting(variable: "AWS_REGION", label: "Region", placeholder: "us-east-1", isSecret: false, isRequired: true),
-            ],
-            fixedEnvironment: [:],
-            module: "boto3", note: "Signs in with a profile from ~/.aws, so there's no key to paste here.", needsModel: false
-        ),
-        ModelProvider(
-            id: "ollama", backend: "ollama", name: "Ollama", access: .local,
+            id: "ollama", name: "Ollama", access: .local,
             defaultModel: "qwen2.5-coder:7b",
             settings: [
                 ModelProvider.Setting(variable: "OLLAMA_BASE_URL", label: "Server", placeholder: "http://localhost:11434/v1", isSecret: false, isRequired: false),
             ],
-            fixedEnvironment: [:],
-            module: "openai", note: "Free and private. Install it from ollama.com, then pull a model.", needsModel: false
+            note: "Free and private. Install it from ollama.com, then pull a model.", needsModel: false
         ),
         ModelProvider(
-            id: "openai-compatible", backend: "openai", name: "LM Studio, llama.cpp or vLLM", access: .local,
+            id: "openai-compatible", name: "LM Studio, llama.cpp or vLLM", access: .local,
             defaultModel: "the model your server serves",
             settings: [
                 ModelProvider.Setting(variable: "OPENAI_BASE_URL", label: "Server", placeholder: "http://localhost:1234/v1", isSecret: false, isRequired: true),
             ],
-            // graphify insists on a key for the OpenAI backend; local servers ignore it.
-            fixedEnvironment: ["OPENAI_API_KEY": "local"],
-            module: "openai", note: "Any server on this Mac that speaks the OpenAI API.", needsModel: true
+            note: "Any server on this Mac that speaks the OpenAI API.", needsModel: true
         ),
     ]
 
     static let chatApps: [ChatApp] = [
         ChatApp(
             id: "claude-desktop", name: "Claude Desktop",
-            detail: "Chats in the Claude app. Its Code tab is Claude Code, which is set up under Build the graph.",
+            detail: "Chats in the Claude app. Its Code tab is Claude Code, which is set up under Models.",
             apps: ["Claude.app"], configPath: "Library/Application Support/Claude/claude_desktop_config.json", format: .mcpServers
         ),
         ChatApp(
@@ -360,24 +325,47 @@ enum ToolLocator {
 
 // MARK: - State
 
-/// Which of a coding tool's two sides are set up.
+/// What's in a coding tool on this Mac.
 struct CodingToolState: Equatable, Sendable {
     var isInstalled: Bool
-    /// graphify's skill is in the tool, so it can build the graph.
-    var builds: Bool
-    /// Graphitree's pointer is in the tool's instructions, so it reads the guide.
-    var reads: Bool
-
-    var isConnected: Bool { builds && reads }
-    var isPartial: Bool { builds != reads }
+    /// Graphitree's pointer is in the tool's instructions, so it reads the guide and asks first.
+    /// Nothing else connects a tool.
+    var isConnected: Bool
+    /// graphify's skill, which earlier versions put in the tool. It only keeps the tool listed.
+    var hasOldSkill: Bool
 
     static func read(_ tool: CodingTool, home: String) -> CodingToolState {
         let instructions = (try? String(contentsOfFile: tool.instructionsFile(home: home), encoding: .utf8)) ?? ""
         return CodingToolState(
             isInstalled: ToolLocator.isInstalled(tool, home: home),
-            builds: FileManager.default.fileExists(atPath: tool.skillFile(home: home)),
-            reads: AgentSetup.isConnected(instructions)
+            isConnected: AgentSetup.isConnected(instructions),
+            hasOldSkill: FileManager.default.fileExists(atPath: tool.skillFile(home: home))
         )
+    }
+}
+
+extension CodingTool {
+    /// What AI Models says about the tool: what it does now, or what's needed first.
+    func detail(_ state: CodingToolState) -> String {
+        if !state.isInstalled {
+            let places = "the \(commands.joined(separator: " or ")) command" + (apps.isEmpty ? "" : " or \(apps.joined(separator: ", "))")
+            return "Graphitree looks for \(places). Install \(name), then come back."
+        }
+        return state.isConnected ? "Asks Graphitree before it reads code in your projects." : "Connect it, and it asks Graphitree before it reads code in your projects."
+    }
+
+    /// Said where the tool is offered as a model to add, which is only while its command is missing.
+    var neededByChats: String? {
+        !answersChats ? nil : "To answer your chats, Graphitree needs the \(commands.joined(separator: " or ")) command. Install \(name), then come back."
+    }
+
+    /// What connecting or disconnecting the tool changes, said before it's done. Connecting shows
+    /// the lines themselves under this.
+    func changeSummary(connect: Bool, home: String) -> String {
+        let file = AgentGuide.abbreviate(instructionsFile(home: home))
+        return connect
+            ? "\(name) reads \(file) at the start of every session. This adds these lines to the end of it:"
+            : "Removes Graphitree's lines from \(file). Everything else in it stays."
     }
 }
 
@@ -446,7 +434,7 @@ struct AIKeychain: Sendable {
     }
 }
 
-/// Settings for the models graphify calls itself. Secrets go to the Keychain, the rest to defaults.
+/// Settings for the models the chats call directly. Secrets go to the Keychain, the rest to defaults.
 struct AIProviderStore: @unchecked Sendable {
     let defaults: UserDefaults
     let keychain: AIKeychain
@@ -508,110 +496,28 @@ struct AIProviderStore: @unchecked Sendable {
     }
 }
 
-// MARK: - Building with a model
+// MARK: - The chats' model
 
-/// A second pass after `graphify update`: `graphify extract`, which sends new or changed docs,
-/// papers and images to a model, then `graphify label`, which names new groups with it.
-struct DocsPass: Equatable, Sendable {
-    enum Billing: Equatable, Sendable {
-        case plan
-        case apiAccount
-        case thisMac
-    }
-
-    let name: String
-    let backend: String
-    let model: String?
-    let environment: [String: String]
-    let billing: Billing
-    /// The Python module graphify needs for this backend, if any.
-    let module: String?
-
-    /// `extract` reads the docs; `label --missing-only` then names only the groups that have no
-    /// real name yet (update gives them stand-ins) and rewrites the report, which `extract` leaves alone.
-    func steps(root: String) -> [[String]] {
-        [
-            ["extract", root, "--backend", backend] + (model.map { ["--model", $0] } ?? []),
-            ["label", root, "--missing-only", "--backend=\(backend)"] + (model.map { ["--model=\($0)"] } ?? []),
-        ]
-    }
-}
-
-/// Which model Graphitree's rebuild uses for docs. Stored as a coding tool's or provider's id.
-enum BuildChoice {
+/// Which model the Playbook and Workflow chats talk to. Stored as a coding tool's or provider's id.
+enum ChatChoice {
+    /// The key is from when the same model also built the graph, so a choice made then still holds.
     static let defaultsKey = "buildModel"
+    /// What's stored when nobody has picked: the first one that's set up.
+    static let automatic = "auto"
+    /// What 0.11 stored for building the graph from code alone, without a model. The chats take it
+    /// as nobody having picked.
+    static let codeOnly = "none"
 
     /// Every choice that is set up right now, as (id, name).
     static func options(home: String, store: AIProviderStore) -> [(id: String, name: String)] {
         var result: [(String, String)] = []
-        for tool in AICatalog.codingTools where tool.graphitreeBackend != nil && ToolLocator.command(tool.commands, home: home) != nil {
+        for tool in AICatalog.codingTools where tool.answersChats && ToolLocator.command(tool.commands, home: home) != nil {
             result.append((tool.id, "\(tool.name), with your plan"))
         }
         for provider in AICatalog.providers where store.isConfigured(provider) {
             result.append((provider.id, provider.name))
         }
         return result
-    }
-
-    static func docsPass(for id: String, home: String, store: AIProviderStore) -> DocsPass? {
-        if let tool = AICatalog.codingTools.first(where: { $0.id == id }), let backend = tool.graphitreeBackend {
-            guard ToolLocator.command(tool.commands, home: home) != nil else { return nil }
-            return DocsPass(name: tool.name, backend: backend, model: nil, environment: Self.environment(forCodingBackend: backend), billing: .plan, module: nil)
-        }
-        guard let provider = AICatalog.providers.first(where: { $0.id == id }), store.isConfigured(provider) else { return nil }
-        let values = store.values(for: provider)
-        var environment = provider.fixedEnvironment
-        for setting in provider.settings {
-            if let value = values[setting.variable], !value.isEmpty { environment[setting.variable] = value }
-        }
-        let model = values[AIProviderStore.modelVariable].flatMap { $0.isEmpty ? nil : $0 }
-        return DocsPass(
-            name: provider.name,
-            backend: provider.backend,
-            model: model,
-            environment: environment,
-            billing: provider.access == .local ? .thisMac : .apiAccount,
-            module: provider.module
-        )
-    }
-
-    /// graphify gives each call 10 minutes, then throws the work away and retries the chunk in
-    /// halves. A Claude Code call over a chunk heavy with images can need longer than that, so it
-    /// gets 30 minutes: a slow chunk finishes once instead of being paid for again in pieces.
-    static func environment(forCodingBackend backend: String) -> [String: String] {
-        backend == "claude-cli" ? ["GRAPHIFY_API_TIMEOUT": "1800"] : [:]
-    }
-}
-
-// MARK: - graphify's optional modules
-
-/// graphify talks to most providers, and serves MCP, through optional Python modules.
-enum GraphifyModules {
-    static let tracked = ["mcp", "openai", "anthropic", "boto3"]
-
-    /// The modules graphify's Python can import. Empty when graphify isn't found.
-    static func available(python: String) -> Set<String> {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: python)
-        let names = tracked.map { "'\($0)'" }.joined(separator: ",")
-        process.arguments = ["-c", "import importlib.util as u\nfor m in [\(names)]:\n    print(m if u.find_spec(m) else '')"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = Pipe()
-        guard (try? process.run()) != nil else { return [] }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return Set(String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init).filter { !$0.isEmpty })
-    }
-
-    /// The command that adds modules to graphify's own Python, matched to how graphify was installed.
-    static func installCommand(modules: [String], python: String?, home: String) -> String {
-        let list = modules.joined(separator: " ")
-        guard let python else { return "uv tool install --force graphifyy && uv pip install --python ~/.local/share/uv/tools/graphifyy/bin/python \(list)" }
-        let shown = AgentGuide.abbreviate(python)
-        if python.contains("/uv/tools/") { return "uv pip install --python \(shown) \(list)" }
-        if python.contains("/pipx/venvs/") { return "pipx inject graphifyy \(list)" }
-        return "\(shown) -m pip install \(list)"
     }
 }
 
@@ -643,6 +549,11 @@ enum CommandLineTool {
     }
 
     static func isInstalled(home: String) -> Bool { FileManager.default.isExecutableFile(atPath: linkPath(home: home)) }
+
+    /// How to run it from a shell: by name once it's linked, else the app's own copy by its path.
+    static func shellCommand(home: String, bundled: String? = bundledPath) -> String? {
+        isInstalled(home: home) ? commandName : bundled.map { "\"\($0)\"" }
+    }
 
     /// Links the command. Never replaces a real file someone else put there.
     static func link(to target: String, home: String) throws {
@@ -706,6 +617,39 @@ extension AgentSetup {
         return servers[serverName] != nil
     }
 
+    /// The settings with Graphitree's server told to use another folder, or nil when it isn't using
+    /// `old`. Nothing else changes, not even the order.
+    static func mcpPointing(_ data: Data, format: ChatApp.Format, from old: String, to new: String) -> Data? {
+        guard var root = try? parseObject(data), var servers = root[serversKey(format)] as? [String: Any],
+              var entry = servers[serverName] as? [String: Any], var args = entry["args"] as? [String],
+              let place = args.firstIndex(of: "--graph").map({ $0 + 1 }), args.indices.contains(place),
+              WorkflowServing.standard(args[place]) == WorkflowServing.standard(old) else { return nil }
+        let given = args[place]
+        args[place] = new
+        entry["args"] = args
+        servers[serverName] = entry
+        root[serversKey(format)] = servers
+        // Writing the whole file again would put it in another order, so only the folder's text is
+        // replaced, as long as that gives the same settings.
+        func written(_ text: String) -> String { (try? JSONEncoder().encode(text)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
+        let text = String(decoding: data, as: UTF8.self)
+        for form in [written(given), written(given).replacingOccurrences(of: "\\/", with: "/")] {
+            let updated = Data(text.replacingOccurrences(of: form, with: written(new).replacingOccurrences(of: "\\/", with: "/")).utf8)
+            if let read = try? parseObject(updated), (read as NSDictionary).isEqual(to: root) { return updated }
+        }
+        return try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+
+    /// The servers that aren't Graphitree's, each as its name and how it's started, or nil when the
+    /// settings can't be read.
+    static func mcpOtherServers(_ data: Data, format: ChatApp.Format) -> [String]? {
+        guard let root = try? parseObject(data) else { return nil }
+        return (root[serversKey(format)] as? [String: Any] ?? [:]).filter { $0.key != serverName }.sorted { $0.key < $1.key }.map { name, entry in
+            let entry = entry as? [String: Any] ?? [:]
+            return "\(name): " + ([entry["command"] as? String ?? ""] + (entry["args"] as? [String] ?? [])).joined(separator: " ")
+        }
+    }
+
     /// The entry as it would appear in the file, for the preview.
     static func mcpPreview(_ format: ChatApp.Format, launch: MCPLaunch) -> String {
         let entry = [serverName: mcpEntry(format, launch: launch)]
@@ -724,79 +668,5 @@ extension AgentSetup {
     enum MCPConfigError: LocalizedError {
         case notAnObject
         var errorDescription: String? { "The settings file isn't a JSON object, so Graphitree left it alone." }
-    }
-}
-
-// MARK: - Running graphify for setup
-
-enum GraphifyCommand {
-    struct Failure: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
-    }
-
-    /// Runs graphify and returns what it printed. `home` replaces HOME, so a test can use a fake one.
-    static func run(
-        _ arguments: [String],
-        in directory: URL,
-        home: String? = nil,
-        environment extra: [String: String] = [:],
-        timeout: TimeInterval = 60
-    ) throws -> String {
-        guard let executable = GraphRebuilder.locateGraphify() else {
-            throw Failure(message: "graphify isn't installed where Graphitree looks for it (~/.local/bin, /opt/homebrew/bin or /usr/local/bin).")
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.currentDirectoryURL = directory
-        var environment = ProcessInfo.processInfo.environment
-        let realHome = FileManager.default.homeDirectoryForCurrentUser.path
-        environment["PATH"] = "\(realHome)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (environment["PATH"] ?? "")
-        environment["GRAPHIFY_NO_TIPS"] = "1"
-        if let home { environment["HOME"] = home }
-        environment.merge(extra) { _, new in new }
-        process.environment = environment
-        let output = Pipe()
-        let errors = Pipe()
-        process.standardOutput = output
-        process.standardError = errors
-        try process.run()
-
-        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
-        // Both pipes are drained at once, so neither can fill up and stall graphify.
-        var errorData = Data()
-        let errorsRead = DispatchGroup()
-        errorsRead.enter()
-        DispatchQueue.global().async {
-            errorData = errors.fileHandleForReading.readDataToEndOfFile()
-            errorsRead.leave()
-        }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        errorsRead.wait()
-        deadline.cancel()
-
-        if process.terminationReason == .uncaughtSignal {
-            throw Failure(message: "graphify took longer than \(Int(timeout)) seconds, so it was stopped.")
-        }
-        guard process.terminationStatus == 0 else {
-            let message = String(decoding: errorData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw Failure(message: message.isEmpty ? "graphify stopped with exit \(process.terminationStatus)." : message)
-        }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    /// Installs graphify's skill into a coding tool. It runs in an empty folder, so the parts of
-    /// graphify's installer meant for one project (such as a GEMINI.md there) are thrown away.
-    static func installSkill(_ tool: CodingTool, home: String) throws {
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-install-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        _ = try run(tool.installArguments, in: scratch, home: home, timeout: 120)
-        guard FileManager.default.fileExists(atPath: tool.skillFile(home: home)) else {
-            throw Failure(message: "graphify finished, but its skill isn't at \(AgentGuide.abbreviate(tool.skillFile(home: home))).")
-        }
     }
 }

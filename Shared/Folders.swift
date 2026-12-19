@@ -159,6 +159,21 @@ struct FolderLabel: Codable, Hashable, Identifiable, Sendable {
         default: return purpose.title
         }
     }
+
+    /// For a new folder. Folders with the same area name share an area. A new one isn't put in with ones
+    /// that can't be seen in it because they aren't `here`. Its area is called after itself then.
+    func apart(from saved: FolderMap?, here: Set<String>) -> FolderLabel {
+        func same(_ name: String) -> [FolderLabel] { saved?.folders.filter { $0.areaName.lowercased() == name.lowercased() } ?? [] }
+        guard !same(areaName).isEmpty, !same(areaName).contains(where: { here.contains($0.path) }) else { return self }
+        var label = self, count = 2
+        label.name = path
+        // A folder called archive would have that area's name again.
+        while !same(label.name).isEmpty {
+            label.name = "\(path) \(count)"
+            count += 1
+        }
+        return label
+    }
 }
 
 struct FolderMap: Codable, Equatable, Sendable {
@@ -217,6 +232,19 @@ struct FolderMap: Codable, Equatable, Sendable {
     }
 
     func label(_ path: String) -> FolderLabel? { folders.first { $0.path == path } }
+
+    /// With the saved labels of the main folders that weren't `shown`, such as on a disk that isn't
+    /// attached. Nobody changed those, and they say what's in them and whose it is.
+    func keeping(_ saved: FolderMap?, notIn shown: [FolderLabel]) -> FolderMap {
+        var map = self
+        let known = Set((shown + folders).map(\.path))
+        map.folders += (saved?.folders ?? []).filter { !known.contains($0.path) }.map { label in
+            var label = label
+            label.purpose = kinds.resolve(label.purpose)
+            return label
+        }
+        return map
+    }
 
     var groups: Set<String> { Set(folders.filter(\.holdsProjects).map(\.path)) }
 
@@ -295,8 +323,13 @@ struct FolderScanResult: Equatable, Sendable {
 }
 
 enum FolderScan {
-    /// Never main folders: graphify's own output and installed packages.
-    static let skipped: Set<String> = ["graphify-out", "node_modules"]
+    /// Names that are never a project's: Graphitree's own folder, the one before it, and installed packages.
+    static func isReserved(_ name: String) -> Bool { DataFolder.isOwnName(name) || name == "node_modules" }
+
+    /// Whether what has this name in `root` is never listed: a reserved name, or a copy Graphitree made.
+    static func isSkipped(_ name: String, in root: String) -> Bool {
+        isReserved(name) || GraphCopies.isOne(URL(fileURLWithPath: root).appendingPathComponent(name))
+    }
 
     static func scan(root: String, identity: [String] = gitIdentity()) -> FolderScanResult {
         let fileManager = FileManager.default
@@ -312,7 +345,7 @@ enum FolderScan {
                 result.looseFiles.append(name)
                 continue
             }
-            guard !skipped.contains(name) else { continue }
+            guard !isSkipped(name, in: root) else { continue }
             if isRepo(entry.path) {
                 let info = repoInfo(entry.path, relative: name, identity: identity)
                 result.folders.append(FolderInfo(path: name, repo: info, children: [], lastActive: info.lastActive))
@@ -340,7 +373,7 @@ enum FolderScan {
         if let cached = groupCache.object(forKey: root as NSString) as? [String] { return Set(cached) }
         let fileManager = FileManager.default
         var groups: [String] = []
-        for name in (try? fileManager.contentsOfDirectory(atPath: root)) ?? [] where !name.hasPrefix(".") && !skipped.contains(name) {
+        for name in (try? fileManager.contentsOfDirectory(atPath: root)) ?? [] where !name.hasPrefix(".") && !isSkipped(name, in: root) {
             let path = (root as NSString).appendingPathComponent(name)
             var isDirectory: ObjCBool = false
             guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue, !isRepo(path) else { continue }
@@ -445,14 +478,9 @@ enum FolderScan {
     // MARK: Suggestions
 
     /// A first guess at what a folder is for, from its name and history. The person can change it.
+    /// It says nothing is left out: until the person decides, everything is indexed.
     static func suggestedLabel(for folder: FolderInfo) -> FolderLabel {
         let name = folder.path.lowercased()
-        if folder.path == PlaybookFile.graphFolder, folder.repo == nil, folder.children.isEmpty {
-            return FolderLabel(path: folder.path, purpose: .notes, name: "Playbook", note: "Graphitree's copy of the owner's playbook, so graph questions find their library picks and stack")
-        }
-        if folder.path == MemoryCopy.graphFolder, folder.repo == nil {
-            return FolderLabel(path: folder.path, purpose: .notes, name: "AI memory", note: "Graphitree's copy of the notes Claude Code keeps from past sessions in each project, so graph questions find how a problem was solved before")
-        }
         let purpose: FolderPurpose
         if ["work", "job", "company", "office", "employer"].contains(name) {
             purpose = .work
@@ -469,44 +497,24 @@ enum FolderScan {
         } else {
             purpose = .other
         }
-        return FolderLabel(path: folder.path, purpose: purpose, holdsProjects: folder.looksLikeGroup, isIncluded: !purpose.isLeftOutByDefault)
+        return FolderLabel(path: folder.path, purpose: purpose, holdsProjects: folder.looksLikeGroup, isIncluded: true)
+    }
+
+    /// The same beside the labels that are saved.
+    static func suggestedLabel(for folder: FolderInfo, saved: FolderMap?, here: Set<String>) -> FolderLabel {
+        var label = suggestedLabel(for: folder)
+        label.purpose = (saved?.kinds ?? FolderPurpose.defaults).resolve(label.purpose)
+        return label.apart(from: saved, here: here)
     }
 
     /// Saved labels for folders that still exist, and suggestions for new ones. Groups first.
     static func labels(saved: FolderMap?, scan: FolderScanResult) -> [FolderLabel] {
-        let kinds = saved?.kinds ?? FolderPurpose.defaults
-        let labels = scan.folders.map { folder -> FolderLabel in
-            if let label = saved?.label(folder.path) { return label }
-            var label = suggestedLabel(for: folder)
-            label.purpose = kinds.resolve(label.purpose)
-            return label
-        }
+        let here = Set(scan.folders.map(\.path))
+        let labels = scan.folders.map { folder in saved?.label(folder.path) ?? suggestedLabel(for: folder, saved: saved, here: here) }
         return labels.sorted { a, b in
             if a.holdsProjects != b.holdsProjects { return a.holdsProjects }
             return a.path.localizedStandardCompare(b.path) == .orderedAscending
         }
-    }
-}
-
-// MARK: - What labels change
-
-enum FolderIgnore {
-    /// The `.graphifyignore` line that leaves a folder out.
-    static func line(for path: String) -> String { SourcePath.ignoreLine(for: path.hasSuffix("/") ? path : path + "/") }
-
-    /// Lines to add for folders left out, and lines to take away for folders included again.
-    static func changes(for labels: [FolderLabel]) -> (add: [String], remove: [String]) {
-        (labels.filter { !$0.isIncluded }.map { line(for: $0.path) }, labels.filter(\.isIncluded).map { line(for: $0.path) })
-    }
-}
-
-extension IgnoreFile {
-    /// Takes out exact lines. Comments and everything else stay.
-    static func removing(_ lines: [String], from text: String) -> String {
-        let unwanted = Set(lines.map { $0.trimmingCharacters(in: .whitespaces) })
-        guard !unwanted.isEmpty else { return text }
-        let kept = text.components(separatedBy: "\n").filter { !unwanted.contains($0.trimmingCharacters(in: .whitespaces)) }
-        return kept.joined(separator: "\n")
     }
 }
 
@@ -517,7 +525,7 @@ struct TidyTip: Identifiable, Hashable, Sendable {
         case label(path: String, purpose: FolderPurpose)
         /// Move these top-level items into one of these folders, after the person picks and confirms.
         case move(paths: [String], destinations: [String])
-        /// Leave these repos out of the graph through `.graphifyignore`.
+        /// Leave these repos out of the index.
         case leaveOut(paths: [String])
         /// Show these top-level items in Finder, for the person to deal with.
         case reveal(paths: [String])
@@ -571,14 +579,13 @@ enum TidyTips {
     static let staleAfter: TimeInterval = 365 * 24 * 3600
 
     /// `root` lets a tip check the destination for a file that's already there.
-    static func tips(scan: FolderScanResult, labels: [FolderLabel], ignored: Set<String>, root: String? = nil, now: Date = .now) -> [TidyTip] {
+    static func tips(scan: FolderScanResult, labels: [FolderLabel], leftOut: LeftOut = LeftOut(lines: []), root: String? = nil, now: Date = .now) -> [TidyTip] {
         var tips: [TidyTip] = []
         let byPath = Dictionary(labels.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let groups = labels.filter(\.holdsProjects).map(\.path)
-        // Somewhere to put things: groups and plain folders, never someone's repo or Graphitree's playbook copy.
-        let mainFolders = scan.folders.filter { $0.repo == nil && $0.path != PlaybookFile.graphFolder }.map(\.path)
+        // Somewhere to put things: groups and plain folders, never someone's repo.
+        let mainFolders = scan.folders.filter { $0.repo == nil }.map(\.path)
         let projects = scan.folders.flatMap { $0.children.map(\.path) }
-        func isIgnored(_ path: String) -> Bool { ignored.contains(FolderIgnore.line(for: path)) }
         func when(_ date: Date) -> String { date.formatted(.dateTime.month(.abbreviated).year()) }
 
         // Loose files, grouped by the project their name points at.
@@ -592,7 +599,7 @@ enum TidyTips {
                 tips.append(TidyTip(
                     id: "loose", symbol: "doc.badge.ellipsis",
                     title: "\(count) at the top level",
-                    detail: "\(files.joined(separator: ", ")). Files outside any folder show up as projects of their own. Move them into the folder they belong to.",
+                    detail: "\(files.joined(separator: ", ")). Files outside a project aren't in the index. Move them into the folder they belong to.",
                     action: .move(paths: files, destinations: mainFolders)
                 ))
             } else {
@@ -602,7 +609,7 @@ enum TidyTips {
                     tips.append(TidyTip(
                         id: "copies:\(destination)", symbol: "doc.on.doc",
                         title: files.count == 1 ? "\(files[0]) is a copy of one in \(places.sorted().joined(separator: ", "))" : "\(files.count) loose files are copies of ones in \(places.sorted().joined(separator: ", "))",
-                        detail: "\(files.joined(separator: ", ")). The graph reads both copies.",
+                        detail: "\(files.joined(separator: ", ")). Only the copy inside the project is in the index.",
                         action: .reveal(paths: files),
                         subject: .copies(Dictionary(uniqueKeysWithValues: zip(files, copies.map { destination + "/" + $0 })))
                     ))
@@ -612,7 +619,7 @@ enum TidyTips {
                 tips.append(TidyTip(
                     id: "loose:\(destination)", symbol: "doc.badge.arrow.up",
                     title: "\(count) look\(files.count == 1 ? "s" : "") like \(files.count == 1 ? "it belongs" : "they belong") in \(destination)",
-                    detail: "\(files.joined(separator: ", ")) sit\(files.count == 1 ? "s" : "") at the top level. Moving \(files.count == 1 ? "it" : "them") puts \(files.count == 1 ? "it" : "them") with the project in the graph.\(note)",
+                    detail: "\(files.joined(separator: ", ")) sit\(files.count == 1 ? "s" : "") at the top level, outside any project. Moving \(files.count == 1 ? "it" : "them") puts \(files.count == 1 ? "it" : "them") with \(files.count == 1 ? "its" : "their") project.\(note)",
                     action: .move(paths: files, destinations: [destination] + mainFolders)
                 ))
             }
@@ -626,7 +633,7 @@ enum TidyTips {
                 tips.append(TidyTip(
                     id: "others:\(folder.path)", symbol: "person.2",
                     title: "\(folder.path) isn't yours",
-                    detail: "You've never committed to it.\(owner) Labelling it Reference leaves it out of the graph, so AI tools don't mistake it for your code.",
+                    detail: "You've never committed to it.\(owner) Labelling it Reference leaves it out of the index, so AI tools don't mistake it for your code.",
                     action: .label(path: folder.path, purpose: .reference),
                     subject: .notYours(paths: [folder.path])
                 ))
@@ -636,25 +643,25 @@ enum TidyTips {
                 tips.append(TidyTip(
                     id: "stale:\(folder.path)", symbol: "clock.arrow.circlepath",
                     title: "\(folder.path) hasn't changed since \(when(active))",
-                    detail: "Labelling it Archive leaves it out of the graph. Its files stay where they are.",
+                    detail: "Labelling it Archive leaves it out of the index. Its files stay where they are.",
                     action: .label(path: folder.path, purpose: .archive),
                     subject: .stale(paths: [folder.path], topLevel: true)
                 ))
             }
             // Repos inside a group that aren't the person's, or haven't moved in a year.
-            let others = folder.children.filter { $0.hasOwnCommits == false && !isIgnored($0.path) }.map(\.path)
+            let others = folder.children.filter { $0.hasOwnCommits == false && !leftOut.isLeftOut($0.path) }.map(\.path)
             if !others.isEmpty, label?.isIncluded != false {
                 tips.append(TidyTip(
                     id: "others-in:\(folder.path)", symbol: "person.2",
                     title: "\(others.count) repo\(others.count == 1 ? "" : "s") in \(folder.path)/ \(others.count == 1 ? "has" : "have") no commits from you",
-                    detail: "\(others.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")). If \(others.count == 1 ? "it's" : "they're") someone else's code, leaving \(others.count == 1 ? "it" : "them") out keeps the graph to your own work.",
+                    detail: "\(others.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")). If \(others.count == 1 ? "it's" : "they're") someone else's code, leaving \(others.count == 1 ? "it" : "them") out keeps answers to your own work.",
                     action: .leaveOut(paths: others),
                     subject: .notYours(paths: others)
                 ))
             }
             let stale = folder.children.filter { child in
                 guard let active = child.lastActive, child.hasOwnCommits != false else { return false }
-                return now.timeIntervalSince(active) > staleAfter && !isIgnored(child.path)
+                return now.timeIntervalSince(active) > staleAfter && !leftOut.isLeftOut(child.path)
             }.map(\.path)
             if !stale.isEmpty, label?.isIncluded != false {
                 tips.append(TidyTip(
@@ -683,7 +690,7 @@ enum TidyTips {
             tips.append(TidyTip(
                 id: "twice:\(remote)", symbol: "doc.on.doc",
                 title: "\(clones.map(\.path).joined(separator: " and ")) are the same repo",
-                detail: "Both are clones of \(remote). The graph reads both, so AI tools see every file twice.",
+                detail: "Both are clones of \(remote). The index has both, so a search finds everything twice.",
                 action: .leaveOut(paths: Array(clones.dropFirst().map(\.path))),
                 subject: .clones(paths: clones.map(\.path), remote: remote)
             ))
@@ -718,7 +725,7 @@ enum TidyTips {
         return text
     }
 
-    /// The project a loose file's name points at, such as `personal/shop-oms` for `oms-erd-draft.pdf`.
+    /// The project a loose file's name points at, such as `personal/shop-oms` for `oms-sketch.pdf`.
     static func likelyHome(of file: String, projects: [String]) -> String? {
         let stem = (file as NSString).deletingPathExtension.lowercased()
         let words = stem.split(whereSeparator: { "-_ .".contains($0) }).map(String.init).filter { $0.count >= 3 }
@@ -728,85 +735,5 @@ enum TidyTips {
             return name.split(whereSeparator: { "-_ .".contains($0) }).map(String.init).contains(first)
         }
         return matches.count == 1 ? matches[0] : nil
-    }
-}
-
-// MARK: - A graph per folder
-
-/// Slices of the root's graph, one per main folder, so an AI tool working in one folder can ask
-/// just that part. They're cut from `graph.json` after each build and cost nothing extra.
-enum FolderSlices {
-    static let folderName = "folders"
-
-    static func fileName(for path: String) -> String {
-        path.replacingOccurrences(of: "/", with: "-") + ".json"
-    }
-
-    static func url(for path: String, outDirectory: URL) -> URL {
-        outDirectory.appendingPathComponent(folderName, isDirectory: true).appendingPathComponent(fileName(for: path))
-    }
-
-    /// Writes a slice for each folder, removes slices for folders no longer listed, and returns node counts.
-    @discardableResult
-    static func write(graph: URL, outDirectory: URL, folders: [String]) throws -> [String: Int] {
-        try write(try GraphPartition.read(graph), outDirectory: outDirectory, folders: folders)
-    }
-
-    /// The same, from graph.json already read, so graph cuts can share the read.
-    @discardableResult
-    static func write(_ root: [String: Any], outDirectory: URL, folders: [String]) throws -> [String: Int] {
-        guard let nodes = root["nodes"] as? [[String: Any]] else { throw CocoaError(.propertyListReadCorrupt) }
-        let edgeKey = root["links"] != nil ? "links" : "edges"
-        let edges = root[edgeKey] as? [[String: Any]] ?? []
-        let directory = outDirectory.appendingPathComponent(folderName, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        var counts: [String: Int] = [:]
-        for folder in folders {
-            let prefix = folder + "/"
-            let kept = nodes.filter { ($0["source_file"] as? String ?? "").hasPrefix(prefix) }
-            let ids = Set(kept.compactMap { $0["id"] as? String })
-            var slice = root
-            slice["nodes"] = kept
-            slice[edgeKey] = edges.filter { edge in
-                guard let source = edge["source"] as? String, let target = edge["target"] as? String else { return false }
-                return ids.contains(source) && ids.contains(target)
-            }
-            // graphify keeps hyperedges twice, at the top and inside `graph`. Both are trimmed, or the
-            // slice would carry every other folder's hyperedges.
-            if let hyperedges = root["hyperedges"] as? [[String: Any]] {
-                slice["hyperedges"] = GraphPartition.trim(hyperedges, to: ids)
-            }
-            if var attributes = root["graph"] as? [String: Any], let hyperedges = attributes["hyperedges"] as? [[String: Any]] {
-                attributes["hyperedges"] = GraphPartition.trim(hyperedges, to: ids)
-                slice["graph"] = attributes
-            }
-            let output = try JSONSerialization.data(withJSONObject: slice, options: [.withoutEscapingSlashes, .sortedKeys])
-            let target = url(for: folder, outDirectory: outDirectory)
-            let temporary = target.path + ".\(UUID().uuidString).tmp"
-            try output.write(to: URL(fileURLWithPath: temporary))
-            guard rename(temporary, target.path) == 0 else {
-                try? FileManager.default.removeItem(atPath: temporary)
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-            }
-            counts[folder] = kept.count
-        }
-        let wanted = Set(folders.map(fileName(for:)))
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] where name.hasSuffix(".json") && !wanted.contains(name) {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
-        }
-        try ignoreInGit(outDirectory: outDirectory)
-        return counts
-    }
-
-    /// Slices and cuts are derived and large, so they stay out of a git repo kept in graphify-out.
-    private static func ignoreInGit(outDirectory: URL) throws {
-        guard FileManager.default.fileExists(atPath: outDirectory.appendingPathComponent(".git").path) else { return }
-        let url = outDirectory.appendingPathComponent(".gitignore")
-        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        let missing = ["\(folderName)/", "\(GraphCuts.folderName)/"].filter { !existing.split(separator: "\n").contains(Substring($0)) }
-        guard !missing.isEmpty else { return }
-        let separator = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
-        try (existing + separator + missing.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 }
