@@ -489,7 +489,8 @@ extension Workflow {
 // MARK: - What changed
 
 enum WorkflowDiff {
-    /// What changed from `old` to `new`, one short line each, for the preview of a model's reply.
+    /// What changed from `old` to `new`, one short line each, for the review of waiting changes and
+    /// the preview of a model's reply or an import. Two that don't read the same always give a line.
     static func changes(from old: Workflow, to new: Workflow) -> [String] {
         var lines: [String] = []
         let oldIDs = Set(old.stations.map(\.id))
@@ -509,7 +510,8 @@ enum WorkflowDiff {
             lines.append("New order: " + new.stations.map(\.name).joined(separator: ", "))
         }
         for station in new.stations {
-            guard let before = old.station(station.id) else { continue }
+            // A new one is held against an empty one, so what's in it is said too.
+            let before = old.station(station.id) ?? WorkflowStation(id: station.id, name: station.name)
             if before.name != station.name { lines.append("Renamed \(before.name) to \(station.name)") }
             if before.job != station.job { lines.append("\(station.name)'s job: \(station.job.isEmpty ? "removed" : station.job)") }
             if before.gate != station.gate { lines.append("\(station.name) leaves when \(station.gate.isEmpty ? "(no gate)" : station.gate)") }
@@ -522,12 +524,18 @@ enum WorkflowDiff {
                 if !dropped.isEmpty { parts.append("no longer uses \(dropped.joined(separator: ", "))") }
                 lines.append("\(station.name) " + parts.joined(separator: " and "))
             }
+            if isMoved(before.skills, station.skills) || (added.isEmpty && dropped.isEmpty && before.skills != station.skills) {
+                lines.append("\(station.name)'s skills in a new order: \(station.skills.joined(separator: ", "))")
+            }
             if before.split != station.split { lines.append("\(station.name) in a team: \(station.split.title.lowercased())") }
         }
         let allWork = new.always.filter { !old.always.contains($0) }
         let noLonger = old.always.filter { !new.always.contains($0) }
         if !allWork.isEmpty { lines.append("For all work: \(allWork.joined(separator: ", "))") }
         if !noLonger.isEmpty { lines.append("No longer for all work: \(noLonger.joined(separator: ", "))") }
+        if isMoved(old.always, new.always) || (allWork.isEmpty && noLonger.isEmpty && old.always != new.always) {
+            lines.append("Skills for all work in a new order: \(new.always.joined(separator: ", "))")
+        }
         if old.team.isOn != new.team.isOn { lines.append(new.team.isOn ? "Runs as a team" : "Runs as one session") }
         if old.team.workers != new.team.workers { lines.append("Most workers at once: \(new.team.workers)") }
         if old.team.host != new.team.host { lines.append("Lane workers run in: \(new.team.host.title)") }
@@ -535,20 +543,34 @@ enum WorkflowDiff {
             lines.append("How to lead: " + (new.team.leadSkill ?? "Graphitree's short instructions"))
         }
 
+        /// What the lines above can't say about a list: a new order, or a change in one of two with
+        /// the same key.
+        func rest<Item>(_ list: String, _ before: [Item], _ after: [Item], key: (Item) -> String, said: (Item) -> [String]) {
+            guard before.map(said) != after.map(said) else { return }
+            if hasTwins(before.map(key)) || hasTwins(after.map(key)) {
+                lines.append(isSameSet(before.map(said), after.map(said)) ? "\(list) are in a new order" : "\(list) changed")
+            } else if isMoved(before.map(key), after.map(key)) {
+                lines.append("\(list) are in a new order")
+            }
+        }
+
         func entryKey(_ entry: WorkflowEntry) -> String { PlaybookLibrary.key(entry.name) }
         let oldEntries = Dictionary(old.entries.map { (entryKey($0), $0) }, uniquingKeysWith: { first, _ in first })
         let newEntries = Dictionary(new.entries.map { (entryKey($0), $0) }, uniquingKeysWith: { first, _ in first })
         for entry in new.entries {
             guard let before = oldEntries[entryKey(entry)] else {
-                lines.append("Added way in \"\(entry.name)\" at \(new.name(of: entry.station))")
+                lines.append("Added way in \"\(entry.name)\" at \(new.name(of: entry.station))" + (entry.watch.isEmpty ? "" : ": \(entry.watch)"))
                 continue
             }
+            if before.name != entry.name { lines.append("Renamed way in \"\(before.name)\" to \"\(entry.name)\"") }
             if before.station != entry.station { lines.append("Way in \"\(entry.name)\" now gets on at \(new.name(of: entry.station))") }
             if before.watch != entry.watch { lines.append("Way in \"\(entry.name)\": new note on what to watch for") }
         }
         for entry in old.entries where newEntries[entryKey(entry)] == nil {
             lines.append("Removed way in \"\(entry.name)\"")
         }
+        func said(_ entry: WorkflowEntry) -> [String] { [entry.name, entry.station ?? "", entry.watch] }
+        rest("Ways in", old.entries, new.entries, key: entryKey, said: said)
 
         func returnKey(_ path: WorkflowReturn) -> String { path.from + ">" + path.to }
         let oldReturns = Dictionary(old.returns.map { (returnKey($0), $0) }, uniquingKeysWith: { first, _ in first })
@@ -564,6 +586,8 @@ enum WorkflowDiff {
         for path in old.returns where newReturns[returnKey(path)] == nil {
             lines.append("Removed path back \(old.name(of: path.from)) to \(old.name(of: path.to)), \"\(path.label)\"")
         }
+        func said(_ path: WorkflowReturn) -> [String] { [path.from, path.to, path.label] }
+        rest("Paths back", old.returns, new.returns, key: returnKey, said: said)
 
         func routeKey(_ route: WorkflowRoute) -> String { PlaybookLibrary.key(route.name) }
         let oldRoutes = Dictionary(old.routes.map { (routeKey($0), $0) }, uniquingKeysWith: { first, _ in first })
@@ -571,38 +595,54 @@ enum WorkflowDiff {
         for route in new.routes {
             let path = route.stations.map { new.name(of: $0) }.joined(separator: ", ")
             if let before = oldRoutes[routeKey(route)] {
+                if before.name != route.name { lines.append("Renamed route \"\(before.name)\" to \"\(route.name)\"") }
                 if before.stations != route.stations { lines.append("Route \"\(route.name)\": \(path)") }
                 if before.when != route.when { lines.append("Route \"\(route.name)\" is for: \(route.when)") }
             } else {
-                lines.append("Added route \"\(route.name)\": \(path)")
+                lines.append("Added route \"\(route.name)\"" + (route.when.isEmpty ? "" : " (\(route.when))") + ": \(path)")
             }
         }
         for route in old.routes where newRoutes[routeKey(route)] == nil {
             lines.append("Removed route \"\(route.name)\"")
         }
+        func said(_ route: WorkflowRoute) -> [String] { [route.name, route.when] + route.stations }
+        rest("Routes", old.routes, new.routes, key: routeKey, said: said)
         return lines
     }
 
-    /// "2 steps added, 1 changed", or nil when the steps are the same.
+    /// Whether the ones both lists have are in another order.
+    private static func isMoved(_ old: [String], _ new: [String]) -> Bool {
+        let before = Set(old), after = Set(new)
+        return old.filter(after.contains) != new.filter(before.contains)
+    }
+
+    private static func hasTwins(_ keys: [String]) -> Bool { Set(keys).count < keys.count }
+
+    private static func isSameSet(_ old: [[String]], _ new: [[String]]) -> Bool {
+        old.sorted { $0.lexicographicallyPrecedes($1) } == new.sorted { $0.lexicographicallyPrecedes($1) }
+    }
+
+    /// "added step Sleep on it, removed steps One, Two", or nil when the steps are the same.
     private static func stepChanges(_ old: [WorkflowStep], _ new: [WorkflowStep]) -> String? {
         func key(_ step: WorkflowStep) -> String { PlaybookLibrary.key(step.name) }
+        func said(_ step: WorkflowStep) -> [String] { [step.name, step.what] }
+        guard old.map(said) != new.map(said) else { return nil }
         let oldByName = Dictionary(old.map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
         let newKeys = Set(new.map(key))
-        var added = 0, changed = 0
-        for step in new {
-            if let before = oldByName[key(step)] {
-                if before.what != step.what || before.name != step.name { changed += 1 }
-            } else {
-                added += 1
-            }
+        let added = new.filter { oldByName[key($0)] == nil }
+        let removed = old.filter { !newKeys.contains(key($0)) }
+        let changed = new.filter { step in oldByName[key(step)].map { said($0) != said(step) } ?? false }
+        func part(_ verb: String, _ steps: [WorkflowStep]) -> String? {
+            guard !steps.isEmpty else { return nil }
+            return "\(verb) step\(steps.count == 1 ? "" : "s") " + steps.map { $0.name.isEmpty ? "(no name)" : $0.name }.joined(separator: ", ")
         }
-        let removed = old.filter { !newKeys.contains(key($0)) }.count
-        let reordered = added == 0 && removed == 0 && old.map(key) != new.map(key)
-        var parts: [String] = []
-        if added > 0 { parts.append("\(added) step\(added == 1 ? "" : "s") added") }
-        if removed > 0 { parts.append("\(removed) removed") }
-        if changed > 0 { parts.append("\(changed) changed") }
-        if reordered { parts.append("steps reordered") }
-        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+        var parts = [part("added", added), part("removed", removed), part("changed", changed)].compactMap { $0 }
+        if hasTwins(old.map(key)) || hasTwins(new.map(key)) {
+            // Two with one name: the parts above may miss what changed in the second.
+            parts.append(isSameSet(old.map(said), new.map(said)) ? "steps reordered" : "steps changed")
+        } else if isMoved(old.map(key), new.map(key)) {
+            parts.append("steps reordered")
+        }
+        return parts.joined(separator: ", ")
     }
 }

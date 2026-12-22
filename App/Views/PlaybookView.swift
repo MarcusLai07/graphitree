@@ -11,6 +11,8 @@ struct PlaybookView: View {
     let openModels: () -> Void
 
     @State private var playbook = Playbook()
+    /// The workflow in playbook.json when this screen last read or wrote it (`PlaybookFile.keepingWorkflow`).
+    @State private var knownWorkflow: Workflow?
     /// The graph folder the playbook came from. Saves go back there, even when the panel closes
     /// because the person switched to another graph.
     @State private var loadedFrom: URL?
@@ -1420,6 +1422,7 @@ struct PlaybookView: View {
         let directory = model.playbookDirectory
         loadedFrom = directory
         playbook = PlaybookFile.load(from: directory)
+        knownWorkflow = playbook.workflow
         backup = PlaybookBackupStore.load(for: directory)
         if PlaybookFile.isUnreadable(in: directory) {
             message = "Graphitree couldn't read \(PlaybookFile.jsonName), so the Playbook starts empty. The file is left as it is. Before anything new is saved, it's kept beside it as playbook.unreadable-….json."
@@ -1467,7 +1470,12 @@ struct PlaybookView: View {
 
     private func save() {
         guard let loadedFrom else { return }
-        if let error = model.savePlaybook(playbook, in: loadedFrom) { message = "Couldn't save the playbook: \(error)" }
+        playbook = PlaybookFile.keepingWorkflow(playbook, known: knownWorkflow, in: loadedFrom)
+        if let error = model.savePlaybook(playbook, in: loadedFrom) {
+            message = "Couldn't save the playbook: \(error)"
+        } else {
+            knownWorkflow = playbook.workflow
+        }
         playbookRevision += 1
     }
 
@@ -1602,6 +1610,7 @@ struct PlaybookView: View {
         switch result {
         case .success(let restored):
             playbook = restored
+            knownWorkflow = restored.workflow
             conflict = nil
             isDirty = false
             message = "Brought the playbook from \(Self.place(remote)) here: \(PlaybookBackup.summary(of: restored))."

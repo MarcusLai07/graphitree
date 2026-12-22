@@ -19,6 +19,7 @@ import SwiftUI
 // `-playbookOpen <library name>` to open its card, or `-playbookReview YES` to start reviewing drafts.
 // For the workflow: `-workflowTab repos` opens a tab, `-workflowStation <id>` a station, and
 // `-workflowSample YES` shows a made-up change in the preview, without asking a model.
+// `-workflowDraft YES` shows changes that wait to be reviewed.
 //
 // `firstrun`, `move` and `build` also show states no made-up folder is in (Shots/CodegraphShots.swift).
 // `widgets`, `toolcard` and `lab` are in their own files here. The first two take a folder.
@@ -28,6 +29,8 @@ import SwiftUI
 // `-serveAll YES` to tick them all. `serve` is the sheet for changing the stations of a made-up repo,
 // with made-up skills, in a temporary folder that's removed after. `skillimport` is adding made-up
 // skills from a temporary folder to the Playbook, or with `-importWorkflow YES` a made-up workflow with them.
+// `workflowreview` is reviewing made-up changes, with `-behind YES` when another workflow was saved
+// meanwhile, and `skillcard` a skill's details.
 //
 // `-settle 6` is how many seconds to let the panel load, and `-height 2000` makes the picture taller
 // for long panels.
@@ -59,7 +62,7 @@ func shoot() async throws {
     }
     try checkHome()
     let panel: ShellPanel
-    if arguments[1] == "movesheet" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "serve" || arguments[1] == "commit" || arguments[1] == "serverepos" || arguments[1] == "setup" || arguments[1] == "skillimport" {
+    if arguments[1] == "movesheet" || arguments[1] == "newfolder" || arguments[1] == "labels" || arguments[1] == "usagesettings" || arguments[1] == "claudesignin" || arguments[1] == "workflowreview" || arguments[1] == "skillcard" || arguments[1] == "serve" || arguments[1] == "commit" || arguments[1] == "serverepos" || arguments[1] == "setup" || arguments[1] == "skillimport" {
         try await shootSheet(arguments[1], output: URL(fileURLWithPath: arguments[2]))
         return
     }
@@ -251,12 +254,12 @@ func shootSheet(_ kind: String, output: URL) async throws {
         let sample = try ServeSample.make()
         cleanUp = sample.folder
         view = AnyView(WorkflowServeSheet(path: sample.repo, repo: Seeds.Repo(path: "personal/kiln", folder: "personal", purpose: .personal, state: .notSetUp, isNew: false),
-                                          record: WorkflowServing.Repo(servedAt: .now), workflow: sample.workflow, done: { _ in }, beforeServing: {}, sample: sample.playbook))
+                                          record: WorkflowServing.Repo(servedAt: .now), workflow: sample.workflow, done: { _ in }, sample: sample.playbook))
     } else if kind == "serverepos" {
         let repos = WorkflowRepos()
         let workflow = PlaybookFile.load(from: model.playbookDirectory).workflow ?? .standard
         await repos.load(model: model) { workflow }
-        view = AnyView(WorkflowServeReposSheet(repos: repos, workflow: workflow, beforeServing: {}, done: {}))
+        view = AnyView(WorkflowServeReposSheet(repos: repos, workflow: workflow, done: {}))
     } else if kind == "setup" {
         // `-setupRepo personal/kiln` picks a served repo, and `-setupPrompt YES` shows the prompt. No session is started.
         let project = defaults.string(forKey: "setupRepo") ?? ""
@@ -301,6 +304,16 @@ func shootSheet(_ kind: String, output: URL) async throws {
         }
         view = AnyView(WorkflowSkillImportSheet(folder: made, workflow: workflow, playbookSkills: sample.playbook.skills.filter { $0.name == "review-pass" },
                                                 importsWorkflow: imports, height: defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : nil, add: { _, _, _, _ in "" }, done: { _ in }))
+    } else if kind == "workflowreview" {
+        func effect(_ project: String, _ lines: [String], isGone: Bool = false) -> WorkflowServing.Effect { WorkflowServing.Effect(path: "/made/up/" + project, project: project, lines: lines, isGone: isGone) }
+        view = AnyView(WorkflowReviewSheet(
+            changes: ["Shape: removed step Ideas and requirements", "Prove no longer uses glaze-notes", "Review uses review-pass"],
+            effects: [effect("personal/kiln", ["Link review-pass", "Take away glaze-notes"]), effect("personal/recipes", []), effect("personal/old-shop", [], isGone: true)],
+            isBehind: defaults.bool(forKey: "behind"), problem: nil, save: {}, discard: {}, close: {}))
+    } else if kind == "skillcard" {
+        let sample = try ServeSample.make()
+        cleanUp = sample.folder
+        view = AnyView(WorkflowSkillCard(name: "write-spec", skill: sample.playbook.skills[0], workflow: sample.workflow))
     } else if kind == "usagesettings" {
         view = AnyView(UsageSettingsView())
     } else if kind == "claudesignin" {
@@ -317,8 +330,8 @@ func shootSheet(_ kind: String, output: URL) async throws {
         view = AnyView(NewFolderSheet(initialName: defaults.string(forKey: "folderName") ?? "", initialRule: defaults.string(forKey: "folderRule") ?? "") { _ in })
     }
     let height = defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : (kind == "claudesignin" ? 400 : 720)
-    let size = NSSize(width: kind == "skillimport" && defaults.bool(forKey: "importWorkflow") ? 760 : kind == "serverepos" || kind == "setup" ? 660 : kind == "serve" || kind == "commit" || kind == "skillimport" ? 640 : kind == "movesheet" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
-                      height: kind == "labels" ? 520 : (kind == "usagesettings" ? 640 : height))
+    let size = NSSize(width: kind == "skillimport" && defaults.bool(forKey: "importWorkflow") ? 760 : kind == "serverepos" || kind == "setup" ? 660 : ["serve", "commit", "skillimport", "workflowreview"].contains(kind) ? 640 : kind == "movesheet" || kind == "usagesettings" ? 540 : (kind == "labels" ? 680 : 500),
+                      height: kind == "labels" || kind == "workflowreview" ? 520 : (kind == "usagesettings" ? 640 : height))
     let root = view
         .environment(model)
         .frame(width: size.width, height: size.height, alignment: .top)

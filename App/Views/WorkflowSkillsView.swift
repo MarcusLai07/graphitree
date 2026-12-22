@@ -9,6 +9,8 @@ struct WorkflowSkillsView: View {
     let workflow: Workflow
     let playbookSkills: [PlaybookSkill]
     let canAdd: Bool
+    /// Why skills can't be added while changes to the workflow wait.
+    let waitNote: String?
     /// The panel's, so an edited prompt is still there after a look at another tab.
     @Binding var draft: Draft
     /// Adds skills to the Playbook, each on its station, and returns what to tell the person.
@@ -76,6 +78,9 @@ struct WorkflowSkillsView: View {
                     .buttonStyle(SoftButtonStyle())
                     .disabled(!canAdd)
                     .help("Pick a skill's folder, a folder of skills, or a repo, and check each one before it's added")
+            }
+            if let waitNote {
+                Text("\(waitNote) Adding skills saves the workflow too.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let note = draft.addedNote {
                 Text(note).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)

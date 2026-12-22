@@ -184,6 +184,63 @@ enum WorkflowServing {
         keepCurrent(workflow: workflow, playbook: playbook, outDirectory: outDirectory)
     }
 
+    /// What saving a workflow would do in one served repo.
+    struct Effect: Identifiable, Equatable, Sendable {
+        /// The repo's full path.
+        var path: String
+        /// Its path under the root, such as `personal/kiln`.
+        var project: String
+        /// The links it gains and loses, in words. Empty when they stay as they are.
+        var lines: [String]
+        /// Its folder isn't there, so nothing is written for it.
+        var isGone = false
+        var id: String { path }
+    }
+
+    /// What saving this workflow would do in each served repo, by path. Nothing is written.
+    static func effects(of workflow: Workflow, playbook: Playbook, outDirectory: URL) -> [Effect] {
+        each(workflow, playbook: playbook, outDirectory: outDirectory) { waiting($1, plan: $2) }
+    }
+
+    /// What each served repo still lacks after a save, as it is on disk: links that couldn't be
+    /// changed, broken ones, and ones git can see.
+    static func leftToDo(_ workflow: Workflow, playbook: Playbook, outDirectory: URL) -> [Effect] {
+        each(workflow, playbook: playbook, outDirectory: outDirectory) { path, record, plan in
+            var lines = waiting(record, plan: plan)
+            let wanted = Set(plan.links.map(\.path))
+            let broken = broken(record, plan: plan, repo: path).filter(wanted.contains)
+            if !broken.isEmpty { lines.append("Broken: \(broken.joined(separator: ", "))") }
+            if !record.links.allSatisfy(record.excluded.contains) { lines.append("Its links couldn't be hidden from git, so keep them out of commits") }
+            return lines
+        }
+    }
+
+    private static func each(_ workflow: Workflow, playbook: Playbook, outDirectory: URL, lines: (String, Repo, Plan) -> [String]) -> [Effect] {
+        let store = storeURL(outDirectory)
+        return load(from: outDirectory).repos.sorted { $0.key < $1.key }.map { path, record in
+            let project = record.project ?? (path as NSString).lastPathComponent
+            guard isThere(path) else { return Effect(path: path, project: project, lines: [], isGone: true) }
+            return Effect(path: path, project: project, lines: lines(path, record, nextPlan(record, repo: path, workflow: workflow, playbook: playbook, store: store)))
+        }
+    }
+
+    /// What to tell the person after a save, from what's still left to do.
+    static func savedSummary(_ left: [Effect]) -> String {
+        let there = left.filter { !$0.isGone }
+        let stuck = there.filter { !$0.lines.isEmpty }
+        guard stuck.isEmpty else {
+            let named = stuck.prefix(3).map { "\($0.project) (\($0.lines.joined(separator: ". ")))" }.joined(separator: ", ")
+            return "Saved, but not every repo is up to date. Still to do: \(named)\(stuck.count > 3 ? " and \(stuck.count - 3) more" : "")."
+        }
+        return there.isEmpty ? "Saved." : there.count == 1 ? "Saved. \(there[0].project) is up to date." : "Saved. All \(there.count) repos are up to date."
+    }
+
+    /// A served repo's links as this workflow has them.
+    private static func nextPlan(_ record: Repo, repo: String, workflow: Workflow, playbook: Playbook, store: URL) -> Plan {
+        plan(workflow: workflow, playbook: playbook, repo: repo, project: record.project ?? "", purpose: record.purpose,
+             own: ownSkills(in: repo, store: store), covers: record.covers, store: store)
+    }
+
     /// Links each served repo to the skills its stations use now, and takes away links to skills
     /// they no longer use. Only links change: a notice the person took out stays out, and the
     /// station each repo's own skills cover stays as they set it. Returns problems by repo.
@@ -198,8 +255,7 @@ enum WorkflowServing {
                 problems[path] = ["It isn't there any more."]
                 continue
             }
-            var plan = self.plan(workflow: workflow, playbook: playbook, repo: path, project: record.project ?? "", purpose: record.purpose,
-                                 own: ownSkills(in: path, store: store), covers: record.covers, store: store)
+            var plan = nextPlan(record, repo: path, workflow: workflow, playbook: playbook, store: store)
             guard !waiting(record, plan: plan).isEmpty else { continue }
             plan.notice = .present(record.notice ?? Seeds.agentsFile)
             do {
@@ -459,6 +515,10 @@ enum WorkflowServing {
         let wanted = Set(plan.links.map(\.path))
         for path in (previous?.links ?? []) where !wanted.contains(path) {
             removeLink(path, in: repo)
+            // Still there: it stays on record, so git doesn't see it and the next save tries again.
+            guard (try? manager.destinationOfSymbolicLink(atPath: (repo as NSString).appendingPathComponent(path))) != nil else { continue }
+            outcome.record.links.append(path)
+            outcome.problems.append("Couldn't take \(path) away.")
         }
         for link in plan.links {
             let path = (repo as NSString).appendingPathComponent(link.path)

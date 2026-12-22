@@ -24,7 +24,9 @@ struct NavigationRail: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: 1) {
                 buildRow
-                row("Workflow", symbol: "point.3.connected.trianglepath.dotted", target: .workflow)
+                row("Workflow", symbol: "point.3.connected.trianglepath.dotted", target: .workflow) {
+                    if model.workflowChangesWait { Text("Review").font(.caption).foregroundStyle(Palette.gold) }
+                }
                     .help("How work moves from idea to production, and prompts for skills")
                 row("Folders", symbol: "folder", target: .folders(nil), isOn: isFoldersOpen)
                     .help("Browse every item, arrange folders and back them up")

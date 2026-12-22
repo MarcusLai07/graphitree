@@ -21,7 +21,7 @@ enum DataFolder {
         ("Separate graphs", [GraphPlans.fileName]),
         ("Cleanup decisions", ["curation.jsonl"]),
         ("What you left out", [LeftOut.fileName]),
-        ("The workflow your repos are served", [WorkflowServing.recordName, "served"]),
+        ("The workflow your repos are served", [WorkflowServing.recordName, WorkflowDraft.fileName, "served"]),
         ("What new repos were given", [Seeds.recordName, Seeds.copiesFolder]),
         ("Folders you moved", [FolderMoves.fileName]),
         ("The guide AI tools read", [AgentGuide.fileName]),
