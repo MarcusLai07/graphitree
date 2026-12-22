@@ -245,7 +245,9 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--sessions" {
 var failures = 0
 
 func check(_ condition: @autoclosure () -> Bool, _ name: String) {
-    if condition() {
+    let holds = condition()
+    guard selection.reports else { return }
+    if holds {
         print("ok    \(name)")
     } else {
         failures += 1
@@ -255,6 +257,53 @@ func check(_ condition: @autoclosure () -> Bool, _ name: String) {
 
 func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ name: String) {
     check(actual == expected, "\(name): got \(actual), expected \(expected)")
+}
+
+/// Which groups of checks this run is for. `Scripts/test.sh` starts one process per set, and
+/// `Scripts/test.sh <word>` runs the groups with that word in their name.
+struct Selection {
+    /// Groups that run together, so the sets take about as long as each other. The first set shares
+    /// one made-up graph, in this order. The last set is every group not named here, so a new group
+    /// always runs.
+    static let sets: [Set<String>] = [
+        ["curation", "refreshRound", "outsideChange", "openedFolder", "leavingOut", "afterMove", "wholeMove", "madeUpFolder", "buildWords",
+         "movedProject", "leavingProjectsOut", "savingGraphs", "graphScene"],
+        ["workflow", "workflowServing", "workflowServeMany", "workflowCommit", "workflowSetup", "workflowStarter", "workflowKeepCurrent",
+         "workflowSkillImport", "workflowFollow", "workflowTeam", "workflowFile"],
+        ["playbookBackup", "arrange", "backupContents", "keptPlaces", "owner", "backgroundAndRestore", "move"],
+    ]
+
+    var words: [String] = []
+    var set: Int?
+    var ran: [String] = []
+    /// Inside a group that was asked for.
+    var isInGroup = false
+
+    init(_ arguments: [String]) {
+        guard arguments.count > 2 else { return }
+        if arguments[1] == "--only" { words = Array(arguments.dropFirst(2)) }
+        if arguments[1] == "--set" { set = Int(arguments[2]) }
+    }
+
+    func includes(_ name: String) -> Bool {
+        if !words.isEmpty { return words.contains { name.localizedCaseInsensitiveContains($0) } }
+        guard let set else { return true }
+        return Self.sets.indices.contains(set) ? Self.sets[set].contains(name) : !Self.sets.contains { $0.contains(name) }
+    }
+
+    /// The checks outside a group always run, because groups use what they make. They're reported
+    /// once: by the last set, or by a run of everything.
+    var reports: Bool { isInGroup || (words.isEmpty && set.map { !Self.sets.indices.contains($0) } ?? true) }
+}
+
+var selection = Selection(CommandLine.arguments)
+
+func group(_ name: String, always: Bool = false, _ checks: () throws -> Void) rethrows {
+    guard always || selection.includes(name) else { return }
+    if !always { selection.ran.append(name) }
+    selection.isInGroup = true
+    defer { selection.isInGroup = false }
+    try checks()
 }
 
 /// Every defaults suite the checks make. They're removed at the end, so they don't pile up in
@@ -334,27 +383,27 @@ check(PathGlob("app/[id]/page.tsx").isExactPath, "glob: path without stars is ex
 expectEqual(SourcePath.noiseGroup(of: "work/a/src/generated/prisma/User.ts"), "work/a/src/generated/", "noise group is the folder")
 expectEqual(SourcePath.noiseGroup(of: "work/a/src/routeTree.gen.ts"), "work/a/src/routeTree.gen.ts", "one-off noise groups by file")
 
-try curationChecks()
-try refreshRoundChecks()
-try outsideChangeChecks()
-try openedFolderChecks()
-try leavingOutChecks()
-try afterMoveChecks()
-try wholeMoveChecks()
-try madeUpFolderChecks()
-buildWordsChecks()
-try movedProjectChecks()
-try leavingProjectsOutChecks()
-savingGraphsChecks()
+try group("curation") { try curationChecks() }
+try group("refreshRound") { try refreshRoundChecks() }
+try group("outsideChange") { try outsideChangeChecks() }
+try group("openedFolder") { try openedFolderChecks() }
+try group("leavingOut") { try leavingOutChecks() }
+try group("afterMove") { try afterMoveChecks() }
+try group("wholeMove") { try wholeMoveChecks() }
+try group("madeUpFolder") { try madeUpFolderChecks() }
+group("buildWords") { buildWordsChecks() }
+try group("movedProject") { try movedProjectChecks() }
+try group("leavingProjectsOut") { try leavingProjectsOutChecks() }
+group("savingGraphs") { savingGraphsChecks() }
 
-try graphSceneChecks()
+try group("graphScene") { try graphSceneChecks() }
 let sceneWorkspace = try openCuration()
 let guideSnapshot = try sceneWorkspace.snapshot()
 let guide = try sceneWorkspace.agentGuideText(findings: guideSnapshot.findings, overview: guideSnapshot.overview)
 
 // MARK: - AI tools
 
-try agentChecks()
+try group("agent") { try agentChecks() }
 
 // The playbook: pasted libraries, its markdown, the guide link, the stack scan, Claude drafts and backups.
 let pasted = PlaybookImport.libraries(from: """
@@ -612,7 +661,7 @@ expectEqual(myLibrary.notes, "Use the rich colours.", "the person's notes stay")
 expectEqual(PlaybookResearch.match(drafts, to: [myLibrary]).count, 1, "drafts match libraries by name, ignoring case")
 check(PlaybookResearch.arguments(for: [myLibrary]).contains("WebSearch,WebFetch") && PlaybookResearch.arguments(for: [myLibrary]).contains("--json-schema"), "Claude Code gets only the web tools and the schema")
 
-try playbookBackupChecks(book)
+try group("playbookBackup") { try playbookBackupChecks(book) }
 
 expectEqual(SessionDigest.redacted("use sk-ant-api03-AbCdEf0123456789xyz for it"), "use [redacted] for it", "API keys are taken out")
 expectEqual(SessionDigest.redacted("push with ghp_0123456789abcdefABCDEF0123 now"), "push with [redacted] now", "GitHub tokens are taken out")
@@ -1101,8 +1150,8 @@ check(FreshnessSettings(checksLibrariesMonthly: true).isLibraryCheckDue(now: .no
 
 // MARK: - Orphaned rules and single repos
 
-try orphanedRuleChecks()
-try singleRepoGraphChecks()
+try group("orphanedRule") { try orphanedRuleChecks() }
+try group("singleRepoGraph") { try singleRepoGraphChecks() }
 
 // MARK: - Application Support
 
@@ -1112,71 +1161,76 @@ check(keptInSupport.allSatisfy { $0.path.hasPrefix(supportFolder) }, "everything
 
 // MARK: - Arrange and back up
 
-try arrangeChecks()
-// These start git often, which takes ten times as long on the main thread.
-try onBackgroundQueue(backupContentsChecks)
-try onBackgroundQueue(keptPlacesChecks)
-try onBackgroundQueue(ownerChecks)
-try programsChecks()
-try backgroundAndRestoreChecks()
-try moveChecks()
-try seedChecks()
+try group("arrange") { try arrangeChecks() }
+try group("backupContents") { try backupContentsChecks() }
+try group("keptPlaces") { try keptPlacesChecks() }
+try group("owner") { try ownerChecks() }
+try group("programs") { try programsChecks() }
+try group("backgroundAndRestore") { try backgroundAndRestoreChecks() }
+try group("move") { try moveChecks() }
+try group("seed") { try seedChecks() }
 
 // MARK: - Workflow
 
-try workflowChecks()
-try workflowServingChecks()
-try workflowServeManyChecks()
-try workflowCommitChecks()
-try workflowSetupChecks()
-try workflowStarterChecks()
-try workflowKeepCurrentChecks()
-try workflowSkillImportChecks()
-try workflowFollowChecks()
-try workflowTeamChecks()
-try workflowFileChecks()
+try group("workflow") { try workflowChecks() }
+try group("workflowServing") { try workflowServingChecks() }
+try group("workflowServeMany") { try workflowServeManyChecks() }
+try group("workflowCommit") { try workflowCommitChecks() }
+try group("workflowSetup") { try workflowSetupChecks() }
+try group("workflowStarter") { try workflowStarterChecks() }
+try group("workflowKeepCurrent") { try workflowKeepCurrentChecks() }
+try group("workflowSkillImport") { try workflowSkillImportChecks() }
+try group("workflowFollow") { try workflowFollowChecks() }
+try group("workflowTeam") { try workflowTeamChecks() }
+try group("workflowFile") { try workflowFileChecks() }
 
 // MARK: - AI connections
 
-try connectionChecks()
-try usageChecks()
-usageWeeklyPeriodChecks()
-try usageSummaryChecks()
-try codexChecks()
-try openCodeChecks()
-try geminiChecks()
-try antigravityChecks()
-try copilotChecks()
-try menuBarAndWidgetChecks()
+try group("connection") { try connectionChecks() }
+try group("usage") { try usageChecks() }
+group("usageWeeklyPeriod") { usageWeeklyPeriodChecks() }
+try group("usageSummary") { try usageSummaryChecks() }
+try group("codex") { try codexChecks() }
+try group("openCode") { try openCodeChecks() }
+try group("gemini") { try geminiChecks() }
+try group("antigravity") { try antigravityChecks() }
+try group("copilot") { try copilotChecks() }
+try group("menuBarAndWidget") { try menuBarAndWidgetChecks() }
 
 // MARK: - codegraph
 
-try codegraphShapeChecks()
-try setupChecks()
-try databaseChecks()
-try projectIndexChecks()
-try projectRefresherChecks()
-try projectPlacesChecks()
-try leftOutNowChecks()
-try askChecks()
-try affectedChecks()
-try answerToolChecks()
-try dataFolderChecks()
-try carriedDecisionChecks()
-try dataMoveChecks()
-try toolChangeChecks()
+try group("codegraphShape") { try codegraphShapeChecks() }
+try group("setup") { try setupChecks() }
+try group("database") { try databaseChecks() }
+try group("projectIndex") { try projectIndexChecks() }
+try group("projectRefresher") { try projectRefresherChecks() }
+try group("projectPlaces") { try projectPlacesChecks() }
+try group("leftOutNow") { try leftOutNowChecks() }
+try group("ask") { try askChecks() }
+try group("affected") { try affectedChecks() }
+try group("answerTool") { try answerToolChecks() }
+try group("dataFolder") { try dataFolderChecks() }
+try group("carriedDecision") { try carriedDecisionChecks() }
+try group("dataMove") { try dataMoveChecks() }
+try group("toolChange") { try toolChangeChecks() }
 
 // MARK: - Uninstall
 
-try uninstallChecks()
-try graphifyMentionChecks()
+try group("uninstall") { try uninstallChecks() }
+try group("graphifyMention") { try graphifyMentionChecks() }
 
 // MARK: - Playbook lab
 
-try labChecks()
-try swiftLabChecks()
+try group("lab") { try labChecks() }
+try group("swiftLab") { try swiftLabChecks() }
 
-expectEqual(removeCheckSuites(), [], "the checks leave no defaults suites behind")
+group("leftovers", always: true) { expectEqual(removeCheckSuites(), [], "the checks leave no defaults suites behind") }
+group("asked for", always: true) {
+    for word in selection.words where !selection.ran.contains(where: { $0.localizedCaseInsensitiveContains(word) }) {
+        check(false, "a group of checks has \"\(word)\" in its name")
+    }
+}
+if !selection.words.isEmpty { print("Groups: " + selection.ran.joined(separator: ", ")) }
 try? FileManager.default.removeItem(at: curationSandbox)
 
 print(failures == 0 ? "\nAll checks passed." : "\n\(failures) check(s) failed.")

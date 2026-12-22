@@ -93,7 +93,7 @@ enum WorkflowSetup {
     private static func read(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
 
     static func withoutNotice(_ text: String) -> String {
-        text.replacingOccurrences(of: WorkflowServing.noticeText, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        WorkflowServing.withoutNotice(text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// More than the notice, headings, and a line that only points at the other agent file.
@@ -260,7 +260,7 @@ enum WorkflowSetup {
             steps.append("What's general: show me my workflow in a few lines (the stations, the sizes, the skills for all work, one session or a team). Ask me to confirm it for this repo, or to say what's different here.")
         }
         steps.append("Settle with me what each station means here: the commands for the checks, where plans live, how a release goes, and which stations don't apply" + (facts.skills.isEmpty ? "." : ". Settle too which of the repo's own skills do a station's job."))
-        steps.append("Show me the diff before you write." + (facts.hasOwn ? " Keep existing rules word for word unless we changed them." : "") + " Put what we settled in \(brief.file) under the heading \"## \(heading)\", after the Workflow notice, and leave the notice as it is. Keep it short: what can be looked up in the repo stays out, and longer detail goes in a file it points to.")
+        steps.append("Show me the diff before you write." + (facts.hasOwn ? " Keep existing rules word for word unless we changed them." : "") + " Put what we settled in \(brief.file) under the heading \"## \(heading)\", after the Workflow notice, and leave the notice as it is. " + (facts.hasOwn ? "Keep what you add short." : "Aim for under 400 words in the whole file.") + " Leave out what the code, git or a script already tells, and which skills don't apply. Say why for each rule you add. Longer detail goes in a file it points to.")
         steps.append("Test it: take a likely next task, and tell me which stations, skills and commands a new session would use, going by the files alone. Fix what's unclear.")
         if brief.isShared {
             steps.append("Others work in this repo and read these files. Say what they'd notice, and don't commit or push unless I ask.")

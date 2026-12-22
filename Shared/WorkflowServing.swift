@@ -399,8 +399,31 @@ enum WorkflowServing {
     static let noticeText = """
     ## Workflow
 
-    This repo follows the owner's workflow from Graphitree: the stations work moves through from an idea to production, what each is for, when work leaves it, and which skill to use there. Before you start a task, run `graphitree workflow` or call Graphitree's MCP tool `get_workflow`, and follow what it says. The repo's own skills come first. Graphitree's skills for the stations they leave empty are linked into `.agents/skills/` and `.claude/skills/` and kept out of git, so don't commit them or copy them in.
+    This repo follows the owner's workflow from Graphitree. For a question or a quick fix (clear, small, reversible), go ahead and run the check that covers it. For anything bigger, run `graphitree workflow` or call `get_workflow` once before you start: it says which stations this size needs and which skill does each. This repo's own rules and skills win over it.
+
+    Prove a change once, at the end: the focused check while you work, the whole suite before the commit. A result stands until the code it covers changes, so don't run it again to be sure.
+
+    The skills linked into `.agents/skills/` and `.claude/skills/` are Graphitree's and kept out of git, so don't commit them.
     """
+
+    /// The notice as earlier versions wrote it. Repos served then still have it, so it's known when
+    /// the notice is taken out or compared.
+    static let earlierNotices = [
+        // Up to 0.12.0.
+        """
+        ## Workflow
+
+        This repo follows the owner's workflow from Graphitree: the stations work moves through from an idea to production, what each is for, when work leaves it, and which skill to use there. Before you start a task, run `graphitree workflow` or call Graphitree's MCP tool `get_workflow`, and follow what it says. The repo's own skills come first. Graphitree's skills for the stations they leave empty are linked into `.agents/skills/` and `.claude/skills/` and kept out of git, so don't commit them or copy them in.
+        """,
+    ]
+
+    /// The text with the notice taken out, whichever version wrote it. What's left is the repo's own.
+    static func withoutNotice(_ text: String) -> String {
+        for notice in [noticeText] + earlierNotices {
+            if let range = text.range(of: notice) { return text.replacingCharacters(in: range, with: "") }
+        }
+        return text
+    }
 
     static func hasNotice(_ path: String) -> Bool {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
@@ -544,10 +567,10 @@ enum WorkflowServing {
         if let file = record.notice {
             let url = URL(fileURLWithPath: repo).appendingPathComponent(file)
             if let text = try? String(contentsOf: url, encoding: .utf8) {
-                if record.madeNoticeFile && text.trimmingCharacters(in: .whitespacesAndNewlines) == noticeText {
+                var kept = withoutNotice(text)
+                if record.madeNoticeFile && kept != text && kept.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     try? FileManager.default.removeItem(at: url)
-                } else if let range = text.range(of: noticeText) {
-                    var kept = text.replacingCharacters(in: range, with: "")
+                } else if kept != text {
                     while kept.hasSuffix("\n\n") { kept.removeLast() }
                     try? kept.write(to: url, atomically: true, encoding: .utf8)
                 } else {

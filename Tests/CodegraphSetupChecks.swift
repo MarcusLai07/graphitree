@@ -180,4 +180,15 @@ func programsChecks() throws {
     let before = open()
     for _ in 0 ..< 40 { _ = try ProcessRunner.run("/usr/bin/true", []) }
     check(open() - before < 10, "a program that has run leaves no files open: \(open() - before) more")
+
+    // Foundation's own wait takes about ten times as long on the main thread, where these run.
+    check(Thread.isMainThread, "this is the main thread")
+    let started = Date()
+    for _ in 0 ..< 40 { _ = try ProcessRunner.run("/usr/bin/true", []) }
+    let each = Date().timeIntervalSince(started) / 40 * 1000
+    check(each < 25, "a program that has ended isn't waited for on the main thread: \(Int(each)) ms each")
+    let refused = try ProcessRunner.run("/bin/sh", ["-c", "echo said; echo wrong >&2; exit 3"])
+    check(refused.status == 3 && refused.output == "said\n" && refused.errors == "wrong\n" && !refused.timedOut, "how a program ended, and what it said, are kept")
+    let slow = try ProcessRunner.run("/bin/sleep", ["20"], timeout: 0.2)
+    check(slow.timedOut, "a program that takes too long is stopped")
 }

@@ -326,9 +326,7 @@ enum WorkflowCommit {
     /// The text with Graphitree's own notice taken out, as it was written, so what's left is the
     /// person's. Compared, it tells whether anything but the notice changed.
     private static func withoutNotice(_ text: String?) -> String {
-        var text = text ?? ""
-        if let range = text.range(of: WorkflowServing.noticeText) { text.removeSubrange(range) }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        WorkflowServing.withoutNotice(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func holdsOnlyNotice(_ range: String, count: Int, file: String, repo: String) -> Bool {
