@@ -107,7 +107,8 @@ enum CodegraphSetup {
             "-fsSL", "--proto", "=https", "--retry", "2", "--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60",
             "-o", destination.path, url.absoluteString,
         ], timeout: 3600)
-        guard result.status == 0 else {
+        // With --retry, some versions of curl refuse an address and still say it went well.
+        guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
             throw PlaybookError(message: "Couldn't download codegraph. Check the internet connection and try again.")
         }
     }
