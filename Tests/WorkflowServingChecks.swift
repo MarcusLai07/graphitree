@@ -188,8 +188,20 @@ func workflowServingChecks() throws {
     _ = WorkflowServing.stop(glazeServed.record, repo: glaze)
     expectEqual(read(glaze + "/AGENTS.md"), rules, "stopping takes the notice back out")
     let reserved = try WorkflowServing.apply(glazePlan, repo: glaze, covers: [:], previous: nil)
-    try (read(glaze + "/AGENTS.md") ?? "").replacingOccurrences(of: "Before you start a task", with: "Before each task").write(toFile: glaze + "/AGENTS.md", atomically: true, encoding: .utf8)
+    try (read(glaze + "/AGENTS.md") ?? "").replacingOccurrences(of: "once before you start", with: "before each task").write(toFile: glaze + "/AGENTS.md", atomically: true, encoding: .utf8)
     check(WorkflowServing.stop(reserved.record, repo: glaze).first?.contains("was changed, so it stays") == true, "a notice the person changed stays, and says so")
+
+    // A repo served by an earlier version has the notice as it was then.
+    check(!WorkflowServing.earlierNotices.isEmpty && !WorkflowServing.earlierNotices.contains(WorkflowServing.noticeText), "the earlier notices are kept to know them by")
+    for earlier in WorkflowServing.earlierNotices {
+        check(WorkflowServing.isNotice(earlier), "an earlier notice is still a notice")
+        expectEqual(WorkflowServing.withoutNotice(rules + "\n" + earlier + "\n"), rules + "\n\n", "it's told apart from the repo's own text")
+        try (rules + "\n" + earlier + "\n").write(toFile: glaze + "/AGENTS.md", atomically: true, encoding: .utf8)
+        expectEqual(WorkflowServing.plan(workflow: workflow, playbook: book, repo: glaze, project: "personal/glaze", purpose: .personal, own: [], covers: [:], store: store).notice,
+                    .present("AGENTS.md"), "and isn't added a second time")
+        expectEqual(WorkflowServing.stop(reserved.record, repo: glaze), [], "stopping knows it")
+        expectEqual(read(glaze + "/AGENTS.md"), rules, "and takes it out")
+    }
 
     let quartz = try makeRepo("quartz")
     try write("# Quartz\n", quartz + "/CLAUDE.md")
