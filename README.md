@@ -292,10 +292,11 @@ On another Mac, import it with `-f` in place of `-x`, or pass the file to `relea
 ### Test
 
 ```bash
-Scripts/test.sh
+Scripts/test.sh            # every check, in under a minute
+Scripts/test.sh backup     # only the groups with that word in their name
 ```
 
-The checks use made-up repos and a stand-in for codegraph. To run the real one on made-up repos too, which takes a few minutes:
+It prints what failed and the count. Every line is in `build.noindex/checks/`. The groups are named in `Tests/main.swift`. The checks use made-up repos and a stand-in for codegraph. To run the real one on made-up repos too, which takes a few minutes:
 
 ```bash
 Scripts/test.sh --codegraph ~/Library/Application\ Support/Graphitree/codegraph/1.6.7/bin/codegraph

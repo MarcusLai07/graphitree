@@ -35,6 +35,9 @@ enum ProcessRunner {
         let errors = Pipe()
         process.standardOutput = output
         process.standardError = errors
+        // Foundation's `waitUntilExit` takes about ten times as long on the main thread.
+        let ended = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in ended.signal() }
         try process.run()
         onStart?(process)
 
@@ -48,7 +51,7 @@ enum ProcessRunner {
             group.leave()
         }
         let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        ended.wait()
         group.wait()
         timer.cancel()
         // Otherwise they stay open until whatever called this is done, and a background job may have few.
