@@ -163,7 +163,7 @@ A station can name skills from Playbook › Skills, and so can **For all work**,
 - A repo's own skills come first. **Change Stations…** in its ⋯ menu says which station each one covers, or **Suggest Stations** asks your AI model and you check its picks. Graphitree's skills for those stations stay out.
 - Stations its own skills leave empty get Graphitree's skills as links: `.agents/skills/<name>` for every tool, and `.claude/skills/<name>` for Claude Code, which doesn't read `.agents/skills` yet. The links point at `graphitree-data/served/skills/`, which Graphitree rewrites from the Playbook, so a change there reaches every served repo. Nothing is linked over a file or skill already there, and drafts aren't served.
 - The links are listed in the repo's `.git/info/exclude`, so git doesn't see them.
-- A notice is written once into `AGENTS.md`, or into `CLAUDE.md` when that's the only one. It tells AI tools to run `graphitree workflow` or call the MCP tool `get_workflow`, which always answer with the workflow as it is now. Inside a served repo they also say which of its own skills to use where. A repo with no agent file gets a new `AGENTS.md`.
+- A notice is written once into `AGENTS.md`, or into `CLAUDE.md` when that's the only one. It tells AI tools to run `graphitree workflow` or call the MCP tool `get_workflow` before anything bigger than a quick fix. Both always answer with the workflow as it is now. Inside a served repo they also say which of its own skills to use where. A repo with no agent file gets a new `AGENTS.md`. A repo served by an earlier version keeps the notice it has: to get the newer text, use Stop Serving and serve it again.
 - Claude Code starts a new worktree from what's on the remote, so a session there sees the notice only once it's committed and pushed. **Commit the notice and push it** does that as you serve, and each repo's line says first what will happen there. **Commit and Push…** does it later. Only the notice's file goes in the commit, and your other changes stay as they are. Graphitree never forces a push, pulls or merges. It doesn't commit on a branch other than main, and doesn't push when commits of yours are waiting on main, since they would go too.
 - Each served repo shows **Needs setup** until it's [set up](#setting-a-served-repo-up), then **Ready**. Before new sessions can see the notice it shows **Not committed** or **Not pushed**, with why when you point at it.
 - AI tools need a way to ask: the `graphitree` command or the MCP server. When neither is set up, Workflow says so and can install the command.
@@ -293,7 +293,7 @@ On another Mac, import it with `-f` in place of `-x`, or pass the file to `relea
 
 ```bash
 Scripts/test.sh            # every check, in under a minute
-Scripts/test.sh backup     # only the groups with that word in their name
+Scripts/test.sh backup     # only the groups with that word in their name. Several words work too
 ```
 
 It prints what failed and the count. Every line is in `build.noindex/checks/`. The groups are named in `Tests/main.swift`. The checks use made-up repos and a stand-in for codegraph. To run the real one on made-up repos too, which takes a few minutes:

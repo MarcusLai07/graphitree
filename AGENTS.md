@@ -23,8 +23,9 @@ A public, MIT-licensed Mac app that updates through Sparkle, so what's pushed or
 - Run `git fetch` and `git status -sb` first, and ask before pulling. Work is often done in worktrees, so a checkout can be releases behind.
 - Plans, designs and release notes go in the main checkout's `notes/` (the first in `git worktree list`). Git ignores it, so a worktree's copy is deleted with the worktree.
 - Test-first, with logic in `Shared/`, where the checks can reach it.
+- Ask before adding a dependency: its licence notice ships with the app.
 - Work on a branch and commit as you go, one commit per phase, each with the `Co-Authored-By` trailer.
-- No pull requests here, whatever a skill says. On the owner's yes to that push, bring the main checkout level with GitHub, merge the branch into `main` there and push `main`. A yes covers one push. Never force-push.
+- No pull requests here, whatever a skill says. On the owner's yes to that push, bring the main checkout level with GitHub, merge the branch into `main` there and push `main`, never the branch itself. A yes covers one push. Never force-push.
 - Release with the `mac-release` skill and README › Release. Notes go in `notes/release-<version>.md`.
 
 **Never**

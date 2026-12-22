@@ -273,27 +273,27 @@ struct Selection {
         ["playbookBackup", "arrange", "backupContents", "keptPlaces", "owner", "backgroundAndRestore", "move"],
     ]
 
-    var word: String?
+    var words: [String] = []
     var set: Int?
     var ran: [String] = []
     /// Inside a group that was asked for.
     var isInGroup = false
 
     init(_ arguments: [String]) {
-        guard arguments.count == 3 else { return }
-        if arguments[1] == "--only" { word = arguments[2] }
+        guard arguments.count > 2 else { return }
+        if arguments[1] == "--only" { words = Array(arguments.dropFirst(2)) }
         if arguments[1] == "--set" { set = Int(arguments[2]) }
     }
 
     func includes(_ name: String) -> Bool {
-        if let word { return name.localizedCaseInsensitiveContains(word) }
+        if !words.isEmpty { return words.contains { name.localizedCaseInsensitiveContains($0) } }
         guard let set else { return true }
         return Self.sets.indices.contains(set) ? Self.sets[set].contains(name) : !Self.sets.contains { $0.contains(name) }
     }
 
     /// The checks outside a group always run, because groups use what they make. They're reported
     /// once: by the last set, or by a run of everything.
-    var reports: Bool { isInGroup || (word == nil && set.map { !Self.sets.indices.contains($0) } ?? true) }
+    var reports: Bool { isInGroup || (words.isEmpty && set.map { !Self.sets.indices.contains($0) } ?? true) }
 }
 
 var selection = Selection(CommandLine.arguments)
@@ -1224,11 +1224,13 @@ try group("graphifyMention") { try graphifyMentionChecks() }
 try group("lab") { try labChecks() }
 try group("swiftLab") { try swiftLabChecks() }
 
-if let word = selection.word, selection.ran.isEmpty {
-    print("FAIL  no group of checks has \"\(word)\" in its name")
-    exit(1)
-}
 group("leftovers", always: true) { expectEqual(removeCheckSuites(), [], "the checks leave no defaults suites behind") }
+group("asked for", always: true) {
+    for word in selection.words where !selection.ran.contains(where: { $0.localizedCaseInsensitiveContains(word) }) {
+        check(false, "a group of checks has \"\(word)\" in its name")
+    }
+}
+if !selection.words.isEmpty { print("Groups: " + selection.ran.joined(separator: ", ")) }
 try? FileManager.default.removeItem(at: curationSandbox)
 
 print(failures == 0 ? "\nAll checks passed." : "\n\(failures) check(s) failed.")

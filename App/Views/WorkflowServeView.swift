@@ -797,15 +797,22 @@ struct WorkflowServeSheet: View {
     private var noticeSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             title("The notice", detail: noticeDetail)
-            Text(WorkflowServing.noticeText)
-                .font(.callout.monospaced())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            // One that's there already can be an earlier version's, so this text isn't shown as it.
+            if !hasNoticeAlready {
+                Text(WorkflowServing.noticeText)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
         }
+    }
+
+    private var hasNoticeAlready: Bool {
+        if case .present = plan.notice { true } else { false }
     }
 
     private var noticeDetail: String {
