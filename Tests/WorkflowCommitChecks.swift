@@ -73,6 +73,33 @@ func workflowCommitChecks() throws {
     expectEqual(try git(kiln, "show", "--format=", "--name-only", "HEAD"), agents, "the commit holds only the notice's file")
     expectEqual(try git(bare("kiln"), "show", "main:AGENTS.md"), notice, "the remote's main has the notice")
     expectEqual(try git(kiln, "status", "--porcelain"), "M  a.txt\n M b.txt", "what was staged is still staged, and what wasn't isn't")
+
+    // Served by an earlier version, then stopped and served again for the newer notice.
+    let engobe = try makeRepo("engobe", files: [agents: "# Engobe\n\nBe kind.\n\n" + WorkflowServing.earlierNotices[0] + "\n"])
+    var engobeRecord = try serve(engobe)
+    // As the version that wrote it left it on record.
+    engobeRecord.notice = agents
+    check(WorkflowCommit.look(agents, repo: engobe).state == .ready, "a repo that still has its earlier notice has nothing to commit")
+    _ = WorkflowServing.stop(engobeRecord, repo: engobe)
+    // The Serve sheet says what will happen before the newer notice is in the folder.
+    expectEqual(WorkflowCommit.step(WorkflowCommit.look([(repo: engobe, file: agents)], serving: true)[engobe]!).text, "Commits AGENTS.md on main and pushes", "before serving it again, the sheet says the newer notice will be pushed")
+    check(WorkflowCommit.look(agents, repo: engobe).state == .ready, "while a notice someone took out by hand isn't something to commit")
+    try serve(engobe)
+    var newer = WorkflowCommit.look(agents, repo: engobe)
+    check(read(engobe + "/" + agents)?.contains(notice) == true && newer.state == .notCommitted, "the newer notice in the folder isn't the earlier one in the commit")
+    expectEqual(WorkflowCommit.step(newer).text, "Commits AGENTS.md on main and pushes", "so there's something to commit")
+    expectEqual(WorkflowCommit.step(newer, wanting: false).commits, true, "and taking it out again would be a commit too")
+    try hook(bare("engobe"), "pre-receive", "exit 1")
+    let refused = WorkflowCommit.send(agents, repo: engobe)
+    check(refused.didCommit && WorkflowCommit.look(agents, repo: engobe).state == .notPushed, "a refused push of it waits, though the remote has the earlier one")
+    try manager.removeItem(atPath: bare("engobe") + "/hooks/pre-receive")
+    let renewed = WorkflowCommit.send(agents, repo: engobe)
+    check(renewed.didPush && renewed.state == .ready, "it goes through once it may: \(renewed.text)")
+    let there = try git(bare("engobe"), "show", "main:AGENTS.md")
+    check(there.contains(notice), "and the remote's main has the newer one")
+    expectEqual(try git(engobe, "log", "-1", "--format=%s"), "Update the workflow notice in AGENTS.md", "under a message that says it was there before")
+    newer = WorkflowCommit.look(agents, repo: engobe)
+    check(newer.state == .ready && !newer.hasOtherChanges, "after which there's nothing left to do")
     expectEqual(try git(kiln, "log", "-1", "--format=%an <%ae> %s"), "Potter <potter@example.com> Add the workflow notice to AGENTS.md", "the commit is the repo's owner's, by the repo's own settings")
     look = WorkflowCommit.look(agents, repo: kiln)
     check(look.state == .ready && !WorkflowCommit.step(look).doesSomething, "then there's nothing left to do")

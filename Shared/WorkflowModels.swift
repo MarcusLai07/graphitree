@@ -19,10 +19,17 @@ enum WorkflowAI: String, CaseIterable, Identifiable, Sendable {
         return AICatalog.codingTools.first { $0.id == id }
     }
 
-    /// Whether AI Models lists it under Connected and its command is here to start. File checks only.
+    /// The command that starts a worker.
+    var command: String { rawValue }
+
+    /// Whether AI Models lists it under Connected. File checks only.
     func isConnected(home: String) -> Bool {
-        guard let tool, ToolLocator.command(tool.commands, home: home) != nil else { return false }
-        return tool.isListedConnected(CodingToolState.read(tool, home: home), home: home)
+        tool.map { $0.isListedConnected(CodingToolState.read($0, home: home), home: home) } ?? false
+    }
+
+    /// Whether it can start a worker here: with its command, or for Claude from its app.
+    func canStart(home: String) -> Bool {
+        ToolLocator.command([command], home: home) != nil || (self == .claude && ToolLocator.app(["Claude.app"], home: home) != nil)
     }
 }
 
@@ -134,15 +141,19 @@ struct WorkflowChoices: Equatable, Sendable {
     var models: [Connected]
     var hasHerdr: Bool
     var hasClaudeApp: Bool
+    /// Connected, but without the command that starts a worker.
+    var withoutCommand: [WorkflowAI] = []
 
     static func read(home: String) -> WorkflowChoices {
-        WorkflowChoices(
-            models: WorkflowAI.allCases.filter { $0.isConnected(home: home) }.map { ai in
+        let connected = WorkflowAI.allCases.filter { $0.isConnected(home: home) }
+        return WorkflowChoices(
+            models: connected.filter { $0.canStart(home: home) }.map { ai in
                 Connected(ai: ai, options: ai == .claude ? WorkflowModel.claude.map { Option(model: $0, efforts: WorkflowRunsOn.Effort.allCases) } : codexModels(home: home))
             },
             // Another program could be called hc, so Herdr is both of its commands.
             hasHerdr: ["hc", "herdr-app"].allSatisfy { ToolLocator.command([$0], home: home) != nil },
-            hasClaudeApp: ToolLocator.app(["Claude.app"], home: home) != nil
+            hasClaudeApp: ToolLocator.app(["Claude.app"], home: home) != nil,
+            withoutCommand: connected.filter { !$0.canStart(home: home) }
         )
     }
 
@@ -175,8 +186,7 @@ struct WorkflowChoices: Equatable, Sendable {
 
     /// The models a role can be given. A worker on another AI than the lead's needs Herdr.
     func models(for role: WorkflowRole, in team: WorkflowTeam) -> [Connected] {
-        let lead = team.runsOn(.lead).model?.ai ?? .claude
-        return models.filter { !$0.options.isEmpty && (role == .lead || hasHerdr || $0.ai == lead) }
+        models.filter { !$0.options.isEmpty && (role == .lead || hasHerdr || $0.ai == team.ai(of: .lead)) }
     }
 
     /// The efforts of the model a role runs on: its own, or the lead's. All of them when that isn't known.
@@ -190,6 +200,27 @@ struct WorkflowChoices: Equatable, Sendable {
     /// The places workers can open on this Mac, and the one that's set even when it isn't here.
     func hosts(keeping set: WorkflowTeam.Host?) -> [WorkflowTeam.Host] {
         [.sessions, .herdr, .subagents, .auto].filter { isHere($0) || $0 == set }
+    }
+
+    struct Place: Equatable, Sendable {
+        /// Nil follows the one setting for every worker.
+        let host: WorkflowTeam.Host?
+        let title: String
+    }
+
+    /// The places a role's row offers, or none when there's nothing to pick: the person opens the
+    /// lead, and only Herdr runs a worker on another AI than the lead's.
+    func places(for role: WorkflowRole, in team: WorkflowTeam) -> [Place] {
+        guard role != .lead, !team.isOnAnotherAI(role) else { return [] }
+        let canUseApp = team.ai(of: role) == .claude
+        let follows = canUseApp || team.host != .sessions ? "As above: \(team.host.title)" : "\(WorkflowTeam.Host.herdr.title) instead"
+        return [Place(host: nil, title: follows)]
+            + hosts(keeping: place(of: role, in: team)).filter { canUseApp || $0 != .sessions }.map { Place(host: $0, title: $0.title) }
+    }
+
+    /// The one of those that's picked. One it can't use shows as where it really opens.
+    func place(of role: WorkflowRole, in team: WorkflowTeam) -> WorkflowTeam.Host? {
+        team.runsOn(role).host == nil ? nil : team.host(of: role)
     }
 
     func isHere(_ host: WorkflowTeam.Host) -> Bool {
@@ -214,7 +245,14 @@ struct WorkflowChoices: Equatable, Sendable {
         var notes: [String] = []
         // What the table names and this Mac doesn't have.
         for role in workflow.teamRoles {
-            guard let model = team.runsOn(role).model, option(model) == nil else { continue }
+            let set = team.runsOn(role)
+            // A role with neither is on the lead's, which has its own note.
+            if set.model != nil || set.effort != nil, let model = set.model ?? team.runsOn(.lead).model,
+               let effort = set.effort ?? team.runsOn(.lead).effort, !efforts(for: role, in: team).contains(effort) {
+                notes.append(set.effort != nil ? "\(role.title) is set to \(effort.title.lowercased()) effort, which \(model.title) doesn't have. Pick another."
+                             : "\(role.title) follows the lead to \(effort.title.lowercased()) effort, which \(model.title) doesn't have. Pick one for it.")
+            }
+            guard let model = set.model, option(model) == nil, !withoutCommand.contains(model.ai) else { continue }
             guard let connected = models.first(where: { $0.ai == model.ai }) else {
                 notes.append("\(role.title) is set to \(model.title), and \(model.ai.toolName) isn't connected on this Mac. Connect it in AI Models, or pick another model.")
                 continue
@@ -224,14 +262,27 @@ struct WorkflowChoices: Equatable, Sendable {
         for connected in models where connected.options.isEmpty {
             notes.append("\(connected.ai.toolName) is connected, but it hasn't listed its models on this Mac yet. Run it once, then come back.")
         }
+        for ai in withoutCommand {
+            notes.append("\(ai.toolName) is connected, but Graphitree can't find its \(ai.command) command, which starts a worker. Install \(ai.toolName)'s command line tool, then come back.")
+        }
+        if models.isEmpty, notes.isEmpty {
+            notes.append("No AI that can run a worker is connected on this Mac. Connect Claude Code or Codex in AI Models, and their models show here.")
+        }
+        // Without Claude, a lead that isn't set stands in every other role's way.
+        let leadFirst = team.runsOn(.lead).model == nil && !(models.map(\.ai) + withoutCommand).contains(.claude) ? models.first { !$0.options.isEmpty } : nil
+        if let other = leadFirst?.ai.title {
+            notes.append("Lead isn't set, so it counts as Claude, which isn't connected on this Mac. Set Lead to a \(other) model, and the others can be on \(other) too.")
+        }
         // Where they can't open.
         if team.leadSkill == nil, workers.contains(where: { [.herdr, .sessions].contains(team.host(of: $0)) }) {
-            return notes + ["Graphitree's short instructions run every worker inside the lead's session. To open them anywhere else, pick a skill that knows how, under How to lead."]
+            let stuck = workers.filter(team.isOnAnotherAI)
+            return notes + ["Graphitree's short instructions run every worker inside the lead's session. To open them anywhere else, pick a skill that knows how, under How to lead."
+                            + (stuck.first.map { " Until then, \(list(stuck)) can't run on \(team.ai(of: $0).title)." } ?? "")]
         }
         for (host, name) in [(WorkflowTeam.Host.herdr, "Herdr"), (.sessions, "The Claude app")] where !isHere(host) && !opening(in: host).isEmpty {
             notes.append("\(name) isn't on this Mac, so \(list(opening(in: host))) can't open there. Install it, or pick another place or model.")
         }
-        if !hasHerdr, opening(in: .herdr).isEmpty, let other = models.first(where: { $0.ai != (team.runsOn(.lead).model?.ai ?? .claude) && !$0.options.isEmpty }) {
+        if !hasHerdr, leadFirst == nil, opening(in: .herdr).isEmpty, let other = models.first(where: { $0.ai != team.ai(of: .lead) && !$0.options.isEmpty }) {
             notes.append("Only the lead can be on \(other.ai.title) for now: a \(other.ai.title) worker opens in Herdr, which isn't on this Mac.")
         }
         let inClaude = opening(in: .sessions)

@@ -166,7 +166,10 @@ private func workflowRolesChecks() throws {
     team.useSuggested()
     expectEqual(WorkflowRole.allCases.map { "\($0.rawValue) \(team.runsOn($0).model?.id ?? "-") \(team.runsOn($0).effort?.rawValue ?? "-") \(team.host(of: $0).rawValue)" },
                 ["lead opus high herdr", "scout opus high herdr", "builder sonnet medium herdr", "designer sonnet high sessions", "reviewer opus xhigh herdr"], "the suggested table leaves the one place for workers alone")
-    check(team.isSuggested, "and is recognised, wherever workers open")
+    check(team.isSuggested(), "and is recognised, wherever workers open")
+    var noApp = WorkflowTeam()
+    noApp.useSuggested(claudeApp: false)
+    check(noApp.host(of: .designer) == .auto && noApp.runsOn(.designer).model == .sonnet && noApp.isSuggested(claudeApp: false), "without the Claude app, Designers open where the others do")
     team.set(.builder, to: WorkflowRunsOn(model: gpt, effort: .max))
     let saved = try JSONEncoder().encode(team)
     check(String(decoding: saved, as: UTF8.self).contains(#""scout":{"#), "roles are saved by name")
@@ -184,6 +187,15 @@ private func workflowRolesChecks() throws {
     // Before roles, the place was only for the workers that build.
     let older = try JSONDecoder().decode(WorkflowTeam.self, from: Data(#"{"isOn":true,"host":"sessions"}"#.utf8))
     expectEqual(WorkflowRole.allCases.dropFirst().map { older.host(of: $0) }, [.subagents, .sessions, .sessions, .subagents], "a file from before roles keeps Scouts and Reviewers where they were")
+    func again(_ team: WorkflowTeam) throws -> WorkflowTeam { try JSONDecoder().decode(WorkflowTeam.self, from: JSONEncoder().encode(team)) }
+    var edited = older
+    edited.workers = 5
+    expectEqual(try again(again(edited)), edited, "and still does after an edit, saved and read back twice")
+    var everyone = WorkflowTeam()
+    everyone.host = .herdr
+    expectEqual(try again(everyone), everyone, "while a new team that opens everyone in Herdr isn't taken for an older file")
+    let ledFrom = try JSONDecoder().decode(WorkflowTeam.self, from: Data(#"{"roles":{"lead":{"model":"opus","host":"herdr"}}}"#.utf8))
+    expectEqual(ledFrom.runsOn(.lead), WorkflowRunsOn(model: .opus), "a place for the lead means nothing, so it isn't kept")
     let left = try JSONDecoder().decode(WorkflowTeam.self, from: Data(#"{"isOn":true,"host":"auto"}"#.utf8))
     check(left.roles.isEmpty, "and one that left it to the lead still does")
 
@@ -256,6 +268,23 @@ private func workflowRolesChecks() throws {
     expectEqual(bare.hosts(keeping: nil), [.subagents, .auto], "a place that isn't on this Mac isn't offered")
     expectEqual(bare.hosts(keeping: .herdr), [.herdr, .subagents, .auto], "unless it's the one that's set")
 
+    // The places a row offers. The first follows the one setting.
+    func rows(_ role: WorkflowRole, _ team: WorkflowTeam) -> [String] { full.places(for: role, in: team).map(\.title) }
+    var full = here
+    full.hasClaudeApp = true
+    var row = WorkflowTeam()
+    row.host = .subagents
+    expectEqual(rows(.builder, row), ["As above: Inside the lead's session", "Claude app sub-sessions", "Herdr terminals", "Inside the lead's session", "Let the lead choose"], "a worker on the lead's AI can open anywhere")
+    row.set(.builder, to: WorkflowRunsOn(model: gpt, host: .sessions))
+    expectEqual(rows(.builder, row), [], "one on another AI has no choice")
+    row.set(.lead, to: WorkflowRunsOn(model: gpt))
+    expectEqual(rows(.builder, row), ["As above: Inside the lead's session", "Herdr terminals", "Inside the lead's session", "Let the lead choose"], "beside a GPT lead it has one again, without the Claude app")
+    check(full.place(of: .builder, in: row) == .herdr, "and shows where it really opens")
+    row.host = .sessions
+    row.set(.builder, to: WorkflowRunsOn())
+    expectEqual(rows(.builder, row).first, "Herdr terminals instead", "one that follows a place it can't use says where it goes")
+    check(full.place(of: .builder, in: row) == nil && rows(.lead, row).isEmpty, "while still following it, and the lead has no place to pick")
+
     // What Review says.
     var before = Workflow.standard
     before.team.isOn = true
@@ -267,12 +296,46 @@ private func workflowRolesChecks() throws {
                  "Designer: Sonnet, high effort, opens as a Claude app sub-session", "Reviewer: Opus, extra high effort"], "Review names the place and every role that changes")
     expectEqual(WorkflowDiff.changes(from: after, to: before),
                 ["Where workers open: Let the lead choose", "Lead: not set", "Scout: same as the lead", "Builder: same as the lead",
-                 "Designer: same as the lead", "Reviewer: same as the lead"], "and every one that's cleared")
+                 "Designer: same as the lead, opens where the lead chooses", "Reviewer: same as the lead"], "and every one that's cleared")
     var half = before
     half.team.set(.builder, to: WorkflowRunsOn(model: gpt))
     half.team.set(.scout, to: WorkflowRunsOn(effort: .max))
     half.team.set(.reviewer, to: WorkflowRunsOn(host: .subagents))
     expectEqual(WorkflowDiff.changes(from: before, to: half), ["Scout: max effort", "Builder: GPT-6.3 Astra, opens in a Herdr terminal", "Reviewer: runs inside the lead's session"], "a role can have only one of the three, and GPT's place is said")
+    // A worker that moves is said, whatever moved it.
+    func moves(_ from: WorkflowTeam, _ change: (inout WorkflowTeam) -> Void) -> [String] {
+        var (old, new) = (before, before)
+        old.team = from
+        new.team = from
+        change(&new.team)
+        return WorkflowDiff.changes(from: old, to: new)
+    }
+    var olderInHerdr = older
+    olderInHerdr.host = .herdr
+    expectEqual(moves(olderInHerdr) { $0.set(.reviewer, to: WorkflowRunsOn()) }, ["Reviewer: opens in a Herdr terminal"], "a Reviewer that leaves the lead's session, by going back to the one setting")
+    expectEqual(moves(olderInHerdr) { $0.useSuggested() },
+                ["Lead: Opus, high effort", "Scout: Opus, high effort, runs inside the lead's session", "Builder: Sonnet, medium effort",
+                 "Designer: Sonnet, high effort, opens as a Claude app sub-session", "Reviewer: Opus, extra high effort, runs inside the lead's session"], "Use Suggested leaves Scouts and Reviewers where they were")
+    var inside = WorkflowTeam()
+    inside.host = .subagents
+    inside.set(.builder, to: WorkflowRunsOn(model: .sonnet))
+    expectEqual(moves(inside) { $0.set(.lead, to: WorkflowRunsOn(model: gpt)) }, ["Lead: GPT-6.3 Astra", "Builder: Sonnet, opens in a Herdr terminal"], "a Builder that a new lead sends to Herdr")
+    var inApp = WorkflowTeam()
+    inApp.host = .sessions
+    expectEqual(moves(inApp) { $0.set(.lead, to: WorkflowRunsOn(model: gpt)) },
+                ["Lead: GPT-6.3 Astra", "Scout: opens in a Herdr terminal", "Builder: opens in a Herdr terminal", "Designer: opens in a Herdr terminal", "Reviewer: opens in a Herdr terminal"], "and everyone the Claude app can't run any more")
+    expectEqual(moves(inApp) { $0.host = .subagents }, ["Where workers open: Inside the lead's session"], "but not one by one when the one setting says it")
+    expectEqual(moves(inApp) { $0 = inApp }, [], "and nothing is said when nothing changed")
+    var pinned = WorkflowTeam()
+    pinned.host = .herdr
+    pinned.set(.lead, to: WorkflowRunsOn(model: gpt))
+    pinned.set(.scout, to: WorkflowRunsOn(model: .opus, host: .sessions))
+    check(moves(pinned) { $0.host = .sessions; $0.set(.lead, to: WorkflowRunsOn(model: .opus)) }.contains("Scout: Opus, opens as a Claude app sub-session"), "a Scout with its own place moves on its own account")
+    expectEqual(moves(inApp) { $0.leadSkill = "run-team" }, ["How to lead: run-team, so workers open where they're set"], "a skill for the lead moves everyone the short instructions kept inside")
+    var skilled = inApp
+    skilled.leadSkill = "run-team"
+    expectEqual(moves(skilled) { $0.leadSkill = nil }, ["How to lead: Graphitree's short instructions, so every worker runs inside the lead's session"], "and leaving it brings them back")
+    expectEqual(moves(inside) { $0.leadSkill = "run-team" }, ["How to lead: run-team"], "which isn't said where nobody moves")
 
     // What the lead reads, with a skill that says how to lead.
     var book = Playbook()
@@ -302,13 +365,14 @@ private func workflowRolesChecks() throws {
     either.team.set(.builder, to: WorkflowRunsOn(model: gpt, effort: .high))
     expectEqual(Array(said(either).dropFirst(2).prefix(2)), ["- Scout: opus at high effort, in subagents (inside your own session).",
                                                           "- Builder: gpt-6.3-astra on Codex at high effort, in herdr (its own Herdr terminal)."], "a GPT worker is named with its tool and the place it needs")
+    check(WorkflowServing.text(either, playbook: book).contains("Host for build workers: herdr (each in its own Herdr tab)."), "and the host for build workers says the same as the Builder's line")
 
     // With Graphitree's short instructions, where every worker is a subagent.
     after.team.leadSkill = nil
     expectEqual(said(after).dropFirst(4).first, "- Designer, for a lane that is mostly what people see: sonnet at high effort.", "the short instructions name no place")
     check(!(said(after).first ?? "").contains("in the place"), "and don't send the lead to one")
     check(WorkflowServing.text(after, playbook: book).contains("\"Builder · …\" for a lane, \"Designer · …\" for a lane that is mostly what people see."), "and Designer is one of the names a worker can have")
-    check(!WorkflowServing.text(before, playbook: book).contains("Designer"), "only once Designers differ from Builders")
+    check(!WorkflowServing.text(before, playbook: book).contains("Designer"), "only once something is set")
 
     // Only what's set, and only the workers this team can have.
     var some = before
@@ -321,11 +385,35 @@ private func workflowRolesChecks() throws {
     some.team.isOn = true
     some.team.leadSkill = "run-team"
     some.team.host = .herdr
-    expectEqual(Array(said(some).dropFirst()), ["- Scout: in herdr (its own Herdr terminal).", "- Builder: in herdr (its own Herdr terminal).", "- Reviewer: in herdr (its own Herdr terminal)."], "a place alone is said, once Scouts and Reviewers have one")
+    expectEqual(Array(said(some).dropFirst()), [
+        "- Scout: your own model and effort, in herdr (its own Herdr terminal).", "- Builder: your own model and effort, in herdr (its own Herdr terminal).",
+        "- Designer, for a lane that is mostly what people see: your own model and effort, in herdr (its own Herdr terminal).",
+        "- Reviewer: your own model and effort, in herdr (its own Herdr terminal)."], "a place alone is said, once Scouts and Reviewers have one, and what isn't set is the lead's own")
     some.team.host = .auto
     some.team.set(.scout, to: WorkflowRunsOn(model: .opus))
     some.team.set(.reviewer, to: WorkflowRunsOn(effort: .high))
-    expectEqual(Array(said(some).dropFirst()), ["- Scout: opus.", "- Reviewer: your own model at high effort."], "half a setting says only that half, and the lead chooses where")
+    some.team.set(.builder, to: WorkflowRunsOn(model: gpt))
+    let ownChoice = said(some)
+    expectEqual(Array(ownChoice.dropFirst()), [
+        "- Scout: opus at your own effort.", "- Builder: gpt-6.3-astra on Codex at your own effort, in herdr (its own Herdr terminal).",
+        "- Designer, for a lane that is mostly what people see: your own model and effort, wherever your app can start it.", "- Reviewer: your own model at high effort."], "the half that isn't set is the lead's own, and the lead chooses where")
+    // Tested with real sessions: told only "your own effort", two of two leads at high guessed low. With the command, three of three passed on theirs.
+    let ownEffort = "Your own effort is what `printenv CLAUDE_EFFORT` prints: don't guess it, and if it prints nothing, leave the effort out."
+    check(ownChoice.first?.contains(ownEffort) == true && !(led.first ?? "").contains("CLAUDE_EFFORT"), "with an effort left to the lead, it's told how to know its own")
+    check(WorkflowServing.text(some, playbook: book).contains("Host for build workers: herdr (each in its own Herdr tab)."), "and the host for build workers is the Builder's here too")
+    some.team.set(.builder, to: WorkflowRunsOn())
+    check(said(some).first?.contains("in the place") == false, "with no place named, none is asked for")
+    // With the short instructions, a Designer nobody set follows the lead, as the tab says, and not the Builder.
+    var plain = before
+    plain.team.set(.builder, to: WorkflowRunsOn(model: .sonnet, effort: .medium))
+    expectEqual(Array(said(plain).dropFirst(3).prefix(1)), ["- Designer, for a lane that is mostly what people see: your own model and effort."], "a Designer that isn't set doesn't get the Builder's model")
+    check(WorkflowServing.text(plain, playbook: book).contains("\"Designer · …\" for a lane that is mostly what people see."), "and the lead knows to name one")
+    some = before
+    some.team.leadSkill = "run-team"
+    some.team.host = .herdr
+    some.team.set(.builder, to: WorkflowRunsOn(host: .subagents))
+    some.team.set(.designer, to: WorkflowRunsOn(host: .subagents))
+    check(said(some).contains("- Designer, for a lane that is mostly what people see: your own model and effort, in subagents (inside your own session)."), "one with a place of its own is told it, the same as the Builder's or not")
     func roles(_ split: WorkflowSplit, _ stations: [String]) -> [String] {
         var narrowed = after
         for id in stations { if let index = narrowed.index(of: id) { narrowed.stations[index].split = split } }
@@ -370,4 +458,49 @@ private func workflowRolesChecks() throws {
     without = here
     without.models[1].options = []
     expectEqual(notes(without), ["Codex is connected, but it hasn't listed its models on this Mac yet. Run it once, then come back."], "or to anyone")
+    // An effort the model doesn't have, from a file.
+    placed.team.host = .herdr
+    placed.team.set(.builder, to: WorkflowRunsOn(model: short, effort: .max))
+    expectEqual(notes(), ["Builder is set to max effort, which GPT-5.5 doesn't have. Pick another."], "an effort its model doesn't have is said")
+    placed.team.set(.builder, to: WorkflowRunsOn(model: short))
+    placed.team.set(.lead, to: WorkflowRunsOn(model: .opus, effort: .max))
+    expectEqual(notes(), ["Builder follows the lead to max effort, which GPT-5.5 doesn't have. Pick one for it."], "and one it only follows")
+    placed.team.set(.lead, to: WorkflowRunsOn())
+    // The short instructions can't send anyone to Herdr, so a GPT worker can't run at all.
+    placed.team.leadSkill = nil
+    placed.team.set(.builder, to: WorkflowRunsOn(model: gpt))
+    expectEqual(notes(), [needsSkill + " Until then, Builder can't run on GPT."], "with the short instructions, a worker on another AI is named")
+    placed.team = before.team
+    // Codex and no Claude.
+    without = here
+    without.models.removeFirst()
+    without.hasHerdr = false
+    expectEqual(notes(without), ["Lead isn't set, so it counts as Claude, which isn't connected on this Mac. Set Lead to a GPT model, and the others can be on GPT too."], "with only Codex, the lead comes first")
+    placed.team.set(.lead, to: WorkflowRunsOn(model: gpt))
+    expectEqual(notes(without), [], "and then nothing is in the way")
+    placed.team = before.team
+    // The app without its command: AI Models lists it, and there's nothing here to start a worker with.
+    without = here
+    without.models.removeLast()
+    without.withoutCommand = [.codex]
+    let findCodex = "Codex is connected, but Graphitree can't find its codex command, which starts a worker. Install Codex's command line tool, then come back."
+    expectEqual(notes(without), [findCodex], "an AI without its command says so")
+    placed.team.set(.builder, to: WorkflowRunsOn(model: gpt))
+    check(notes(without).contains(findCodex) && !notes(without).contains { $0.contains("Connect it in AI Models") }, "without sending anyone to connect what is connected")
+    placed.team = before.team
+    let appOnly = try checkFolder("apps-without-commands")
+    defer { try? FileManager.default.removeItem(at: appOnly) }
+    for (app, instructions) in [("Codex.app", ".codex/AGENTS.md"), ("Claude.app", ".claude/CLAUDE.md")] {
+        try FileManager.default.createDirectory(at: appOnly.appendingPathComponent("Applications/" + app), withIntermediateDirectories: true)
+        let file = appOnly.appendingPathComponent(instructions)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try AgentSetup.applying(AgentSetup.block(guidePath: "/made/up/guide.md", root: "/made/up"), to: "").write(to: file, atomically: true, encoding: .utf8)
+    }
+    let apps = WorkflowChoices.read(home: appOnly.path)
+    check(apps.models.contains { $0.ai == .claude } && !apps.withoutCommand.contains(.claude), "the Claude app starts workers itself, so it needs no command")
+    // A Mac with Codex in a shared folder has the command whatever the made-up home says.
+    if ToolLocator.command(["codex"], home: appOnly.path) == nil {
+        check(!apps.models.contains { $0.ai == .codex } && apps.withoutCommand == [.codex], "Codex's app doesn't")
+    }
+    expectEqual(notes(WorkflowChoices(models: [], hasHerdr: true, hasClaudeApp: true)), ["No AI that can run a worker is connected on this Mac. Connect Claude Code or Codex in AI Models, and their models show here."], "with none at all, it says what to connect")
 }

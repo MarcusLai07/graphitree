@@ -277,7 +277,7 @@ struct WorkflowServeReposSheet: View {
                                                     own: own, covers: [:], store: store, isShared: item.isShared)
                     plans[item.path] = (plan.notice, own.count)
                 }
-                let looks = WorkflowCommit.look(plans.map { (repo: $0.key, file: $0.value.notice.file) })
+                let looks = WorkflowCommit.look(plans.map { (repo: $0.key, file: $0.value.notice.file) }, serving: true)
                 continuation.resume(returning: plans.reduce(into: [:]) { all, plan in
                     guard let look = looks[plan.key] else { return }
                     var isNew = false

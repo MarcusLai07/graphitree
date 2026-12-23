@@ -47,8 +47,10 @@ struct WorkflowTeamSettings: View {
     let home: String
     let edit: ((inout Workflow) -> Void) -> Void
 
-    /// What this Mac can offer, read each time the tab opens.
+    /// What this Mac can offer, read when the tab opens and each time the person comes back to it.
     @State private var choices: WorkflowChoices?
+    /// Who ran on what before Use Suggested, to go back to while the suggested table is untouched.
+    @State private var before: WorkflowTeam?
 
     private var team: WorkflowTeam { workflow.team }
     /// Until it's read, every place and Claude's models, so nothing set looks missing.
@@ -94,11 +96,24 @@ struct WorkflowTeamSettings: View {
             }
             row("Who runs on what") {
                 rolesTable
-                if !team.isSuggested, offered.models.contains(where: { $0.ai == .claude }) {
-                    Button("Use Suggested") { edit { $0.team.useSuggested() } }
+                if team.isSuggested(claudeApp: offered.hasClaudeApp) {
+                    if let before {
+                        Button("Undo Suggested") {
+                            edit { workflow in WorkflowRole.allCases.forEach { workflow.team.set($0, to: before.runsOn($0)) } }
+                            self.before = nil
+                        }
                         .buttonStyle(SoftButtonStyle())
-                        .help("Fills in a starting point from small tests: Opus where a miss costs most, Sonnet for building, and Designers in the Claude app. You can change any of it.")
+                        .help("Puts back who ran on what before Use Suggested")
                         .padding(.top, 4)
+                    }
+                } else if offered.models.contains(where: { $0.ai == .claude }) {
+                    Button("Use Suggested") {
+                        before = team
+                        edit { $0.team.useSuggested(claudeApp: offered.hasClaudeApp) }
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .help("Fills in a starting point from small tests: Opus where a miss costs most, Sonnet for building\(offered.hasClaudeApp ? ", and Designers in the Claude app" : ""). You can change any of it.")
+                    .padding(.top, 4)
                 }
                 ForEach(choices?.notes(for: workflow) ?? [], id: \.self) { note in
                     Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -119,10 +134,14 @@ struct WorkflowTeamSettings: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .task {
-            let home = home
-            choices = await Task.detached { WorkflowChoices.read(home: home) }.value
-        }
+        .task { await look() }
+        // A tool is installed, connected or run for the first time outside this window.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await look() } }
+    }
+
+    private func look() async {
+        let home = home
+        choices = await Task.detached { WorkflowChoices.read(home: home) }.value
     }
 
     /// The roles this team can have, each with where it opens, its model and its effort.
@@ -161,18 +180,18 @@ struct WorkflowTeamSettings: View {
     }
 
     @ViewBuilder private func placeCell(_ role: WorkflowRole) -> some View {
-        let set = team.runsOn(role)
-        let place = team.host(of: role)
+        let places = offered.places(for: role, in: team)
         if role == .lead {
             Text("Where you open it").font(.callout).foregroundStyle(.secondary)
-        } else if place != (set.host ?? team.host) {
-            Text(place.title).font(.callout).foregroundStyle(.secondary)
+        } else if places.isEmpty {
+            Text(team.host(of: role).title).font(.callout).foregroundStyle(.secondary)
                 .help("\(role.title) is on a different AI from the lead, and only Herdr can run it.")
         } else {
-            Picker("\(role.title) opens in", selection: Binding(get: { set.host }, set: { host in change(role) { $0.host = host } })) {
-                Text("As above: \(team.host.title)").tag(WorkflowTeam.Host?.none)
-                Divider()
-                ForEach(offered.hosts(keeping: set.host)) { Text($0.title).tag(WorkflowTeam.Host?.some($0)) }
+            Picker("\(role.title) opens in", selection: Binding(get: { offered.place(of: role, in: team) }, set: { host in change(role) { $0.host = host } })) {
+                ForEach(places, id: \.host) { place in
+                    Text(place.title).tag(place.host)
+                    if place.host == nil { Divider() }
+                }
             }
             .labelsHidden()
             .fixedSize()
@@ -192,7 +211,7 @@ struct WorkflowTeamSettings: View {
             }
             // One that's set and can't be picked here still shows.
             if let model, !connected.contains(where: { $0.options.contains { $0.model == model } }) {
-                Text(choices == nil ? model.title : "\(model.title) (not here)").tag(WorkflowModel?.some(model))
+                Text(choices == nil ? model.title : "\(model.title) (\(offered.option(model) == nil ? "not here" : "needs Herdr"))").tag(WorkflowModel?.some(model))
             }
         }
         .labelsHidden()
@@ -207,7 +226,7 @@ struct WorkflowTeamSettings: View {
             Text(unset(role)).tag(WorkflowRunsOn.Effort?.none)
             Divider()
             ForEach(efforts) { Text($0.title).tag(WorkflowRunsOn.Effort?.some($0)) }
-            if let effort, !efforts.contains(effort) { Text("\(effort.title) (not on this model)").tag(WorkflowRunsOn.Effort?.some(effort)) }
+            if let effort, !efforts.contains(effort) { Text("\(effort.title) (not here)").tag(WorkflowRunsOn.Effort?.some(effort)) }
         }
         .labelsHidden()
         .fixedSize()
