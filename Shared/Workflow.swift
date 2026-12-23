@@ -72,17 +72,35 @@ enum WorkflowSplit: String, Codable, CaseIterable, Identifiable, Sendable {
 /// How work runs: one session does it all (the default), or the session the person opens leads
 /// and shares some stations' work with workers.
 struct WorkflowTeam: Codable, Equatable, Sendable {
-    /// What starts the workers that build lanes. The raw values are what the workflow tells the lead.
+    /// Where a worker opens. The raw values are what the workflow tells the lead.
     enum Host: String, Codable, CaseIterable, Identifiable, Sendable {
         case auto, subagents, herdr, sessions
 
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .auto: return "Automatic"
-            case .subagents: return "Subagents"
-            case .herdr: return "Herdr tabs"
-            case .sessions: return "Claude app sessions"
+            case .auto: return "Let the lead choose"
+            case .subagents: return "Inside the lead's session"
+            case .herdr: return "Herdr terminals"
+            case .sessions: return "Claude app sub-sessions"
+            }
+        }
+        /// What that means for the person.
+        var about: String {
+            switch self {
+            case .auto: return "The lead uses what the app it's in has, so it can differ from one time to the next."
+            case .subagents: return "Nothing opens. Each worker still has a context of its own, and only its report goes to the lead."
+            case .herdr: return "Each worker is a terminal of its own in Herdr, and starts by itself. A worker on a different AI from the lead always opens here."
+            case .sessions: return "Each worker is a session of its own in the Claude app's sidebar, where pictures and pages show. You click a card to start each one."
+            }
+        }
+        /// After a role, such as "Designer: opens in a Herdr terminal".
+        var opens: String {
+            switch self {
+            case .auto: return "opens where the lead chooses"
+            case .subagents: return "runs inside the lead's session"
+            case .herdr: return "opens in a Herdr terminal"
+            case .sessions: return "opens as a Claude app sub-session"
             }
         }
         /// What the lead reads. The raw value comes first: a lead's skill can look for that word.
@@ -94,6 +112,15 @@ struct WorkflowTeam: Codable, Equatable, Sendable {
             case .sessions: return "sessions (each in its own Claude app session)"
             }
         }
+        /// The same for one worker, after its model. Nil leaves it to the lead.
+        var toldForOne: String? {
+            switch self {
+            case .auto: return nil
+            case .subagents: return "in subagents (inside your own session)"
+            case .herdr: return "in herdr (its own Herdr terminal)"
+            case .sessions: return "in sessions (its own Claude app session)"
+            }
+        }
     }
 
     static let workerRange = 1...5
@@ -101,9 +128,71 @@ struct WorkflowTeam: Codable, Equatable, Sendable {
     var isOn = false
     /// The most workers at once.
     var workers = 3
+    /// Where workers open, unless their role has a place of its own.
     var host = Host.auto
     /// The Playbook skill that says how to lead, or nil for Graphitree's short instructions.
     var leadSkill: String?
+    /// What each role runs on. A role nobody set isn't here, and nothing fills it in: that would
+    /// switch the models of someone who never chose any.
+    private(set) var roles: [WorkflowRole: WorkflowRunsOn] = [:]
+
+    func runsOn(_ role: WorkflowRole) -> WorkflowRunsOn { roles[role] ?? WorkflowRunsOn() }
+
+    mutating func set(_ role: WorkflowRole, to runsOn: WorkflowRunsOn) {
+        roles[role] = runsOn == WorkflowRunsOn() ? nil : runsOn
+    }
+
+    /// Where a role's workers open. A Claude session and the Claude app run only Claude, and a GPT
+    /// session only GPT, so a worker on another AI than the lead's opens in Herdr whatever is set.
+    func host(of role: WorkflowRole) -> Host {
+        let set = runsOn(role).host ?? host
+        guard role != .lead else { return set }
+        return isOnAnotherAI(role) || (set == .sessions && ai(of: role) != .claude) ? .herdr : set
+    }
+
+    /// The AI a role runs on: its model's, or the lead's. A lead that isn't set counts as Claude.
+    func ai(of role: WorkflowRole) -> WorkflowAI { (runsOn(role).model ?? runsOn(.lead).model)?.ai ?? .claude }
+
+    /// Whether a worker's AI is another than the lead's, so only Herdr can run it.
+    func isOnAnotherAI(_ role: WorkflowRole) -> Bool { ai(of: role) != ai(of: .lead) }
+
+    /// Sets a role's model, and brings down any effort the model it now runs on doesn't have.
+    mutating func setModel(_ model: WorkflowModel?, for role: WorkflowRole, choices: WorkflowChoices) {
+        roles[role, default: WorkflowRunsOn()].model = model
+        for (role, runsOn) in roles {
+            var runsOn = runsOn
+            let efforts = choices.efforts(for: role, in: self)
+            if let effort = runsOn.effort, !efforts.contains(effort) { runsOn.effort = efforts.last { $0 < effort } }
+            set(role, to: runsOn)
+        }
+    }
+
+    /// Fills in Graphitree's suggested models and efforts, for the person to take or leave. Where
+    /// workers open is the person's own pick, so it stays, a role's own place too. Only Designers move,
+    /// to the Claude app, where pictures show, when it's on this Mac.
+    mutating func useSuggested(claudeApp: Bool = true) {
+        let suggested: [(WorkflowRole, WorkflowModel, WorkflowRunsOn.Effort)] = [
+            (.lead, .opus, .high), (.scout, .opus, .high), (.builder, .sonnet, .medium), (.designer, .sonnet, .high), (.reviewer, .opus, .xhigh),
+        ]
+        for (role, model, effort) in suggested {
+            let place = role == .designer && claudeApp ? .sessions : runsOn(role).host
+            set(role, to: WorkflowRunsOn(model: model, effort: effort, host: place))
+        }
+    }
+
+    func isSuggested(claudeApp: Bool = true) -> Bool {
+        var suggested = self
+        suggested.useSuggested(claudeApp: claudeApp)
+        return suggested == self
+    }
+}
+
+/// Who does what in a team. The names are saved, and are what the lead calls its workers.
+enum WorkflowRole: String, Codable, CodingKey, CodingKeyRepresentable, CaseIterable, Identifiable, Sendable {
+    case lead, scout, builder, designer, reviewer
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
 }
 
 /// Where a kind of work gets on the line, such as a bug report at Build.
@@ -147,6 +236,19 @@ struct Workflow: Codable, Equatable, Sendable {
 
     /// The stations a team may split, in line order.
     var splitStations: [WorkflowStation] { stations.filter { $0.split != .never } }
+
+    /// The roles this team can have: no Builder where nothing may split by lane, and no Scout or
+    /// Reviewer where nothing may split for reading.
+    var teamRoles: [WorkflowRole] {
+        let splits = Set(stations.map(\.split))
+        return WorkflowRole.allCases.filter { role in
+            switch role {
+            case .lead: return true
+            case .scout, .reviewer: return splits.contains(.read)
+            case .builder, .designer: return splits.contains(.lanes)
+            }
+        }
+    }
 
     func station(_ id: String?) -> WorkflowStation? {
         guard let id else { return nil }
@@ -355,6 +457,18 @@ extension WorkflowTeam {
         isOn = values.workflowValue(.isOn, or: false)
         workers = min(max(values.workflowValue(.workers, or: 3), Self.workerRange.lowerBound), Self.workerRange.upperBound)
         host = values.workflowValue(.host, or: .auto)
+        // One at a time, so a role that can't be read doesn't take the others with it.
+        if let saved = try? values.nestedContainer(keyedBy: WorkflowRole.self, forKey: .roles) {
+            for role in WorkflowRole.allCases {
+                var runsOn = saved.workflowValue(role, or: WorkflowRunsOn())
+                // The person opens the lead, so a place for it says nothing.
+                if role == .lead { runsOn.host = nil }
+                set(role, to: runsOn)
+            }
+        } else if host == .herdr || host == .sessions {
+            // Up to 0.13.1 the place was only for workers that build, and the others stayed with the lead.
+            for role in [WorkflowRole.scout, .reviewer] { set(role, to: WorkflowRunsOn(host: .subagents)) }
+        }
         let skill: String? = values.workflowValue(.leadSkill, or: nil)
         leadSkill = (skill?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) ? nil : skill
     }
@@ -492,6 +606,22 @@ extension Workflow {
 // MARK: - What changed
 
 enum WorkflowDiff {
+    /// A role that changed, such as "Designer: Sonnet, high effort, opens in a Herdr terminal". It may
+    /// only have moved, as when a lead on another AI sends it to Herdr, so its place is said whenever
+    /// the line about where workers open doesn't say it.
+    private static func roleChange(_ role: WorkflowRole, from old: Workflow, to new: Workflow) -> String? {
+        let (was, now) = (old.team.runsOn(role), new.team.runsOn(role))
+        let (from, place) = (old.team.host(of: role), new.team.host(of: role))
+        let followed = was.host == nil && now.host == nil && from == old.team.host && place == new.team.host
+        let hasMoved = from != place && !followed && new.teamRoles.contains(role)
+        guard was != now || hasMoved else { return nil }
+        let saysPlace = role != .lead && (now.host != nil || was.host != nil || place != new.team.host || hasMoved)
+        var parts = [now.model?.title, now.effort.map { "\($0.title.lowercased()) effort" }].compactMap { $0 }
+        if parts.isEmpty, was.model != nil || was.effort != nil || !saysPlace { parts.append(role == .lead ? "not set" : "same as the lead") }
+        if saysPlace { parts.append(place.opens) }
+        return "\(role.title): \(parts.joined(separator: ", "))"
+    }
+
     /// What changed from `old` to `new`, one short line each, for the review of waiting changes and
     /// the preview of a model's reply or an import. Two that don't read the same always give a line.
     static func changes(from old: Workflow, to new: Workflow) -> [String] {
@@ -541,9 +671,14 @@ enum WorkflowDiff {
         }
         if old.team.isOn != new.team.isOn { lines.append(new.team.isOn ? "Runs as a team" : "Runs as one session") }
         if old.team.workers != new.team.workers { lines.append("Most workers at once: \(new.team.workers)") }
-        if old.team.host != new.team.host { lines.append("Lane workers run in: \(new.team.host.title)") }
+        if old.team.host != new.team.host { lines.append("Where workers open: \(new.team.host.title)") }
+        lines += WorkflowRole.allCases.compactMap { roleChange($0, from: old, to: new) }
         if old.team.leadSkill != new.team.leadSkill {
-            lines.append("How to lead: " + (new.team.leadSkill ?? "Graphitree's short instructions"))
+            // The short instructions keep every worker inside, wherever it's set to open.
+            let isAway = new.teamRoles.contains { $0 != .lead && [.herdr, .sessions].contains(new.team.host(of: $0)) }
+            let moves = !isAway || (old.team.leadSkill != nil && new.team.leadSkill != nil) ? ""
+                : new.team.leadSkill == nil ? ", so every worker runs inside the lead's session" : ", so workers open where they're set"
+            lines.append("How to lead: " + (new.team.leadSkill ?? "Graphitree's short instructions") + moves)
         }
 
         /// What the lines above can't say about a list: a new order, or a change in one of two with

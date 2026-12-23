@@ -20,6 +20,8 @@ import SwiftUI
 // For the workflow: `-workflowTab repos` opens a tab, `-workflowStation <id>` a station, and
 // `-workflowSample YES` shows a made-up change in the preview, without asking a model.
 // `-workflowDraft YES` shows changes that wait to be reviewed.
+// `-workflowTeam YES` runs it as a team, and `-workflowRoles YES` with that sets who runs on what,
+// `-workflowPlace herdr` where workers open, and `-workflowBuilder codex/gpt-6.3-astra` what Builders are on.
 //
 // `firstrun`, `move` and `build` also show states no made-up folder is in (Shots/CodegraphShots.swift).
 // `widgets`, `toolcard` and `lab` are in their own files here. The first two take a folder.

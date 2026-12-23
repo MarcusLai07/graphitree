@@ -254,7 +254,7 @@ struct WorkflowView: View {
             WorkflowModeRow(workflow: workflow, edit: edit)
             if workflow.team.isOn {
                 Rectangle().fill(Palette.hairline).frame(height: 1)
-                WorkflowTeamSettings(workflow: workflow, playbookSkills: playbookSkills, edit: edit)
+                WorkflowTeamSettings(workflow: workflow, playbookSkills: playbookSkills, home: model.agentHome, edit: edit)
             }
             Text("Every served repo follows this, unless you set it apart in Repos.").font(.callout).foregroundStyle(.secondary)
         }
@@ -1026,6 +1026,9 @@ struct WorkflowView: View {
         if let id = UserDefaults.standard.string(forKey: "workflowStation"), workflow.station(id) != nil { selected = id }
         if UserDefaults.standard.bool(forKey: "workflowTeam") {
             workflow.team.isOn = true
+            if UserDefaults.standard.bool(forKey: "workflowRoles") { workflow.team.useSuggested() }
+            if let place = UserDefaults.standard.string(forKey: "workflowPlace").flatMap(WorkflowTeam.Host.init) { workflow.team.host = place }
+            if let builder = UserDefaults.standard.string(forKey: "workflowBuilder").flatMap(WorkflowModel.init) { workflow.team.set(.builder, to: WorkflowRunsOn(model: builder, effort: .high)) }
             saved = workflow
             isCustom = true
         }

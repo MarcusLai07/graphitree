@@ -43,8 +43,12 @@ enum WorkflowCommit {
         var hasOtherChanges = false
         /// Other files have changes that aren't committed.
         var isDirty = false
+        /// Any version's notice: in the last commit, and on the remote's main branch.
         var isCommitted = false
         var isOnRemote = false
+        /// Each has an earlier version's notice, and the folder has today's.
+        var isCommitOlder = false
+        var isRemoteOlder = false
         /// What a setup session settled (`WorkflowSetup`): in the folder, in the last commit, and on
         /// the remote's main branch.
         var hasSetup = false
@@ -60,9 +64,11 @@ enum WorkflowCommit {
 
         /// `wanting` false asks whether the notice is gone from where sessions look.
         func state(wanting: Bool) -> State {
-            if isCommitted != wanting { return .notCommitted }
-            return remote == nil || isOnRemote == wanting ? .ready : .notPushed
+            if needsCommit(wanting: wanting) { return .notCommitted }
+            return remote == nil || (isOnRemote == wanting && !(wanting && isRemoteOlder)) ? .ready : .notPushed
         }
+
+        func needsCommit(wanting: Bool) -> Bool { isCommitted != wanting || (wanting && isCommitOlder) }
     }
 
     /// What commit and push would do.
@@ -88,8 +94,14 @@ enum WorkflowCommit {
 
     // MARK: Looking
 
-    static func look(_ file: String, repo: String) -> Look {
+    /// `serving` is for a repo about to be served: one without a notice in the folder is about to get
+    /// today's, so an earlier one in the commit is older already.
+    static func look(_ file: String, repo: String, serving: Bool = false) -> Look {
         var look = Look(file: file)
+        let path = (repo as NSString).appendingPathComponent(file)
+        let inFolder = try? String(contentsOfFile: path, encoding: .utf8)
+        let hasTodays = inFolder?.contains(WorkflowServing.noticeText) == true || (serving && !WorkflowServing.isNotice(inFolder ?? ""))
+        func isOlder(_ text: String) -> Bool { hasTodays && WorkflowServing.isNotice(text) && !text.contains(WorkflowServing.noticeText) }
         let status = git(["status", "--porcelain=v2", "--branch"], repo, timeout: 60)
         for line in status.output.components(separatedBy: "\n") where !line.isEmpty {
             let words = line.components(separatedBy: " ")
@@ -117,6 +129,7 @@ enum WorkflowCommit {
                 && config("branch.\(look.main).merge", repo) == "refs/heads/\(look.main)" && exists(tracked, repo)
             let there = text("\(tracked):./\(file)", repo) ?? ""
             look.isOnRemote = WorkflowServing.isNotice(there)
+            look.isRemoteOlder = isOlder(there)
             look.isSetupOnRemote = WorkflowSetup.hasResult(there)
             if look.isConnected, look.ahead > 0 { look.aheadIsOnlyNotice = holdsOnlyNotice("\(tracked)..HEAD", count: look.ahead, file: file, repo: repo) }
             look.starts = pushStarts(repo: repo, branch: look.main)
@@ -127,11 +140,10 @@ enum WorkflowCommit {
                 FileManager.default.fileExists(atPath: folder + "/" + $0)
             }
         }
-        let path = (repo as NSString).appendingPathComponent(file)
         look.isLink = (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil
         let committed = text("HEAD:./\(file)", repo)
         look.isCommitted = WorkflowServing.isNotice(committed ?? "")
-        let inFolder = try? String(contentsOfFile: path, encoding: .utf8)
+        look.isCommitOlder = isOlder(committed ?? "")
         look.hasSetup = WorkflowSetup.hasResult(inFolder ?? "")
         look.isSetupCommitted = WorkflowSetup.hasResult(committed ?? "")
         // In the folder and staged, or someone else's half-made commit would go along.
@@ -143,14 +155,14 @@ enum WorkflowCommit {
     }
 
     /// Many repos at once, a few at a time, so a long list doesn't take a git call after another.
-    static func look(_ files: [(repo: String, file: String)]) -> [String: Look] {
+    static func look(_ files: [(repo: String, file: String)], serving: Bool = false) -> [String: Look] {
         var found: [String: Look] = [:]
         let lock = NSLock()
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 6
         for item in files {
             queue.addOperation {
-                let look = look(item.file, repo: item.repo)
+                let look = look(item.file, repo: item.repo, serving: serving)
                 lock.withLock { found[item.repo] = look }
             }
         }
@@ -168,7 +180,7 @@ enum WorkflowCommit {
             guard wanting else { return Step(text: "Nothing to commit: the notice never left this Mac") }
             return Step(text: look.remote == nil ? "The notice is committed already" : "The notice is on \(look.place) already")
         }
-        let needsCommit = look.isCommitted != wanting
+        let needsCommit = look.needsCommit(wanting: wanting)
         func stop(_ why: String) -> Step { Step(isWarning: true, text: (needsCommit ? "Not committed: " : "Not pushed: ") + why) }
         if look.head == nil { return stop("it has no commits yet") }
         guard let branch = look.branch else { return stop("no branch is checked out") }
@@ -220,7 +232,7 @@ enum WorkflowCommit {
                 let add = git(["add", "--force", "--", file], repo)
                 guard add.status == 0 else { return Outcome(state: .notCommitted, text: "Not committed: \(reason(add))") }
             }
-            let message = wanting ? "Add the workflow notice to \(file)" : "Take the workflow notice out of \(file)"
+            let message = wanting ? (look.isCommitted ? "Update the workflow notice in \(file)" : "Add the workflow notice to \(file)") : "Take the workflow notice out of \(file)"
             // `--only` leaves whatever else is staged where it was.
             let commit = git(["commit", "--quiet", "--only", "-m", message, "--", file], repo, timeout: 300)
             guard commit.status == 0 else {

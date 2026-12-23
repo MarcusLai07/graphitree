@@ -452,10 +452,12 @@ enum WorkflowServing {
 
     // MARK: The notice
 
+    // Tested with real sessions: without "any plan or review", three of six sessions asked for a review
+    // never ran the command, so they never heard of the team or who reviews. With it, five of five did.
     static let noticeText = """
     ## Workflow
 
-    This repo follows the owner's workflow from Graphitree. For a question or a quick fix (clear, small, reversible), go ahead and run the check that covers it. For anything bigger, run `graphitree workflow` or call `get_workflow` once before you start: it says which stations this size needs and which skill does each. This repo's own rules and skills win over it.
+    This repo follows the owner's workflow from Graphitree. For a question or a quick fix (clear, small, reversible), go ahead and run the check that covers it. For anything bigger, and for any plan or review, run `graphitree workflow` or call `get_workflow` once before you start: it says which stations this size needs and which skill does each. This repo's own rules and skills win over it.
 
     Prove a change once, at the end: the focused check while you work, the whole suite before the commit. A result stands until the code it covers changes, so don't run it again to be sure.
 
@@ -465,6 +467,16 @@ enum WorkflowServing {
     /// The notice as earlier versions wrote it. Repos served then still have it, so it's known when
     /// the notice is taken out or compared.
     static let earlierNotices = [
+        // From 0.12.1 to 0.13.1.
+        """
+        ## Workflow
+
+        This repo follows the owner's workflow from Graphitree. For a question or a quick fix (clear, small, reversible), go ahead and run the check that covers it. For anything bigger, run `graphitree workflow` or call `get_workflow` once before you start: it says which stations this size needs and which skill does each. This repo's own rules and skills win over it.
+
+        Prove a change once, at the end: the focused check while you work, the whole suite before the commit. A result stands until the code it covers changes, so don't run it again to be sure.
+
+        The skills linked into `.agents/skills/` and `.claude/skills/` are Graphitree's and kept out of git, so don't commit them.
+        """,
         // Up to 0.12.0.
         """
         ## Workflow
@@ -945,9 +957,11 @@ enum WorkflowServing {
         let started = "If another session started you, you are not the lead, unless its brief names you one. Do your piece and start nothing: no worker, no session, and no card or proposal for one, even where your app invites every session to offer follow-ups. Put what more is needed and what is still open in your report, and the session that started you decides."
         let limits = "If you were already told your work mode, follow that."
         if let lead {
-            let host = lanes ? " Host for build workers: \(team.host.told)." : ""
+            // The Builder's own line may name another place, and a lead's skill may read only this one.
+            let host = lanes ? " Host for build workers: \(team.host(of: .builder).told)." : ""
             return ["## Work mode: team", started, "",
                     "\(workers)\(host) Otherwise you are the lead: load the `\(lead)` skill first, before you shape, write a plan, build a plan or review. \(limits)"]
+                + roleLines(workflow, places: true)
         }
         var lines = ["## Work mode: team", started, "",
                      "\(workers) Otherwise you are the lead: you decide, check and write, and your workers look things up or build their part. \(limits)",
@@ -957,7 +971,9 @@ enum WorkflowServing {
         // Two leads need a worker each, so with one worker there's no second lead.
         let leads = team.workers < 2 ? "" : " The one exception is a task of two unrelated pieces, each big enough for workers of its own, that share no files and no decisions. Then start one lead per piece, named \"Lead · <piece>\". Its brief says it's a lead, how many workers it may use, that it starts no leads, and that its questions come to you. The most workers at once, \(team.workers), is the total across them."
         lines.append("- One lead, its workers, and nothing below them: only you start workers, and every decision comes back to you.\(leads)")
+        let runsOn = roleLines(workflow, places: false)
         let roles = (reads ? [("Scout", "looking things up"), ("Reviewer", "a review")] : []) + (lanes ? [("Builder", "a lane")] : [])
+            + (lanes && !runsOn.isEmpty ? [("Designer", "a lane that is mostly what people see")] : [])
         let names = roles.enumerated().map { "\"\($0.element.0) · \($0.offset == 0 ? "store · stock list" : "…")\" for \($0.element.1)" }
         // Tested with real sessions: the lead renamed itself only when told to at the moment it splits.
         lines.append("- When you split, first rename this session \"Lead · <task>\" if your app has a tool for that. Then name each worker by role, its area or lane, and the task: \(names.joined(separator: ", ")). Lists cut long names short, so keep that order.")
@@ -969,6 +985,43 @@ enum WorkflowServing {
             lines.append("- To build lanes, make a branch for the task, and build and commit the shared task on it first. Then start one worker per lane, each in its own worktree from that commit and on its own branch. Read each lane's changes and run its tests before you accept it, and send back what fails. Join the accepted lanes on the task's branch and run the whole suite there.")
             lines.append("- Working as a team is the owner's OK to commit on those branches, and nothing more: no merge into the main branch and no push until they ask.")
         }
-        return lines
+        return lines + runsOn
+    }
+
+    /// Who runs on what and where, for the lead to pass on, starting with a blank line. Empty when
+    /// nobody set anything the line about the host doesn't already say, so a team from before roles
+    /// reads as it did. Once anything is set, every worker has a line and what isn't set is the lead's
+    /// own: left out, a worker outside the lead's session would start on that app's default.
+    /// `places` is for a lead with a skill: Graphitree's short instructions run every worker as a subagent.
+    static func roleLines(_ workflow: Workflow, places: Bool) -> [String] {
+        let team = workflow.team
+        let roles = workflow.teamRoles
+        /// The host line is for the workers that build. The others stay with the lead unless told.
+        func isNews(_ role: WorkflowRole) -> Bool {
+            if team.runsOn(role).model != nil || team.runsOn(role).effort != nil { return true }
+            guard places, role != .lead else { return false }
+            let isBuilding = role == .builder || role == .designer
+            return team.host(of: role) != (isBuilding || team.host == .auto ? team.host : .subagents)
+        }
+        func place(_ role: WorkflowRole) -> String? { places && role != .lead ? team.host(of: role).toldForOne : nil }
+        /// The host line gives the Builder's place, so a Designer left to the lead needs a line of its own.
+        let designerIsFree = places && team.host(of: .designer) == .auto && team.host(of: .builder) != .auto
+        guard roles.contains(where: isNews) else { return [] }
+        let lines = roles.compactMap { role -> String? in
+            let set = team.runsOn(role)
+            let (model, effort) = (set.model?.told, set.effort.map { "\($0.rawValue) effort" })
+            if role == .lead {
+                guard model != nil || effort != nil else { return nil }
+                return "- Lead: \([model, effort].compactMap { $0 }.joined(separator: " at ")). That's you. If you know you run on something else, say so in one line when you split, and carry on."
+            }
+            let runsOn = model == nil && effort == nil ? "your own model and effort" : "\(model ?? "your own model") at \(effort ?? "your own effort")"
+            let name = role == .designer ? "Designer, for a lane that is mostly what people see" : role.title
+            let opens = role == .designer && designerIsFree ? "wherever your app can start it" : place(role)
+            return "- \(name): \([runsOn, opens].compactMap { $0 }.joined(separator: ", "))."
+        }
+        let namesPlace = roles.contains { place($0) != nil }
+        // Tested with real sessions: a lead can't tell its own effort, and guessed low while it ran at high.
+        let own = roles.contains { $0 != .lead && team.runsOn($0).effort == nil } ? " Your own effort is what `printenv CLAUDE_EFFORT` prints: don't guess it, and if it prints nothing, leave the effort out." : ""
+        return ["", "Who runs on what\(namesPlace ? " and where" : ""), as the owner set it. Pass the model and effort every time you start a worker: one started without them gets others, and nothing says so.\(own)\(namesPlace ? " Open each one in the place its line names." : "") What the owner asks for in a task wins, for that task only. Where your app can't give a worker what's named here, say so in one line and carry on with what it has."] + lines
     }
 }

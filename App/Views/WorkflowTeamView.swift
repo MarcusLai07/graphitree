@@ -38,14 +38,23 @@ struct WorkflowModeRow: View {
     }
 }
 
-/// How a team works: how many workers, where it may split, what runs them, and how it's led.
+/// How a team works: how many workers, where it may split, where they open, what each role runs on,
+/// and how it's led.
 struct WorkflowTeamSettings: View {
     let workflow: Workflow
     let playbookSkills: [PlaybookSkill]
+    /// Where the connected AIs keep their settings.
+    let home: String
     let edit: ((inout Workflow) -> Void) -> Void
 
+    /// What this Mac can offer, read when the tab opens and each time the person comes back to it.
+    @State private var choices: WorkflowChoices?
+    /// Who ran on what before Use Suggested, to go back to while the suggested table is untouched.
+    @State private var before: WorkflowTeam?
+
     private var team: WorkflowTeam { workflow.team }
-    private var hasLanes: Bool { workflow.splitStations.contains { $0.split == .lanes } }
+    /// Until it's read, every place and Claude's models, so nothing set looks missing.
+    private var offered: WorkflowChoices { choices ?? WorkflowChoices(models: [], hasHerdr: true, hasClaudeApp: true) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -78,15 +87,36 @@ struct WorkflowTeamSettings: View {
                     }
                 }
             }
-            if hasLanes {
-                row("Lane workers run in", note: team.leadSkill == nil && (team.host == .herdr || team.host == .sessions)
-                    ? "Graphitree's short instructions use subagents. \(team.host.title) need a skill that knows how to run them: pick one below."
-                    : nil) {
-                    Picker("Lane workers run in", selection: Binding(get: { team.host }, set: { host in edit { $0.team.host = host } })) {
-                        ForEach(WorkflowTeam.Host.allCases) { Text($0.title).tag($0) }
+            row("Where workers open", note: team.host.about) {
+                Picker("Where workers open", selection: Binding(get: { team.host }, set: { host in edit { $0.team.host = host } })) {
+                    ForEach(offered.hosts(keeping: team.host)) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            row("Who runs on what") {
+                rolesTable
+                if team.isSuggested(claudeApp: offered.hasClaudeApp) {
+                    if let before {
+                        Button("Undo Suggested") {
+                            edit { workflow in WorkflowRole.allCases.forEach { workflow.team.set($0, to: before.runsOn($0)) } }
+                            self.before = nil
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .help("Puts back who ran on what before Use Suggested")
+                        .padding(.top, 4)
                     }
-                    .labelsHidden()
-                    .fixedSize()
+                } else if offered.models.contains(where: { $0.ai == .claude }) {
+                    Button("Use Suggested") {
+                        before = team
+                        edit { $0.team.useSuggested(claudeApp: offered.hasClaudeApp) }
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .help("Fills in a starting point from small tests: Opus where a miss costs most, Sonnet for building\(offered.hasClaudeApp ? ", and Designers in the Claude app" : ""). You can change any of it.")
+                    .padding(.top, 4)
+                }
+                ForEach(choices?.notes(for: workflow) ?? [], id: \.self) { note in
+                    Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             row("How to lead", note: leadNote) {
@@ -103,6 +133,112 @@ struct WorkflowTeamSettings: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        .task { await look() }
+        // A tool is installed, connected or run for the first time outside this window.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await look() } }
+    }
+
+    private func look() async {
+        let home = home
+        choices = await Task.detached { WorkflowChoices.read(home: home) }.value
+    }
+
+    /// The roles this team can have, each with where it opens, its model and its effort.
+    private var rolesTable: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 7) {
+            GridRow {
+                Text("Role")
+                Text("Opens in")
+                Text("Model")
+                Text("Effort")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            ForEach(workflow.teamRoles) { role in
+                GridRow {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(role.title)
+                        Text(job(role)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    placeCell(role)
+                    modelMenu(role)
+                    effortMenu(role)
+                }
+            }
+        }
+    }
+
+    private func job(_ role: WorkflowRole) -> String {
+        switch role {
+        case .lead: return "Decides, checks and joins"
+        case .scout: return "Looks things up"
+        case .builder: return "Builds a lane"
+        case .designer: return "Builds what people see"
+        case .reviewer: return "Checks a change"
+        }
+    }
+
+    @ViewBuilder private func placeCell(_ role: WorkflowRole) -> some View {
+        let places = offered.places(for: role, in: team)
+        if role == .lead {
+            Text("Where you open it").font(.callout).foregroundStyle(.secondary)
+        } else if places.isEmpty {
+            Text(team.host(of: role).title).font(.callout).foregroundStyle(.secondary)
+                .help("\(role.title) is on a different AI from the lead, and only Herdr can run it.")
+        } else {
+            Picker("\(role.title) opens in", selection: Binding(get: { offered.place(of: role, in: team) }, set: { host in change(role) { $0.host = host } })) {
+                ForEach(places, id: \.host) { place in
+                    Text(place.title).tag(place.host)
+                    if place.host == nil { Divider() }
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+    }
+
+    /// The connected AIs' models, under each AI's name.
+    private func modelMenu(_ role: WorkflowRole) -> some View {
+        let model = team.runsOn(role).model
+        let connected = offered.models(for: role, in: team)
+        return Picker("\(role.title)'s model", selection: Binding(get: { model }, set: { model in edit { $0.team.setModel(model, for: role, choices: offered) } })) {
+            Text(unset(role)).tag(WorkflowModel?.none)
+            ForEach(connected, id: \.ai) { connected in
+                Section(connected.ai.title) {
+                    ForEach(connected.options, id: \.model) { Text($0.model.title).tag(WorkflowModel?.some($0.model)) }
+                }
+            }
+            // One that's set and can't be picked here still shows.
+            if let model, !connected.contains(where: { $0.options.contains { $0.model == model } }) {
+                Text(choices == nil ? model.title : "\(model.title) (\(offered.option(model) == nil ? "not here" : "needs Herdr"))").tag(WorkflowModel?.some(model))
+            }
+        }
+        .labelsHidden()
+        .fixedSize()
+    }
+
+    /// The efforts of the model the role runs on.
+    private func effortMenu(_ role: WorkflowRole) -> some View {
+        let effort = team.runsOn(role).effort
+        let efforts = offered.efforts(for: role, in: team)
+        return Picker("\(role.title)'s effort", selection: Binding(get: { effort }, set: { effort in change(role) { $0.effort = effort } })) {
+            Text(unset(role)).tag(WorkflowRunsOn.Effort?.none)
+            Divider()
+            ForEach(efforts) { Text($0.title).tag(WorkflowRunsOn.Effort?.some($0)) }
+            if let effort, !efforts.contains(effort) { Text("\(effort.title) (not here)").tag(WorkflowRunsOn.Effort?.some(effort)) }
+        }
+        .labelsHidden()
+        .fixedSize()
+    }
+
+    private func unset(_ role: WorkflowRole) -> String { role == .lead ? "Not set" : "Same as lead" }
+
+    private func change(_ role: WorkflowRole, _ change: @escaping (inout WorkflowRunsOn) -> Void) {
+        edit { workflow in
+            var set = workflow.team.runsOn(role)
+            change(&set)
+            workflow.team.set(role, to: set)
         }
     }
 

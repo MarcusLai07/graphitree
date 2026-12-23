@@ -194,7 +194,7 @@ func workflowImportDry(_ folder: String) {
 }
 
 /// `--workflow-text <folder> <skill=station+station,…>` prints what a session reads when the skills
-/// in a folder are on the default workflow's stations, and `team=` how a team is led. It reads only that folder and saves nothing.
+/// in a folder are on the default workflow's stations, `team=` how a team is led, `roles=suggested` who runs on what and `place=` where workers open. It reads only that folder and saves nothing.
 func workflowTextDry(_ folder: String, placing: String) {
     var playbook = Playbook()
     playbook.skills = WorkflowSkillImport.find(in: folder, source: folder).map(\.skill)
@@ -206,6 +206,20 @@ func workflowTextDry(_ folder: String, placing: String) {
         if parts[0] == "team" {
             workflow.team.isOn = true
             workflow.team.leadSkill = parts[1] == "short" ? nil : String(parts[1])
+            continue
+        }
+        // `roles=suggested` sets who runs on what.
+        if parts[0] == "roles" {
+            workflow.team.useSuggested()
+            continue
+        }
+        // `place=herdr` sets where workers open, and `builder=codex/gpt-6.3-astra` what Builders run on.
+        if parts[0] == "place", let host = WorkflowTeam.Host(rawValue: String(parts[1])) {
+            workflow.team.host = host
+            continue
+        }
+        if parts[0] == "builder", let model = WorkflowModel(String(parts[1])) {
+            workflow.team.set(.builder, to: WorkflowRunsOn(model: model, effort: .high))
             continue
         }
         for station in parts[1].split(separator: "+") {

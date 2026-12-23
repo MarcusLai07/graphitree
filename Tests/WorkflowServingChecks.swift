@@ -192,6 +192,10 @@ func workflowServingChecks() throws {
     check(WorkflowServing.stop(reserved.record, repo: glaze).first?.contains("was changed, so it stays") == true, "a notice the person changed stays, and says so")
 
     // A repo served by an earlier version has the notice as it was then.
+    check(WorkflowServing.noticeText.contains("For anything bigger, and for any plan or review, run `graphitree workflow`"), "a review asks for the workflow too: half of them didn't until the notice said so")
+    check(WorkflowServing.earlierNotices.contains { $0.contains("For anything bigger, run `graphitree workflow`") }, "and the notice repos were served with up to 0.13.1 is still known")
+    let described = MCPServer.toolList.first { $0["name"] as? String == "get_workflow" }?["description"] as? String ?? ""
+    check(described.contains("and before any plan or review"), "the tool says it too, as a repo served earlier keeps the notice it has")
     check(!WorkflowServing.earlierNotices.isEmpty && !WorkflowServing.earlierNotices.contains(WorkflowServing.noticeText), "the earlier notices are kept to know them by")
     for earlier in WorkflowServing.earlierNotices {
         check(WorkflowServing.isNotice(earlier), "an earlier notice is still a notice")
