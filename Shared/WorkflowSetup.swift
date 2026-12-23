@@ -150,6 +150,25 @@ enum WorkflowSetup {
         return look.hasSetup || look.isSetupCommitted ? .notOnMain : .notYet
     }
 
+    /// What a served repo's row says: what to do first there. The bar above the rows names the
+    /// person's own repos with an older notice, so theirs say it last. Any other isn't in that bar,
+    /// and its notice may stay out of git for good, so its row says it first.
+    enum RowState: Equatable, Sendable { case notCommitted, notPushed, needsSetup, setupNotOnMain, olderNotice, ready }
+
+    static func rowState(_ look: WorkflowCommit.Look, setup: State?, isOwn: Bool) -> RowState {
+        if !isOwn && look.isNoticeOlder { return .olderNotice }
+        switch look.state {
+        case .notCommitted: return .notCommitted
+        case .notPushed: return .notPushed
+        case .ready: break
+        }
+        switch setup {
+        case .notYet: return .needsSetup
+        case .notOnMain: return .setupNotOnMain
+        case .done, nil: return look.isNoticeOlder ? .olderNotice : .ready
+        }
+    }
+
     /// The same from inside a session: the result in this checkout, in the repo's main one, or on
     /// its main branch is enough.
     static func isSetUp(_ record: WorkflowServing.Repo, repo: String, from folder: String) -> Bool {

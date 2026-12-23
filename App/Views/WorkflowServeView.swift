@@ -125,6 +125,11 @@ struct WorkflowServeView: View {
     /// The person's own repos whose notice hasn't got to where new sessions see it.
     private var waiting: [Row] { rows.filter { !$0.repo.isShared && looks[$0.path].map { $0.state != .ready } ?? false } }
 
+    /// The person's own repos with an earlier version's notice. Any other has the update in its menu
+    /// only, because others would see the change. Empty until it's known whose they are.
+    private var older: [Row] { repos.survey == nil ? [] : rows.filter { $0.repo.isKnownOwn && hasOlderNotice($0) } }
+    private func hasOlderNotice(_ row: Row) -> Bool { looks[row.path]?.isNoticeOlder == true }
+
     /// Repos whose setup session is still to come, the person's own first.
     private var needSetup: [Row] {
         let rows = rows.filter { repos.setup($0) == .notYet }
@@ -171,6 +176,7 @@ struct WorkflowServeView: View {
                     Text(message).font(.callout).foregroundStyle(Palette.gold).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 if !repos.canRead && (!rows.isEmpty || workflow.team.isOn) { readNote }
+                if !older.isEmpty { olderNote }
                 if !waiting.isEmpty { waitingNote }
                 if !needSetup.isEmpty { setupNote }
                 if !tickedRows.isEmpty { tickedBar }
@@ -243,6 +249,20 @@ struct WorkflowServeView: View {
                 .disabled(CommandLineTool.bundledPath == nil)
         }
         .modifier(RowCard(padding: 14))
+    }
+
+    private var olderNote: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(WorkflowServing.earlierNoticeNote(older.map(\.repo.path)))
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button(older.count == 1 ? "Update Notice" : "Update Notices") { updateNotices(older) }
+                .buttonStyle(SoftButtonStyle())
+                .help("Swaps only the notice, where it stands. The change is yours to commit.")
+                .disabled(!canServe)
+        }
+        .modifier(RowCard(padding: 12))
     }
 
     private var waitingNote: some View {
@@ -348,6 +368,7 @@ struct WorkflowServeView: View {
                     }
                     Button("Change Stations…") { changing = row }
                     Button(detailed.contains(row.path) ? "Hide Links" : "Show Links") { toggleDetails(row) }
+                    if hasOlderNotice(row) { Button("Update Notice") { updateNotices([row]) } }
                     Button("Commit and Push…") { commit([row]) }
                         .disabled(looks[row.path].map { $0.state == .ready } ?? true)
                     Divider()
@@ -360,7 +381,7 @@ struct WorkflowServeView: View {
                 .buttonStyle(SoftButtonStyle())
                 .fixedSize()
                 .accessibilityLabel("More for \(row.repo.path)")
-                .help("Set up, Change Stations, Show Links, Commit and Push, Stop Serving")
+                .help("Set up, Change Stations, Show Links, Update Notice, Commit and Push, Stop Serving")
             }
             .disabled(!canServe)
             if !row.broken.isEmpty {
@@ -406,20 +427,23 @@ struct WorkflowServeView: View {
     /// Where the repo's notice has got to, in a word or two, with the reason on hover.
     @ViewBuilder
     private func stateLabel(_ row: Row) -> some View {
-        if let look = looks[row.path], look.state != .ready {
-            Text(look.state == .notPushed ? "Not pushed" : "Not committed")
-                .font(.callout)
-                .foregroundStyle(Palette.coral)
-                .help(WorkflowCommit.step(look).text)
-        } else if let look = looks[row.path] {
-            switch repos.setup(row) {
-            case .notYet:
+        if let look = looks[row.path] {
+            switch WorkflowSetup.rowState(look, setup: repos.setup(row), isOwn: row.repo.isKnownOwn) {
+            case .notCommitted, .notPushed:
+                Text(look.state == .notPushed ? "Not pushed" : "Not committed")
+                    .font(.callout)
+                    .foregroundStyle(Palette.coral)
+                    .help(WorkflowCommit.step(look).text)
+            case .needsSetup:
                 Text("Needs setup").font(.callout).foregroundStyle(Palette.gold)
                     .help("New sessions see the workflow here, but not yet what it means in this repo")
-            case .notOnMain:
+            case .setupNotOnMain:
                 Text("Setup not on \(look.main)").font(.callout).foregroundStyle(Palette.coral).lineLimit(1).minimumScaleFactor(0.8)
                     .help("What the setup settled is in \(look.file), but not on \(look.main)\(look.remote == nil ? "" : " on \(look.place)") as far as this Mac knows, so new sessions may not see it. Commit and push it there.")
-            case .done, nil:
+            case .olderNotice:
+                Text("Older notice").font(.callout).foregroundStyle(Palette.gold)
+                    .help("The notice in \(look.file) is from an earlier version. It still works, but \(WorkflowServing.noticeNews). Update Notice is in the ··· menu.")
+            case .ready:
                 Text("Ready").font(.callout).foregroundStyle(.secondary).help("New sessions see the workflow here")
             }
         } else if case .present = row.plan.notice {
@@ -501,6 +525,21 @@ struct WorkflowServeView: View {
         plan.notice = .present(row.record.notice ?? Seeds.agentsFile)
         repos.message = WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, repo: row.repo, plan: plan, covers: row.record.covers, previous: row.record)
             ?? "Updated \(row.repo.path)."
+        recompute()
+    }
+
+    /// Only the notice, where it stands. Links and what's on record stay as they are.
+    private func updateNotices(_ rows: [Row]) {
+        var updated: [String] = []
+        var problems: [String] = []
+        for row in rows {
+            do {
+                if try WorkflowServing.updateNotice(in: row.path) != nil { updated.append(row.repo.path) }
+            } catch {
+                problems.append("Couldn't update the notice in \(row.repo.path): \(error.localizedDescription)")
+            }
+        }
+        repos.message = WorkflowServing.updatedNoticeMessage(updated, problems: problems, isOwn: rows.allSatisfy(\.repo.isKnownOwn))
         recompute()
     }
 
@@ -830,7 +869,7 @@ struct WorkflowServeSheet: View {
 
     private var noticeDetail: String {
         switch plan.notice {
-        case .append(let file): return "Added once to the end of \(file), so its AI tools look the workflow up. It points at the live workflow, so it never needs changing."
+        case .append(let file): return "Added once to the end of \(file), so its AI tools look the workflow up. It points at the live workflow, so a change there needs none here."
         case .create(let file): return "It has no agent file, so a new \(file) holds it" + (repo.isShared ? ", kept out of git." : ".")
         case .present(let file): return "\(file) has it already."
         }

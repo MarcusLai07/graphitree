@@ -49,6 +49,9 @@ enum WorkflowCommit {
         /// Each has an earlier version's notice, and the folder has today's.
         var isCommitOlder = false
         var isRemoteOlder = false
+        /// The folder has an earlier version's, and so has the remote as far as this Mac knows. With
+        /// today's on the remote, the repo needs a pull, not an update.
+        var isNoticeOlder = false
         /// What a setup session settled (`WorkflowSetup`): in the folder, in the last commit, and on
         /// the remote's main branch.
         var hasSetup = false
@@ -102,6 +105,8 @@ enum WorkflowCommit {
         let inFolder = try? String(contentsOfFile: path, encoding: .utf8)
         let hasTodays = inFolder?.contains(WorkflowServing.noticeText) == true || (serving && !WorkflowServing.isNotice(inFolder ?? ""))
         func isOlder(_ text: String) -> Bool { hasTodays && WorkflowServing.isNotice(text) && !text.contains(WorkflowServing.noticeText) }
+        let isFolderOlder = WorkflowServing.hasEarlierNotice(in: repo)
+        look.isNoticeOlder = isFolderOlder
         let status = git(["status", "--porcelain=v2", "--branch"], repo, timeout: 60)
         for line in status.output.components(separatedBy: "\n") where !line.isEmpty {
             let words = line.components(separatedBy: " ")
@@ -130,6 +135,7 @@ enum WorkflowCommit {
             let there = text("\(tracked):./\(file)", repo) ?? ""
             look.isOnRemote = WorkflowServing.isNotice(there)
             look.isRemoteOlder = isOlder(there)
+            look.isNoticeOlder = isFolderOlder && !there.contains(WorkflowServing.noticeText)
             look.isSetupOnRemote = WorkflowSetup.hasResult(there)
             if look.isConnected, look.ahead > 0 { look.aheadIsOnlyNotice = holdsOnlyNotice("\(tracked)..HEAD", count: look.ahead, file: file, repo: repo) }
             look.starts = pushStarts(repo: repo, branch: look.main)
@@ -336,9 +342,11 @@ enum WorkflowCommit {
     }
 
     /// The text with Graphitree's own notice taken out, as it was written, so what's left is the
-    /// person's. Compared, it tells whether anything but the notice changed.
+    /// person's. Compared, it tells whether anything but the notice changed. Blank lines don't count:
+    /// up to 0.14.0, taking a notice out left a gap where it was.
     private static func withoutNotice(_ text: String?) -> String {
-        WorkflowServing.withoutNotice(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        WorkflowServing.withoutNotice(text ?? "").replacingOccurrences(of: #"(\R)\R+"#, with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func holdsOnlyNotice(_ range: String, count: Int, file: String, repo: String) -> Bool {

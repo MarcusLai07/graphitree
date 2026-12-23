@@ -100,6 +100,46 @@ func workflowCommitChecks() throws {
     expectEqual(try git(engobe, "log", "-1", "--format=%s"), "Update the workflow notice in AGENTS.md", "under a message that says it was there before")
     newer = WorkflowCommit.look(agents, repo: engobe)
     check(newer.state == .ready && !newer.hasOtherChanges, "after which there's nothing left to do")
+
+    // The same without stopping: the notice is updated where it stands, here at the top.
+    let sgraffito = try makeRepo("sgraffito", files: [agents: WorkflowServing.earlierNotices[1] + "\n\n# Sgraffito\n\nBe quick.\n"])
+    try serve(sgraffito)
+    let sgraffitoRecord = WorkflowServing.load(from: out).repos[sgraffito]
+    var older = WorkflowCommit.look(agents, repo: sgraffito)
+    check(older.isNoticeOlder && older.state == .ready, "a repo with an earlier notice can be updated, and is ready as it is")
+    expectEqual(try WorkflowServing.updateNotice(in: sgraffito), agents, "it's updated")
+    older = WorkflowCommit.look(agents, repo: sgraffito)
+    check(!older.isNoticeOlder && older.state == .notCommitted && !older.hasOtherChanges, "then it's something to commit, with nothing else in it")
+    expectEqual(WorkflowServing.load(from: out).repos[sgraffito], sgraffitoRecord, "what's on record for the repo stays: its links, and when it was set up")
+    let updated = WorkflowCommit.send(agents, repo: sgraffito)
+    check(updated.didPush && updated.state == .ready, "commit and push takes it from there: \(updated.text)")
+    expectEqual(try git(bare("sgraffito"), "show", "main:AGENTS.md"), notice + "\n\n# Sgraffito\n\nBe quick.", "and only the notice changed")
+    // Updated on another Mac and not pulled here yet.
+    try git(sgraffito, "reset", "-q", "--hard", "HEAD~1")
+    older = WorkflowCommit.look(agents, repo: sgraffito)
+    check(!older.isNoticeOlder, "a repo whose remote has today's notice needs a pull, not an update")
+    // Stopped and served again by 0.14.0, which left the gap where the notice was, and put the newer
+    // one at the end. It's Graphitree's gap, so the notice can still go.
+    let sigillata = try makeRepo("sigillata", files: [agents: "# Sigillata\n\n" + WorkflowServing.earlierNotices[0] + "\n\n## Slips\n\nRed.\n"])
+    try serve(sigillata)
+    try write("# Sigillata\n\n\n\n## Slips\n\nRed.\n\n" + notice + "\n", sigillata + "/" + agents)
+    check(!WorkflowCommit.look(agents, repo: sigillata).hasOtherChanges, "a gap an earlier version left isn't the person's change")
+    try git(sigillata, "commit", "-q", "-am", "Newer notice")
+    expectEqual(WorkflowCommit.send(agents, repo: sigillata).didPush, true, "nor is it once committed, so it can be pushed")
+    let crlf = try makeRepo("terrazzo", files: [agents: "# Terrazzo\r\n\r\nBe quick.\r\n"])
+    try write("# Terrazzo\n\nBe quick.\n\n" + notice + "\n", crlf + "/" + agents)
+    check(WorkflowCommit.look(agents, repo: crlf).hasOtherChanges, "other line endings in the whole file are the person's change")
+    try write("# Sigillata\n\n## Slips\n\nRed, and thin.\n\n" + notice + "\n", sigillata + "/" + agents)
+    check(WorkflowCommit.look(agents, repo: sigillata).hasOtherChanges, "while a word of theirs is")
+    // Taking out a notice in the middle is only that to git.
+    let majolica = try makeRepo("majolica", files: [agents: "# Majolica\n\n" + notice + "\n\n## Glazes\n\nTin.\n"])
+    var majolicaRecord = try serve(majolica)
+    majolicaRecord.notice = agents
+    _ = WorkflowServing.stop(majolicaRecord, repo: majolica)
+    expectEqual(read(majolica + "/" + agents), "# Majolica\n\n## Glazes\n\nTin.\n", "a notice in the middle leaves no gap")
+    check(!WorkflowCommit.look(agents, repo: majolica).hasOtherChanges, "and taking it out isn't mistaken for the person's own change")
+    expectEqual(WorkflowCommit.send(agents, repo: majolica, wanting: false).didPush, true, "so it can be committed and pushed")
+
     expectEqual(try git(kiln, "log", "-1", "--format=%an <%ae> %s"), "Potter <potter@example.com> Add the workflow notice to AGENTS.md", "the commit is the repo's owner's, by the repo's own settings")
     look = WorkflowCommit.look(agents, repo: kiln)
     check(look.state == .ready && !WorkflowCommit.step(look).doesSomething, "then there's nothing left to do")
