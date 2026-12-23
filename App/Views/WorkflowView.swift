@@ -1026,6 +1026,7 @@ struct WorkflowView: View {
         if let id = UserDefaults.standard.string(forKey: "workflowStation"), workflow.station(id) != nil { selected = id }
         if UserDefaults.standard.bool(forKey: "workflowTeam") {
             workflow.team.isOn = true
+            if UserDefaults.standard.bool(forKey: "workflowRoles") { workflow.team.useSuggested() }
             saved = workflow
             isCustom = true
         }

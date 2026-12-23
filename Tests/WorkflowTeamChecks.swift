@@ -152,4 +152,115 @@ func workflowTeamChecks() throws {
     let found = WorkflowServing.load(from: out)
     check(found.repo(containing: inside)?.path == repo && found.repo(containing: outside + "/src")?.path == repo, "a session in a worktree is in its served repo, in the repo's folder or outside it")
     check(found.repo(containing: base.appendingPathComponent("elsewhere").path) == nil, "and one beside it isn't")
+
+    try workflowRolesChecks()
+}
+
+/// Who runs on what: a model and an effort for each role, and a place for the ones that build.
+private func workflowRolesChecks() throws {
+    // Nothing is set until someone sets it, so an update switches nobody's models.
+    var team = WorkflowTeam()
+    check(team.roles.isEmpty && team.designerHost == nil, "no role has a model until one is chosen")
+    team.useSuggested()
+    expectEqual(WorkflowRole.allCases.map { "\($0.rawValue) \(team.runsOn($0).model?.rawValue ?? "-") \(team.runsOn($0).effort?.rawValue ?? "-")" },
+                ["lead opus high", "scout opus high", "builder sonnet medium", "designer sonnet high", "reviewer opus xhigh"], "the suggested models and efforts")
+    check(team.host == .subagents && team.designerHost == .sessions, "and places")
+    let saved = try JSONEncoder().encode(team)
+    check(String(decoding: saved, as: UTF8.self).contains(#""scout":{"#), "roles are saved by name")
+    expectEqual(try JSONDecoder().decode(WorkflowTeam.self, from: saved), team, "and read back")
+    for role in WorkflowRole.allCases { team.set(role, to: WorkflowRunsOn()) }
+    check(team.roles.isEmpty, "clearing every role leaves nothing behind")
+
+    // A file written by hand, or by another version.
+    let byHand = #"{"isOn":true,"host":"herdr","designerHost":"moon","roles":{"builder":{"model":"haiku","effort":"low"},"scout":{"model":"opus","effort":"max"},"potter":{"model":"opus"},"reviewer":7}}"#
+    let read = try JSONDecoder().decode(WorkflowTeam.self, from: Data(byHand.utf8))
+    expectEqual(read.roles, [.scout: WorkflowRunsOn(model: .opus)], "Haiku, low effort, unknown roles and nonsense read as not set, and the rest is kept")
+    check(read.isOn && read.host == .herdr && read.designerHost == nil, "and so is the team's own part")
+
+    // What Review says.
+    var before = Workflow.standard
+    before.team.isOn = true
+    var after = before
+    after.team.useSuggested()
+    expectEqual(WorkflowDiff.changes(from: before, to: after),
+                ["Builder runs in: Subagents", "Designer runs in: Claude app sessions", "Lead: Opus, high effort", "Scout: Opus, high effort",
+                 "Builder: Sonnet, medium effort", "Designer: Sonnet, high effort", "Reviewer: Opus, extra high effort"], "Review names every role that changes")
+    expectEqual(WorkflowDiff.changes(from: after, to: before),
+                ["Builder runs in: Automatic", "Designer runs in: the same as Builder", "Lead: not set", "Scout: same as the lead", "Builder: same as the lead",
+                 "Designer: same as the lead", "Reviewer: same as the lead"], "and every one that's cleared")
+    var half = before
+    half.team.set(.builder, to: WorkflowRunsOn(model: .opus))
+    half.team.set(.scout, to: WorkflowRunsOn(effort: .xhigh))
+    expectEqual(WorkflowDiff.changes(from: before, to: half), ["Scout: extra high effort", "Builder: Opus"], "a role can have only one of the two")
+
+    // What the lead reads, with a skill that says how to lead.
+    var book = Playbook()
+    var skill = PlaybookSkill(name: "run-team")
+    skill.description = "How to lead."
+    skill.body = "Body."
+    book.skills = [skill]
+    after.team.leadSkill = "run-team"
+    func said(_ workflow: Workflow) -> [String] {
+        let lines = WorkflowServing.text(workflow, playbook: book).components(separatedBy: "\n")
+        guard let start = lines.firstIndex(where: { $0.hasPrefix("Who runs on what") }) else { return [] }
+        return Array(lines[start...].prefix { !$0.isEmpty })
+    }
+    let led = said(after)
+    check(led.first?.contains("Pass the model and effort every time you start a worker") == true && led.first?.contains("What the owner asks for in a task wins, for that task only") == true
+          && led.first?.contains("Where your app can't give a worker what's named here, say so") == true, "the lead is told to pass them on, that the person's word wins, and what to do where an app can't")
+    expectEqual(Array(led.dropFirst()), [
+        "- Lead: opus at high effort. That's you. If you know you run on something else, say so in one line when you split, and carry on.",
+        "- Scout: opus at high effort.",
+        "- Builder: sonnet at medium effort.",
+        "- Designer, for a lane that is mostly what people see: sonnet at high effort, in sessions (each in its own Claude app session).",
+        "- Reviewer: opus at xhigh effort."], "then each role, in the words the tools take")
+    check(WorkflowServing.text(after, playbook: book).contains("Host for build workers: subagents. Otherwise you are the lead"), "and the host a lead's skill looks for is still there")
+
+    // With Graphitree's short instructions, where every worker is a subagent.
+    after.team.leadSkill = nil
+    expectEqual(said(after).dropFirst(4).first, "- Designer, for a lane that is mostly what people see: sonnet at high effort.", "the short instructions name no place")
+    check(WorkflowServing.text(after, playbook: book).contains("\"Builder · …\" for a lane, \"Designer · …\" for a lane that is mostly what people see."), "and Designer is one of the names a worker can have")
+    check(!WorkflowServing.text(before, playbook: book).contains("Designer"), "only once Designers differ from Builders")
+
+    // Only what's set, and only the workers this team can have.
+    var some = after
+    some.team.leadSkill = "run-team"
+    for role in WorkflowRole.allCases { some.team.set(role, to: WorkflowRunsOn()) }
+    expectEqual(Array(said(some).dropFirst()), ["- Designer, for a lane that is mostly what people see: in sessions (each in its own Claude app session)."], "a place alone is said")
+    some.team.designerHost = nil
+    expectEqual(said(some), [], "with nothing set, nothing is said")
+    some.team.set(.scout, to: WorkflowRunsOn(model: .opus))
+    some.team.set(.reviewer, to: WorkflowRunsOn(effort: .high))
+    expectEqual(Array(said(some).dropFirst()), ["- Scout: opus.", "- Reviewer: your own model at high effort."], "half a setting says only that half")
+    func roles(_ split: WorkflowSplit, _ stations: [String]) -> [String] {
+        var narrowed = after
+        for id in stations { if let index = narrowed.index(of: id) { narrowed.stations[index].split = split } }
+        return said(narrowed).dropFirst().map { String($0.dropFirst(2).prefix { $0 != ":" && $0 != "," }) }
+    }
+    expectEqual(roles(.never, ["build"]), ["Lead", "Scout", "Reviewer"], "no lanes, no one to build them")
+    expectEqual(roles(.never, ["shape", "review"]), ["Lead", "Builder", "Designer"], "no read-only workers, no one to look or review")
+
+    // The notes under the table: what won't run as it's set.
+    let needsSkill = "Graphitree's short instructions use subagents. Herdr tabs and Claude app sessions need a skill that knows how to run them: pick one below."
+    let openHere = "Open the lead in the Claude app. From Herdr it can't start Claude app sessions, so those workers become subagents."
+    var placed = WorkflowTeam()
+    expectEqual(placed.placeNotes(hasLanes: true), [], "Automatic needs no note")
+    placed.useSuggested()
+    expectEqual(placed.placeNotes(hasLanes: true), [needsSkill], "with the short instructions, a place needs a skill first")
+    expectEqual(placed.placeNotes(hasLanes: false), [], "and with no lanes, nobody runs there")
+    placed.leadSkill = "run-team"
+    expectEqual(placed.placeNotes(hasLanes: true), [openHere], "the suggested table says where to open the lead")
+    placed.set(.designer, to: WorkflowRunsOn(model: .sonnet, effort: .xhigh))
+    expectEqual(placed.placeNotes(hasLanes: true), [openHere, "A Claude app session can't go above its lead. Designer is set higher, so it runs as a subagent."], "effort above the lead's is said")
+    placed.set(.lead, to: WorkflowRunsOn(model: .sonnet, effort: .xhigh))
+    placed.set(.designer, to: WorkflowRunsOn(model: .opus))
+    placed.host = .sessions
+    placed.set(.builder, to: WorkflowRunsOn(model: .opus, effort: .medium))
+    expectEqual(placed.placeNotes(hasLanes: true).last, "A Claude app session can't go above its lead. Builder and Designer are set higher, so they run as subagents.", "so is a model above it, for both")
+    placed.designerHost = nil
+    expectEqual(placed.placeNotes(hasLanes: true).last, "A Claude app session can't go above its lead. Builder and Designer are set higher, so they run as subagents.", "a Designer with no place of its own runs where Builders do")
+    placed.set(.lead, to: WorkflowRunsOn())
+    expectEqual(placed.placeNotes(hasLanes: true), [openHere], "with the lead not set, there's nothing to hold them against")
+    placed.host = .herdr
+    expectEqual(placed.placeNotes(hasLanes: true), [], "Herdr takes any model")
 }

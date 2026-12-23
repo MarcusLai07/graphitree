@@ -101,9 +101,102 @@ struct WorkflowTeam: Codable, Equatable, Sendable {
     var isOn = false
     /// The most workers at once.
     var workers = 3
+    /// Where Builders run.
     var host = Host.auto
+    /// Where Designers run, or nil for the same place as Builders. The other workers are subagents.
+    var designerHost: Host?
     /// The Playbook skill that says how to lead, or nil for Graphitree's short instructions.
     var leadSkill: String?
+    /// What each role runs on. A role nobody set isn't here, and nothing fills it in: that would
+    /// switch the models of someone who never chose any.
+    private(set) var roles: [WorkflowRole: WorkflowRunsOn] = [:]
+
+    func runsOn(_ role: WorkflowRole) -> WorkflowRunsOn { roles[role] ?? WorkflowRunsOn() }
+
+    mutating func set(_ role: WorkflowRole, to runsOn: WorkflowRunsOn) {
+        roles[role] = runsOn == WorkflowRunsOn() ? nil : runsOn
+    }
+
+    /// Graphitree's suggestion, for the person to take or leave.
+    mutating func useSuggested() {
+        host = .subagents
+        designerHost = .sessions
+        roles = [.lead: WorkflowRunsOn(model: .opus, effort: .high), .scout: WorkflowRunsOn(model: .opus, effort: .high),
+                 .builder: WorkflowRunsOn(model: .sonnet, effort: .medium), .designer: WorkflowRunsOn(model: .sonnet, effort: .high),
+                 .reviewer: WorkflowRunsOn(model: .opus, effort: .xhigh)]
+    }
+
+    var isSuggested: Bool {
+        var suggested = self
+        suggested.useSuggested()
+        return suggested == self
+    }
+
+    /// What won't run the way it's set, and what to do about it.
+    func placeNotes(hasLanes: Bool) -> [String] {
+        guard hasLanes else { return [] }
+        let places: [(role: WorkflowRole, host: Host)] = [(.builder, host), (.designer, designerHost ?? host)]
+        if leadSkill == nil {
+            return places.contains { $0.host == .herdr || $0.host == .sessions }
+                ? ["Graphitree's short instructions use subagents. Herdr tabs and Claude app sessions need a skill that knows how to run them: pick one below."] : []
+        }
+        let inClaude = places.filter { $0.host == .sessions }.map(\.role)
+        guard !inClaude.isEmpty else { return [] }
+        var notes = ["Open the lead in the Claude app. From Herdr it can't start Claude app sessions, so those workers become subagents."]
+        let above = inClaude.filter { runsOn($0).isAbove(runsOn(.lead)) }.map(\.title)
+        if !above.isEmpty {
+            notes.append("A Claude app session can't go above its lead. \(above.joined(separator: " and ")) "
+                         + (above.count == 1 ? "is set higher, so it runs as a subagent." : "are set higher, so they run as subagents."))
+        }
+        return notes
+    }
+}
+
+/// Who does what in a team. The names are saved, and are what the lead calls its workers.
+enum WorkflowRole: String, Codable, CodingKey, CodingKeyRepresentable, CaseIterable, Identifiable, Sendable {
+    case lead, scout, builder, designer, reviewer
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+}
+
+/// The model and effort a role runs on. Nil is not set: a worker follows the lead, and the lead is
+/// whatever the person opened. The raw values are what `claude --model` and `--effort` take.
+struct WorkflowRunsOn: Codable, Equatable, Sendable {
+    /// Cheapest first. The names stand for the newest of each.
+    enum Model: String, Codable, CaseIterable, Identifiable, Sendable {
+        case sonnet, opus
+
+        var id: String { rawValue }
+        var title: String { rawValue.capitalized }
+    }
+
+    /// Lowest first.
+    enum Effort: String, Codable, CaseIterable, Identifiable, Sendable {
+        case medium, high, xhigh
+
+        var id: String { rawValue }
+        var title: String { self == .xhigh ? "Extra high" : rawValue.capitalized }
+    }
+
+    var model: Model?
+    var effort: Effort?
+
+    /// Whether the model or the effort is higher than the other's. What isn't set isn't held against anything.
+    func isAbove(_ other: WorkflowRunsOn) -> Bool {
+        func rank<Level: CaseIterable & Equatable>(_ level: Level?) -> Int? { level.flatMap { Array(Level.allCases).firstIndex(of: $0) } }
+        func isHigher(_ mine: Int?, _ theirs: Int?) -> Bool {
+            guard let mine, let theirs else { return false }
+            return mine > theirs
+        }
+        return isHigher(rank(model), rank(other.model)) || isHigher(rank(effort), rank(other.effort))
+    }
+
+    /// Such as "Opus, extra high effort", or nil when nothing is set.
+    var words: String? {
+        let parts = [model?.title, effort.map { "\($0.title.lowercased()) effort" }].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
 }
 
 /// Where a kind of work gets on the line, such as a bug report at Build.
@@ -355,8 +448,21 @@ extension WorkflowTeam {
         isOn = values.workflowValue(.isOn, or: false)
         workers = min(max(values.workflowValue(.workers, or: 3), Self.workerRange.lowerBound), Self.workerRange.upperBound)
         host = values.workflowValue(.host, or: .auto)
+        designerHost = values.workflowValue(.designerHost, or: nil)
+        // One at a time, so a role that can't be read doesn't take the others with it.
+        if let saved = try? values.nestedContainer(keyedBy: WorkflowRole.self, forKey: .roles) {
+            for role in WorkflowRole.allCases { set(role, to: saved.workflowValue(role, or: WorkflowRunsOn())) }
+        }
         let skill: String? = values.workflowValue(.leadSkill, or: nil)
         leadSkill = (skill?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) ? nil : skill
+    }
+}
+
+extension WorkflowRunsOn {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        model = values.workflowValue(.model, or: nil)
+        effort = values.workflowValue(.effort, or: nil)
     }
 }
 
@@ -541,7 +647,11 @@ enum WorkflowDiff {
         }
         if old.team.isOn != new.team.isOn { lines.append(new.team.isOn ? "Runs as a team" : "Runs as one session") }
         if old.team.workers != new.team.workers { lines.append("Most workers at once: \(new.team.workers)") }
-        if old.team.host != new.team.host { lines.append("Lane workers run in: \(new.team.host.title)") }
+        if old.team.host != new.team.host { lines.append("Builder runs in: \(new.team.host.title)") }
+        if old.team.designerHost != new.team.designerHost { lines.append("Designer runs in: \(new.team.designerHost?.title ?? "the same as Builder")") }
+        for role in WorkflowRole.allCases where old.team.runsOn(role) != new.team.runsOn(role) {
+            lines.append("\(role.title): \(new.team.runsOn(role).words ?? (role == .lead ? "not set" : "same as the lead"))")
+        }
         if old.team.leadSkill != new.team.leadSkill {
             lines.append("How to lead: " + (new.team.leadSkill ?? "Graphitree's short instructions"))
         }
