@@ -452,10 +452,12 @@ enum WorkflowServing {
 
     // MARK: The notice
 
+    // Tested with real sessions: without "any plan or review", three of six sessions asked for a review
+    // never ran the command, so they never heard of the team or who reviews. With it, five of five did.
     static let noticeText = """
     ## Workflow
 
-    This repo follows the owner's workflow from Graphitree. For a question or a quick fix (clear, small, reversible), go ahead and run the check that covers it. For anything bigger, run `graphitree workflow` or call `get_workflow` once before you start: it says which stations this size needs and which skill does each. This repo's own rules and skills win over it.
+    This repo follows the owner's workflow from Graphitree. For a question or a quick fix (clear, small, reversible), go ahead and run the check that covers it. For anything bigger, and for any plan or review, run `graphitree workflow` or call `get_workflow` once before you start: it says which stations this size needs and which skill does each. This repo's own rules and skills win over it.
 
     Prove a change once, at the end: the focused check while you work, the whole suite before the commit. A result stands until the code it covers changes, so don't run it again to be sure.
 
@@ -465,6 +467,16 @@ enum WorkflowServing {
     /// The notice as earlier versions wrote it. Repos served then still have it, so it's known when
     /// the notice is taken out or compared.
     static let earlierNotices = [
+        // From 0.12.1 to 0.13.1.
+        """
+        ## Workflow
+
+        This repo follows the owner's workflow from Graphitree. For a question or a quick fix (clear, small, reversible), go ahead and run the check that covers it. For anything bigger, run `graphitree workflow` or call `get_workflow` once before you start: it says which stations this size needs and which skill does each. This repo's own rules and skills win over it.
+
+        Prove a change once, at the end: the focused check while you work, the whole suite before the commit. A result stands until the code it covers changes, so don't run it again to be sure.
+
+        The skills linked into `.agents/skills/` and `.claude/skills/` are Graphitree's and kept out of git, so don't commit them.
+        """,
         // Up to 0.12.0.
         """
         ## Workflow
