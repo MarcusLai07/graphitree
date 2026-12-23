@@ -51,6 +51,7 @@ struct WorkflowSkillImportSheet: View {
     private var line: Workflow { incoming ?? workflow }
     /// An import leaves the skills the Playbook has word for word off the list.
     private var listed: [WorkflowSkillImport.Found] { found.filter { !arrival.unchanged.contains($0.skill.name) } }
+    private var servedCount: Int { WorkflowServing.load(from: model.outDirectory).repos.keys.filter(WorkflowServing.isThere).count }
     private var canFinish: Bool { bringsWorkflow ? incoming != nil : !chosen.isEmpty }
 
     var body: some View {
@@ -126,7 +127,7 @@ struct WorkflowSkillImportSheet: View {
             if let fileError {
                 Text(fileError).font(.callout).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true)
             } else if let incoming {
-                Text("Its workflow replaces yours. Undo in Workflow brings yours back, with the Playbook's skills as they were.")
+                Text("Its workflow replaces yours as soon as you import it\(servedCount == 0 ? "" : servedCount == 1 ? ", also in the repo it's served to" : ", also in the \(servedCount) repos it's served to"). Until you save another change or close Workflow, Undo… brings yours back, with the Playbook's skills as they were.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 WorkflowLineView(workflow: incoming, marked: Set(incoming.stations.map(\.id)).subtracting(workflow.stations.map(\.id)))
                     .padding(.vertical, 8)
@@ -135,10 +136,9 @@ struct WorkflowSkillImportSheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("What changes").font(.subheadline.weight(.semibold))
                     if changes.isEmpty { Text("Nothing: it's the workflow you have.").font(.callout).foregroundStyle(.secondary) }
-                    ForEach(Array(changes.prefix(14).enumerated()), id: \.offset) { _, change in
+                    ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
                         Text("• " + change).font(.callout).fixedSize(horizontal: false, vertical: true)
                     }
-                    if changes.count > 14 { Text("and \(changes.count - 14) more").font(.callout).foregroundStyle(.secondary) }
                 }
                 if !arrival.missing.isEmpty {
                     Text("Named in it, but not in this folder or the Playbook: \(arrival.missing.joined(separator: ", ")). The workflow keeps the names, and they're served once you add the skills.")

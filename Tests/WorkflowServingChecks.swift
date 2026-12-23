@@ -453,12 +453,66 @@ func workflowKeepCurrentChecks() throws {
     try WorkflowServing.save(serving, to: out)
     expectEqual(WorkflowServing.load(from: out).repos.values.first?.purpose?.id, "personal", "a served repo remembers the purpose its skills go by")
 
+    // What saving would do, told before it's done, and by the same rules.
+    let key = WorkflowServing.standard(repo)
+    let before = try manager.subpathsOfDirectory(atPath: root.path).filter { !$0.contains(".git/") }.sorted()
+    expectEqual(WorkflowServing.effects(of: workflow, playbook: book, outDirectory: out),
+                [WorkflowServing.Effect(path: key, project: "personal/kiln", lines: [])], "a repo with every link it needs has none to change")
+    use("shape", [])
+    use("plan", ["plan-slices", "not-in-the-playbook"])
+    use("build", ["kiln-habits"])
+    expectEqual(WorkflowServing.effects(of: workflow, playbook: book, outDirectory: out).first?.lines,
+                ["Link plan-slices, kiln-habits", "Take away write-spec"], "the review says which links a repo gains and loses")
+    expectEqual(try manager.subpathsOfDirectory(atPath: root.path).filter { !$0.contains(".git/") }.sorted(), before, "and saying so writes nothing")
+    let served = WorkflowServing.load(from: out)
+    var withGone = served
+    withGone.repos["/made/up/gone"] = WorkflowServing.Repo(servedAt: record.servedAt)
+    try WorkflowServing.save(withGone, to: out)
+    expectEqual(WorkflowServing.effects(of: workflow, playbook: book, outDirectory: out).map(\.isGone), [true, false], "a repo that isn't there is said to be gone")
+    try WorkflowServing.save(served, to: out)
+    use("shape", ["write-spec"])
+
     use("plan", ["plan-slices"])
     use("build", ["kiln-habits"])
     try PlaybookFile.save(book, to: out)
     WorkflowServing.refreshStore(outDirectory: out)
+    expectEqual(WorkflowServing.effects(of: workflow, playbook: book, outDirectory: out).first?.lines, [], "once it's saved nothing is left to do")
+    func effect(_ name: String, _ lines: [String] = [], isGone: Bool = false) -> WorkflowServing.Effect { WorkflowServing.Effect(path: "/" + name, project: name, lines: lines, isGone: isGone) }
+    expectEqual(WorkflowServing.savedSummary([]), "Saved.", "after a save with no repos, only that is said")
+    expectEqual(WorkflowServing.savedSummary([effect("kiln"), effect("gone", isGone: true)]), "Saved. kiln is up to date.", "a repo that isn't there isn't called up to date")
+    expectEqual(WorkflowServing.savedSummary([effect("kiln"), effect("glaze", ["Link write-spec"])]),
+                "Saved, but not every repo is up to date. Still to do: glaze (Link write-spec).", "and one that couldn't be updated is named")
+    expectEqual(WorkflowServing.savedSummary((1...5).map { effect("r\($0)", ["Link a"]) }),
+                "Saved, but not every repo is up to date. Still to do: r1 (Link a), r2 (Link a), r3 (Link a) and 2 more.", "a long list is cut short")
     check(WorkflowServing.exists(repo + "/.agents/skills/plan-slices") && WorkflowServing.exists(repo + "/.claude/skills/plan-slices"), "a skill added to a station reaches the served repo when it's saved")
     check(WorkflowServing.exists(repo + "/.agents/skills/kiln-habits"), "a skill for personal repos reaches a personal one")
+    // A link that can't be taken away stays on record, so it's still hidden from git and said to be left.
+    let locked = repo + "/.agents/skills"
+    try manager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked)
+    use("build", [])
+    try PlaybookFile.save(book, to: out)
+    WorkflowServing.refreshStore(outDirectory: out)
+    try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked)
+    expectEqual(WorkflowServing.effects(of: workflow, playbook: book, outDirectory: out).first?.lines, ["Take away kiln-habits"], "a link that couldn't be taken away is still left to do")
+    check(WorkflowServing.load(from: out).repos[WorkflowServing.standard(repo)]?.excluded.contains(".agents/skills/kiln-habits") == true, "and git still doesn't see it")
+    WorkflowServing.refreshStore(outDirectory: out)
+    check(!WorkflowServing.exists(locked + "/kiln-habits") && WorkflowServing.effects(of: workflow, playbook: book, outDirectory: out).first?.lines == [], "the next save takes it away")
+    use("build", ["kiln-habits"])
+    try PlaybookFile.save(book, to: out)
+    WorkflowServing.refreshStore(outDirectory: out)
+    // "Up to date" is read from the repo, not only from what Graphitree wrote down.
+    func left() -> [String]? { WorkflowServing.leftToDo(workflow, playbook: book, outDirectory: out).first?.lines }
+    expectEqual(left(), [], "a repo with every link is up to date")
+    let link = locked + "/plan-slices", target = try manager.destinationOfSymbolicLink(atPath: link)
+    try manager.removeItem(atPath: link)
+    expectEqual(left(), ["Broken: .agents/skills/plan-slices, .claude/skills/plan-slices"], "one whose link was deleted by hand isn't")
+    try manager.createSymbolicLink(atPath: link, withDestinationPath: target)
+    var records = WorkflowServing.load(from: out)
+    let whole = records
+    records.repos[WorkflowServing.standard(repo)]?.excluded = []
+    try WorkflowServing.save(records, to: out)
+    expectEqual(left(), ["Its links couldn't be hidden from git, so keep them out of commits"], "nor is one whose links git can see")
+    try WorkflowServing.save(whole, to: out)
     let current = WorkflowServing.load(from: out).repos[WorkflowServing.standard(repo)]
     check(current?.links.contains(".agents/skills/plan-slices") == true && current?.project == "personal/kiln" && current?.servedAt == record.servedAt, "the record follows, keeping what it knew")
     let exclude = (try? String(contentsOf: try WorkflowServing.excludeURL(repo: repo), encoding: .utf8)) ?? ""

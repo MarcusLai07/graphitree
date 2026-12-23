@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// The workflow: how work moves from idea to production, as one line of stations the person can
-/// change by hand or by asking their AI model. It's saved in playbook.json, so it's backed up with
-/// the playbook and stays with this graph.
+/// change by hand or by asking their AI model. Changes wait in a draft (`WorkflowDraft`) until the
+/// person has reviewed them. Saved, it's in playbook.json, so it's backed up with the playbook and
+/// stays with this graph.
 struct WorkflowView: View {
     @Environment(AppModel.self) private var model
     let openModels: () -> Void
@@ -26,7 +27,14 @@ struct WorkflowView: View {
     /// The way in that's open for editing, on Routes.
     @State private var openEntry: String?
 
+    /// The one on screen, with any changes that wait to be reviewed.
     @State private var workflow = Workflow.standard
+    /// The one in playbook.json, which repos and AI tools have, or nil for Graphitree's default.
+    @State private var saved: Workflow?
+    /// What was saved when the waiting changes were started.
+    @State private var startedFrom: Workflow?
+    /// The changes this window last read from disk or put there. Another window may have its own.
+    @State private var keptDraft: WorkflowDraft?
     /// False while the workflow is Graphitree's default, which isn't written to playbook.json.
     @State private var isCustom = false
     /// The graph folder the workflow came from. Saves go back there.
@@ -35,7 +43,16 @@ struct WorkflowView: View {
     /// False when playbook.json can't be read: saving would set it aside, so nothing is saved.
     @State private var canSave = true
     @State private var message: String?
-    @State private var saveTask: Task<Void, Never>?
+    /// Keeps the draft on disk shortly after an edit.
+    @State private var keepTask: Task<Void, Never>?
+    @State private var isReviewing = false
+    @State private var isDiscarding = false
+    /// What saving would do in each served repo, worked out when the review opens.
+    @State private var effects: [WorkflowServing.Effect] = []
+    @State private var reviewProblem: String?
+    /// The skill whose details are open, by the place it's named in.
+    @State private var openSkill: String?
+    /// Something was saved while Workflow was open, so the playbook's backup is due.
     @State private var isDirty = false
     @State private var backup = PlaybookBackupSettings()
     /// The Playbook's skills, which stations can name.
@@ -59,6 +76,8 @@ struct WorkflowView: View {
     /// The workflow the proposal was made from, to tell when it changed while the model answered.
     @State private var proposalBase: Workflow?
     @State private var undo: UndoPoint?
+    /// An import's undo changes every served repo at once, so it asks first.
+    @State private var isConfirmingUndo = false
 
     private struct UndoPoint {
         let workflow: Workflow
@@ -76,8 +95,18 @@ struct WorkflowView: View {
     @State private var isChoosingFolder = false
     @State private var importing: PickedFolder?
 
+    /// The changes that wait, or nil when the screen shows what's saved.
+    private var draft: WorkflowDraft? {
+        isLoaded ? WorkflowDraft(from: saved, to: isCustom ? workflow : nil, startedFrom: startedFrom) : nil
+    }
+
+    private static let draftFirst = "Save or discard the changes that wait first."
+
     var body: some View {
-        VStack(spacing: 0) {
+        let changes = draft?.changes(from: saved) ?? []
+        // Read here, not in the sheet's closure: a sheet is handed what this body last read.
+        let effects = effects, reviewProblem = reviewProblem
+        return VStack(spacing: 0) {
             PanelHeader(title: "Workflow", subtitle: "How work moves from idea to production") {
                 Menu {
                     Button("Import…") { chooseFolder(for: .importing) }
@@ -111,6 +140,7 @@ struct WorkflowView: View {
                     Text(message).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
                 }
                 if let undo, proposal == nil { undoRow(undo) }
+                if !changes.isEmpty { draftBar(changes) }
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
@@ -132,8 +162,8 @@ struct WorkflowView: View {
                             stationSkillsSection
                         }
                         .disabled(!canSave)
-                        WorkflowSkillsView(workflow: workflow, playbookSkills: playbookSkills, canAdd: canSave && isLoaded, draft: $skillsDraft, add: addSkills)
-                    case .repos: WorkflowServeView(repos: repos, workflow: workflow, canServe: canSave, edit: edit, saveNow: saveNow)
+                        WorkflowSkillsView(workflow: workflow, playbookSkills: playbookSkills, canAdd: canSave && isLoaded && changes.isEmpty, waitNote: changes.isEmpty ? nil : Self.draftFirst, draft: $skillsDraft, add: addSkills)
+                    case .repos: WorkflowServeView(repos: repos, workflow: saved ?? .standard, draft: workflow, changesWait: !changes.isEmpty, canServe: canSave, edit: edit)
                     }
                 }
                 .disabled(!isLoaded)
@@ -147,13 +177,15 @@ struct WorkflowView: View {
             .id(tab)
         }
         .onChange(of: tab) { UserDefaults.standard.set(tab.rawValue, forKey: Self.lastTabKey) }
-        .onChange(of: saves) { repos.recompute(workflow, model: model) }
+        .onChange(of: saves) { repos.recompute(saved ?? .standard, model: model) }
         .task {
             await load()
             // Only once the workflow is here: each repo is held against it.
-            await repos.load(model: model) { workflow }
+            await repos.load(model: model) { saved ?? .standard }
         }
         .onDisappear { finishEditing() }
+        // Quitting doesn't close the screen first.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in if keepTask != nil { keepDraft() } }
         .fileImporter(isPresented: $isChoosingFolder, allowedContentTypes: [.folder]) { result in
             guard case .success(let folder) = result else { return }
             switch folderUse {
@@ -169,10 +201,24 @@ struct WorkflowView: View {
                 if let done, done != undo?.done { message = done }
             }
         }
+        .sheet(isPresented: $isReviewing) {
+            WorkflowReviewSheet(changes: changes, effects: effects, isBehind: draft?.isBehind(saved) == true, problem: reviewProblem,
+                                save: saveDraft, discard: discardDraft) { isReviewing = false }
+        }
+        .confirmationDialog(WorkflowReviewSheet.discardTitle(changes), isPresented: $isDiscarding) {
+            Button("Discard", role: .destructive) { discardDraft() }
+        } message: {
+            Text(WorkflowReviewSheet.discardMessage)
+        }
+        .confirmationDialog("Undo the import?", isPresented: $isConfirmingUndo) {
+            Button("Undo Import", role: .destructive) { if let undo { undoLast(undo) } }
+        } message: {
+            Text("The workflow and the Playbook's skills go back to how they were before it, \(repos.rows.isEmpty ? "at once" : "and every served repo is updated at once").")
+        }
         .confirmationDialog("Put Graphitree's default workflow back?", isPresented: $isConfirmingReset) {
             Button("Reset Workflow", role: .destructive) { reset() }
         } message: {
-            Text("Your stations, ways in, paths back, routes and team settings are replaced by the default, which runs as one session. Undo brings yours back until you close Workflow.")
+            Text("Your stations, ways in, paths back, routes and team settings are replaced by the default, which runs as one session. Nothing is saved, and no repo changes, until you review it.")
         }
         .confirmationDialog(removalTitle, isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
             Button("Remove", role: .destructive) {
@@ -219,8 +265,30 @@ struct WorkflowView: View {
         HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.jade)
             Text(undo.done).font(.callout).fixedSize(horizontal: false, vertical: true)
-            Button("Undo") { undoLast(undo) }.buttonStyle(SoftButtonStyle())
+            Button(undo.imported == nil ? "Undo" : "Undo…") {
+                if undo.imported == nil { undoLast(undo) } else if draft != nil { message = Self.draftFirst } else { isConfirmingUndo = true }
+            }.buttonStyle(SoftButtonStyle())
         }
+    }
+
+    /// On every tab while changes wait, so none reaches a repo unseen or is forgotten.
+    private func draftBar(_ changes: [String]) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "pencil.circle.fill").foregroundStyle(Palette.gold)
+            Text(changes.count == 1 ? "1 change isn't saved yet: \(changes[0])" : "\(changes.count) changes aren't saved yet. Your repos keep the saved workflow.")
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(changes.joined(separator: "\n"))
+            Spacer(minLength: 8)
+            Button("Discard…") { isDiscarding = true }.buttonStyle(SoftButtonStyle())
+            Button("Review…") { review() }.buttonStyle(GoldButtonStyle())
+        }
+        .disabled(!canSave)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Palette.gold.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.gold.opacity(0.35)))
     }
 
     // MARK: - A station
@@ -304,7 +372,7 @@ struct WorkflowView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            skillChips(station.skills, place: station.name) { change in
+            skillChips(station.skills, id: station.id, place: station.name.isEmpty ? "this station" : station.name) { change in
                 edit { book in
                     if let at = book.index(of: station.id) { change(&book.stations[at].skills) }
                 }
@@ -325,7 +393,7 @@ struct WorkflowView: View {
             if playbookSkills.isEmpty && workflow.always.isEmpty {
                 Text("No skills in the Playbook yet.").font(.callout).foregroundStyle(.secondary)
             } else {
-                skillChips(workflow.always, place: "this list") { change in edit { change(&$0.always) } }
+                skillChips(workflow.always, id: "", place: "this list") { change in edit { change(&$0.always) } }
             }
         }
     }
@@ -341,7 +409,7 @@ struct WorkflowView: View {
                     if station.id != workflow.stations.first?.id { Rectangle().fill(Palette.hairline).frame(height: 1) }
                     HStack(alignment: .top, spacing: 12) {
                         Text(station.name.isEmpty ? "Untitled" : station.name).font(.callout.weight(.semibold)).frame(width: 110, height: 26, alignment: .leading)
-                        skillChips(station.skills, place: station.name) { change in
+                        skillChips(station.skills, id: station.id, place: station.name.isEmpty ? "this station" : station.name) { change in
                             edit { book in
                                 if let at = book.index(of: station.id) { change(&book.stations[at].skills) }
                             }
@@ -356,25 +424,14 @@ struct WorkflowView: View {
         }
     }
 
-    /// Skill names that can be taken off, and a menu to add one. `change` is handed the list to edit.
-    private func skillChips(_ names: [String], place: String, change: @escaping ((inout [String]) -> Void) -> Void) -> some View {
+    /// Skill names, each opening its details, with an × to take it off, and a menu to add one.
+    /// `change` is handed the list to edit.
+    private func skillChips(_ names: [String], id: String, place: String, change: @escaping ((inout [String]) -> Void) -> Void) -> some View {
         let byName = Dictionary(playbookSkills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         let addable = playbookSkills.filter { !names.contains($0.name) && PlaybookSkill.isValidName($0.name) }
         return FlowLayout(spacing: 6) {
             ForEach(names, id: \.self) { name in
-                let skill = byName[name]
-                let note = skill == nil ? "not in the Playbook" : skill?.drafted == true ? "draft" : skill?.isReady == false ? "not ready" : nil
-                Button {
-                    change { $0.removeAll { $0 == name } }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(name)
-                        if let note { Text(note).foregroundStyle(Palette.coral) }
-                        Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    }
-                }
-                .buttonStyle(ChipStyle(isOn: false))
-                .help(note.map { "\(name) isn't served while it's \($0 == "draft" ? "a draft" : $0). Click to take it off \(place)." } ?? "Take \(name) off \(place)")
+                skillChip(name, skill: byName[name], id: id, place: place) { change { $0.removeAll { $0 == name } } }
             }
             if !addable.isEmpty {
                 Menu {
@@ -391,6 +448,41 @@ struct WorkflowView: View {
                 // As tall as the chips beside it.
                 .frame(height: 26)
             }
+        }
+    }
+
+    private func skillChip(_ name: String, skill: PlaybookSkill?, id: String, place: String, remove: @escaping () -> Void) -> some View {
+        let note = skill == nil ? "not in the Playbook" : skill?.drafted == true ? "draft" : skill?.isReady == false ? "not ready" : nil
+        let key = id + "/" + name
+        return HStack(spacing: 0) {
+            Button { openSkill = key } label: {
+                HStack(spacing: 5) {
+                    Text(name)
+                    if let note { Text(note).foregroundStyle(Palette.coral) }
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, 4)
+                .frame(height: 26)
+                .contentShape(Rectangle())
+            }
+            .help(note.map { "See what \(name) does. It isn't served while it's \($0 == "draft" ? "a draft" : $0)." } ?? "See what \(name) does")
+            Button(action: remove) {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 4)
+                    .padding(.trailing, 10)
+                    .frame(height: 26)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Take \(name) off \(place)")
+            .help("Take \(name) off \(place)")
+        }
+        .buttonStyle(.plain)
+        .background(Color.white.opacity(0.07), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
+        .popover(isPresented: Binding(get: { openSkill == key }, set: { if !$0, openSkill == key { openSkill = nil } }), arrowEdge: .bottom) {
+            WorkflowSkillCard(name: name, skill: skill, workflow: workflow)
         }
     }
 
@@ -598,8 +690,7 @@ struct WorkflowView: View {
         } else {
             workflow = point.workflow
             isCustom = false
-            isDirty = true
-            saveSoon()
+            keepSoon()
         }
         if let selected, workflow.station(selected) == nil { self.selected = nil }
     }
@@ -898,13 +989,12 @@ struct WorkflowView: View {
     }
 
     private func reset() {
-        undo = UndoPoint(workflow: workflow, wasCustom: isCustom, done: "Graphitree's default workflow is back.")
+        undo = UndoPoint(workflow: workflow, wasCustom: isCustom, done: "Graphitree's default is on screen.")
         workflow = .standard
         isCustom = false
         selected = nil
         proposal = nil
-        isDirty = true
-        saveSoon()
+        keepSoon()
     }
 
     // MARK: - Loading and saving
@@ -917,14 +1007,33 @@ struct WorkflowView: View {
             message = "Graphitree can't read \(PlaybookFile.jsonName), so this shows the default workflow and changes aren't saved. Open the Playbook to see what happened."
         }
         let book = PlaybookFile.load(from: directory)
-        workflow = book.workflow ?? .standard
-        isCustom = book.workflow != nil
+        saved = book.workflow
+        startedFrom = saved
+        workflow = saved ?? .standard
+        isCustom = saved != nil
+        // Without the saved workflow there's nothing to hold changes against, so they stay on disk.
+        if canSave, let waiting = WorkflowDraft.load(from: directory) {
+            keptDraft = waiting
+            startedFrom = waiting.base
+            workflow = waiting.workflow ?? .standard
+            isCustom = waiting.workflow != nil
+        }
         playbookSkills = book.skills
         backup = PlaybookBackupStore.load(for: directory)
         isLoaded = true
-        // GraphitreeShots opens a station, shows a team, or shows a sample preview, with these.
+        model.workflowChangesWait = draft != nil
+        // GraphitreeShots opens a station, shows a team, a sample preview or a waiting change, with these.
         if let id = UserDefaults.standard.string(forKey: "workflowStation"), workflow.station(id) != nil { selected = id }
-        if UserDefaults.standard.bool(forKey: "workflowTeam") { workflow.team.isOn = true }
+        if UserDefaults.standard.bool(forKey: "workflowTeam") {
+            workflow.team.isOn = true
+            saved = workflow
+            isCustom = true
+        }
+        if UserDefaults.standard.bool(forKey: "workflowDraft") {
+            workflow.stations[0].skills.append("write-spec")
+            workflow.stations[1].steps.removeFirst()
+            isCustom = true
+        }
         if UserDefaults.standard.bool(forKey: "workflowSample") { showSample() }
     }
 
@@ -947,80 +1056,174 @@ struct WorkflowView: View {
         request = "Add a Design station between Shape and Plan"
     }
 
-    /// Changes the workflow and saves shortly after, so typing doesn't write the file on every key.
+    /// Changes the workflow on screen. Nothing else has the change until it's reviewed and saved.
     private func edit(_ change: (inout Workflow) -> Void) {
         guard canSave else { return }
         change(&workflow)
         isCustom = true
-        isDirty = true
-        saveSoon()
+        message = nil
+        keepSoon()
     }
 
-    private func saveSoon() {
-        saveTask?.cancel()
-        saveTask = Task {
+    /// Keeps the draft shortly after an edit, so typing doesn't write the file on every key.
+    private func keepSoon() {
+        keepTask?.cancel()
+        keepTask = Task {
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
-            save()
-            saveTask = nil
+            keepDraft()
         }
     }
 
-    /// Writes only the workflow: playbook.json is read again first, so nothing else in it changes.
-    private func save() {
-        guard canSave, let loadedFrom else { return }
-        guard !PlaybookFile.isUnreadable(in: loadedFrom) else {
+    private func keepDraft() {
+        keepTask?.cancel()
+        keepTask = nil
+        guard isLoaded, canSave, let loadedFrom else { return }
+        if let draft {
+            do {
+                try WorkflowDraft.keep(draft, in: loadedFrom)
+                keptDraft = draft
+            } catch {
+                message = "Couldn't keep your changes for later: \(error.localizedDescription) They're lost if you close Workflow before saving."
+            }
+        } else {
+            // The default, edited and put back, is still followed.
+            startedFrom = saved
+            isCustom = saved != nil
+            try? WorkflowDraft.clear(keptDraft, in: loadedFrom)
+            keptDraft = nil
+        }
+        // Another graph may have been opened meanwhile.
+        if loadedFrom == model.playbookDirectory { model.workflowChangesWait = WorkflowDraft.load(from: loadedFrom) != nil }
+    }
+
+    /// Reads what's saved now, which a restore or another window may have changed. Nil when
+    /// playbook.json can't be read.
+    private func readSaved() -> Playbook? {
+        guard let loadedFrom, !PlaybookFile.isUnreadable(in: loadedFrom) else {
             canSave = false
-            message = "Graphitree can't read \(PlaybookFile.jsonName) any more, so this change wasn't saved. Open the Playbook to see what happened."
+            isReviewing = false
+            message = "Graphitree can't read \(PlaybookFile.jsonName) any more, so nothing was saved. Open the Playbook to see what happened."
+            return nil
+        }
+        let book = PlaybookFile.load(from: loadedFrom)
+        saved = book.workflow
+        playbookSkills = book.skills
+        return book
+    }
+
+    /// Puts the saved workflow on screen.
+    private func showSaved() {
+        workflow = saved ?? .standard
+        isCustom = saved != nil
+        startedFrom = saved
+        if let selected, workflow.station(selected) == nil { self.selected = nil }
+    }
+
+    /// For what saves without a review: playbook.json as it is now, or why not. If another workflow
+    /// was saved since this one was read, that one comes on screen first.
+    private func readForSavingNow() -> (book: Playbook?, problem: String) {
+        let known = saved
+        guard draft == nil else { return (nil, Self.draftFirst) }
+        guard let book = readSaved() else { return (nil, "Graphitree can't read \(PlaybookFile.jsonName) any more. Open the Playbook to see what happened.") }
+        guard WorkflowDraft.isSame(known, saved) else {
+            showSaved()
+            undo = nil
+            saves += 1
+            return (nil, "Another workflow was saved meanwhile. It's on screen now, so look at it and try again.")
+        }
+        return (book, "")
+    }
+
+    private func review() {
+        keepDraft()
+        guard canSave, let book = readSaved(), let loadedFrom else { return }
+        guard draft != nil else { return }
+        reviewProblem = nil
+        effects = WorkflowServing.effects(of: workflow, playbook: book, outDirectory: loadedFrom)
+        isReviewing = true
+    }
+
+    /// Saves what was reviewed and brings every served repo up to date. playbook.json is read again
+    /// first, so nothing else in it changes.
+    private func saveDraft() {
+        let known = saved, shown = effects
+        guard canSave, var book = readSaved(), let loadedFrom else { return }
+        effects = WorkflowServing.effects(of: workflow, playbook: book, outDirectory: loadedFrom)
+        guard WorkflowDraft.isSame(known, saved), effects == shown else {
+            reviewProblem = "Nothing was saved yet: something else changed while this was open. The list is up to date now, so look again."
             return
         }
-        var book = PlaybookFile.load(from: loadedFrom)
         book.workflow = isCustom ? workflow : nil
-        if let error = model.savePlaybook(book, in: loadedFrom) { message = "Couldn't save the workflow: \(error)" }
+        if let error = model.savePlaybook(book, in: loadedFrom) {
+            reviewProblem = "Couldn't save the workflow: \(error)"
+            return
+        }
+        saved = book.workflow
+        startedFrom = saved
+        // Undoing something from before would take back what was just reviewed.
+        undo = nil
+        isDirty = true
         saves += 1
+        isReviewing = false
+        message = WorkflowServing.savedSummary(WorkflowServing.leftToDo(workflow, playbook: book, outDirectory: loadedFrom))
+        keepDraft()
     }
 
-    /// Writes the workflow on screen and its skills into a new folder inside `parent`.
+    /// Puts the saved workflow back on screen.
+    private func discardDraft() {
+        isReviewing = false
+        showSaved()
+        // An import's Undo is about what's saved, so it stays.
+        if undo?.imported == nil { undo = nil }
+        message = nil
+        keepDraft()
+    }
+
+    /// Writes the saved workflow and its skills into a new folder inside `parent`.
     private func export(into parent: URL) {
-        saveNow()
         guard let loadedFrom, !PlaybookFile.isUnreadable(in: loadedFrom) else {
             message = "Nothing was exported: Graphitree can't read \(PlaybookFile.jsonName). Open the Playbook to see what happened."
             return
         }
-        let export = WorkflowFile.export(workflow, playbook: PlaybookFile.load(from: loadedFrom))
+        let export = WorkflowFile.export(saved ?? .standard, playbook: PlaybookFile.load(from: loadedFrom))
         do {
             let folder = try WorkflowFile.write(export, into: parent)
-            message = WorkflowFile.summary(export, folder: folder)
+            message = WorkflowFile.summary(export, folder: folder) + (draft == nil ? "" : " It's the saved workflow, without the changes that wait.")
         } catch {
             message = "Couldn't export the workflow: \(error.localizedDescription)"
         }
     }
 
     private func chooseFolder(for use: FolderUse) {
+        // An import saves at once, and would take the waiting changes with it.
+        if use == .importing, draft != nil {
+            message = Self.draftFirst
+            return
+        }
         folderUse = use
         isChoosingFolder = true
     }
 
     /// Puts the workflow and the Playbook's skills back as they were before an import, in one save.
     private func undoImport(_ outcome: WorkflowSkillImport.Outcome, before: [PlaybookSkill], to point: UndoPoint) {
-        guard canSave, let loadedFrom, !PlaybookFile.isUnreadable(in: loadedFrom) else {
-            message = "Nothing was undone: Graphitree can't read \(PlaybookFile.jsonName). Open the Playbook to see what happened."
+        let now = readForSavingNow()
+        guard canSave, let loadedFrom, var book = now.book else {
+            message = "Nothing was undone. \(now.problem)"
             return
         }
-        saveTask?.cancel()
-        saveTask = nil
-        var book = PlaybookFile.load(from: loadedFrom)
         book.skills = WorkflowSkillImport.undo(outcome, before: before, in: book.skills)
         book.workflow = point.wasCustom ? point.workflow : nil
         if let error = model.savePlaybook(book, in: loadedFrom) {
             message = "Nothing was undone: \(error)"
             return
         }
-        workflow = point.workflow
-        isCustom = point.wasCustom
+        saved = book.workflow
+        showSaved()
         playbookSkills = book.skills
         isDirty = true
         saves += 1
+        message = "The import is undone. " + WorkflowServing.savedSummary(WorkflowServing.leftToDo(workflow, playbook: book, outDirectory: loadedFrom))
     }
 
     /// Adds skills to the Playbook and names each on its station, in one save, so served repos get
@@ -1029,22 +1232,18 @@ struct WorkflowView: View {
     private func addSkills(_ chosen: [WorkflowSkillImport.Found], stations: [String: String], replacing: Set<String>, incoming: Workflow?) -> String {
         let nothing = incoming == nil ? "Nothing was added" : "Nothing was imported"
         guard canSave, let loadedFrom else { return "\(nothing): the workflow can't be saved right now." }
-        saveNow()
-        guard !PlaybookFile.isUnreadable(in: loadedFrom) else {
-            canSave = false
-            return "\(nothing): Graphitree can't read \(PlaybookFile.jsonName) any more. Open the Playbook to see what happened."
-        }
-        var book = PlaybookFile.load(from: loadedFrom)
+        let now = readForSavingNow()
+        guard var book = now.book else { return "\(nothing). \(now.problem)" }
         let before = UndoPoint(workflow: workflow, wasCustom: isCustom)
         let skillsBefore = book.skills
         let outcome = WorkflowSkillImport.add(chosen, stations: stations, replacing: replacing, to: book, workflow: incoming ?? workflow)
         let changesLine = outcome.workflow != workflow
         book.skills = outcome.playbook.skills
-        book.workflow = changesLine || isCustom ? outcome.workflow : nil
+        book.workflow = changesLine || saved != nil ? outcome.workflow : nil
         if let error = model.savePlaybook(book, in: loadedFrom) { return "\(nothing): \(error)" }
+        saved = book.workflow
+        showSaved()
         if changesLine {
-            workflow = outcome.workflow
-            isCustom = true
             // Undoing an earlier change now would take these skills off their stations too.
             undo = nil
         }
@@ -1062,23 +1261,11 @@ struct WorkflowView: View {
         return WorkflowSkillImport.summary(outcome, stations: stations)
     }
 
-    /// Saves an edit that's waiting, so what's served matches what's on screen.
-    private func saveNow() {
-        guard saveTask != nil else { return }
-        saveTask?.cancel()
-        saveTask = nil
-        save()
-    }
-
-    /// Saves anything waiting, and backs the playbook up when it's set to and something changed.
+    /// Keeps the changes that wait, and backs the playbook up when it's set to and something was saved.
     private func finishEditing() {
         stopAsking()
         guard isLoaded else { return }
-        if saveTask != nil {
-            saveTask?.cancel()
-            saveTask = nil
-            save()
-        }
+        if keepTask != nil { keepDraft() }
         guard isDirty, canSave, backup.github, !backup.remote.isEmpty, !backup.account.isEmpty, let loadedFrom else { return }
         let model = model
         let remote = backup.remote
@@ -1105,7 +1292,7 @@ enum WorkflowTab: String, CaseIterable, Identifiable {
 }
 
 /// A small dot before the text, for a list of changes.
-private struct BulletLabelStyle: LabelStyle {
+struct BulletLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             configuration.icon.font(.system(size: 5)).foregroundStyle(.secondary)

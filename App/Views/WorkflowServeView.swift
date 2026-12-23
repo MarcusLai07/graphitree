@@ -47,7 +47,7 @@ final class WorkflowRepos {
         return AgentSetup.mcpHasServer(FileManager.default.contents(atPath: home + "/.claude.json"), format: .mcpServers)
     }
 
-    /// Each served repo against the workflow on screen: what the next save changes, and broken links.
+    /// Each served repo against the saved workflow: links it still lacks, and broken ones.
     func recompute(_ workflow: Workflow, model: AppModel) {
         let out = model.outDirectory
         let store = WorkflowServing.storeURL(out)
@@ -99,11 +99,14 @@ final class WorkflowRepos {
 struct WorkflowServeView: View {
     @Environment(AppModel.self) private var model
     let repos: WorkflowRepos
+    /// The saved workflow, which is what repos are served.
     let workflow: Workflow
+    /// The one on screen, with changes that may still wait to be reviewed.
+    let draft: Workflow
+    /// `draft` has changes that aren't saved yet.
+    let changesWait: Bool
     let canServe: Bool
     let edit: ((inout Workflow) -> Void) -> Void
-    /// Saves an edit that's waiting, so what's served matches what's on screen.
-    let saveNow: () -> Void
 
     @State private var isServing = false
     @State private var changing: Row?
@@ -146,14 +149,14 @@ struct WorkflowServeView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                WorkflowModePicker(workflow: workflow, edit: edit)
+                WorkflowModePicker(workflow: draft, edit: edit)
             }
             .disabled(!canServe)
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Served").font(.headline)
-                        Text("Their AI tools look the workflow up in Graphitree and get its skills as links kept out of git, so a change here reaches them all.")
+                        Text("Their AI tools look the workflow up in Graphitree and get its skills as links kept out of git, so a change reaches them all when you save it.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -163,6 +166,7 @@ struct WorkflowServeView: View {
                         .buttonStyle(GoldButtonStyle())
                         .disabled(!canServe)
                 }
+                if changesWait { Text(WorkflowServeActions.savedOnly).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true) }
                 if let message = repos.message {
                     Text(message).font(.callout).foregroundStyle(Palette.gold).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
@@ -184,16 +188,14 @@ struct WorkflowServeView: View {
             }
         }
         .sheet(isPresented: $isServing, onDismiss: recompute) {
-            WorkflowServeReposSheet(repos: repos, workflow: workflow, beforeServing: saveNow) { isServing = false }
+            WorkflowServeReposSheet(repos: repos, workflow: workflow, changesWait: changesWait) { isServing = false }
                 .environment(model)
         }
         .sheet(item: $changing) { row in
-            WorkflowServeSheet(path: row.path, repo: row.repo, record: row.record, workflow: workflow) { outcome in
+            WorkflowServeSheet(path: row.path, repo: row.repo, record: row.record, workflow: workflow, changesWait: changesWait) { outcome in
                 changing = nil
                 if let outcome { repos.message = outcome }
                 recompute()
-            } beforeServing: {
-                saveNow()
             }
             .environment(model)
         }
@@ -313,10 +315,10 @@ struct WorkflowServeView: View {
                     Text(subtitle(row)).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                if !row.broken.isEmpty {
+                if !row.broken.isEmpty || !row.waiting.isEmpty {
                     Button("Update") { update(row) }
                         .buttonStyle(GoldButtonStyle())
-                        .help("Make the broken links again")
+                        .help("Make the links it lacks, and the broken ones, again")
                 }
                 Picker("How \(row.repo.path) runs", selection: Binding(get: { row.record.team }, set: { setTeam($0, [row]) })) {
                     Text(defaultMode).tag(Bool?.none)
@@ -365,7 +367,7 @@ struct WorkflowServeView: View {
                 note("Broken: " + row.broken.joined(separator: ", ") + ". Update makes them again, unless something else is there now.", Palette.coral)
             }
             if !row.waiting.isEmpty {
-                note("When the workflow is saved: " + row.waiting.joined(separator: ". ") + ".", Palette.gold)
+                note("Not up to date yet: " + row.waiting.joined(separator: ". ") + ".", Palette.gold)
                     .lineLimit(detailed.contains(row.path) ? nil : 1)
             }
             if detailed.contains(row.path) { note(details(row), .secondary) }
@@ -453,8 +455,6 @@ struct WorkflowServeView: View {
     // MARK: - Doing it
 
     private func setUp(_ row: Row) {
-        // The prompt names the skills that are served now, so what's on screen is saved first.
-        saveNow()
         settingUp = WorkflowSetupSheet.Item(path: row.path, name: row.repo.path, isShared: row.repo.isShared)
     }
 
@@ -496,8 +496,10 @@ struct WorkflowServeView: View {
     }
 
     private func update(_ row: Row) {
-        saveNow()
-        repos.message = WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, repo: row.repo, plan: row.plan, covers: row.record.covers, previous: row.record)
+        // Only links: a notice the person took out stays out.
+        var plan = row.plan
+        plan.notice = .present(row.record.notice ?? Seeds.agentsFile)
+        repos.message = WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, repo: row.repo, plan: plan, covers: row.record.covers, previous: row.record)
             ?? "Updated \(row.repo.path)."
         recompute()
     }
@@ -591,9 +593,18 @@ struct WorkflowServeView: View {
 /// Serving and updating, shared by the list and the sheet.
 @MainActor
 enum WorkflowServeActions {
+    static let savedOnly = "Your changes aren't saved yet, so repos are served the saved workflow without them."
+
+    /// Why nothing should be served now, or nil: another workflow was saved since the one on screen was read.
+    static func isBehind(_ workflow: Workflow, model: AppModel) -> String? {
+        let saved = PlaybookFile.load(from: model.playbookDirectory).workflow ?? .standard
+        return saved.reads(as: workflow) ? nil : "Nothing was served: another workflow was saved meanwhile. Close Workflow, open it again, then try once more."
+    }
+
     /// Writes the skills the workflow uses, makes the plan so, and records the repo. Returns what
     /// went wrong, or nil.
     static func serve(model: AppModel, workflow: Workflow, path: String, repo: Seeds.Repo, plan: WorkflowServing.Plan, covers: [String: String], previous: WorkflowServing.Repo?) -> String? {
+        if let problem = isBehind(workflow, model: model) { return problem }
         let out = model.outDirectory
         do {
             try WorkflowServing.writeStore(workflow: workflow, playbook: PlaybookFile.load(from: model.playbookDirectory), outDirectory: out)
@@ -663,9 +674,10 @@ struct WorkflowServeSheet: View {
     let repo: Seeds.Repo
     let record: WorkflowServing.Repo
     let workflow: Workflow
+    /// Changes to the workflow aren't saved yet, so this goes by an earlier one than the screen shows.
+    var changesWait = false
     /// Called when the sheet closes, with what to tell the person, or nil after Cancel.
     let done: (String?) -> Void
-    let beforeServing: () -> Void
     /// GraphitreeShots passes a made-up playbook, so the picture never shows the person's own.
     var sample: Playbook? = nil
 
@@ -683,6 +695,7 @@ struct WorkflowServeSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Change Stations in \(repo.path)").font(.headline)
                 Text(AgentGuide.abbreviate(path)).font(.callout).foregroundStyle(.secondary)
+                if changesWait { Text(WorkflowServeActions.savedOnly).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(18)
@@ -892,7 +905,6 @@ struct WorkflowServeSheet: View {
 
     private func serve() {
         stopSuggesting()
-        beforeServing()
         replan()
         let problem = WorkflowServeActions.serve(model: model, workflow: workflow, path: path, repo: repo, plan: plan, covers: covers, previous: record)
         close(problem ?? "Updated \(repo.path).")

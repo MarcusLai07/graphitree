@@ -6,7 +6,8 @@ struct WorkflowServeReposSheet: View {
     @Environment(AppModel.self) private var model
     let repos: WorkflowRepos
     let workflow: Workflow
-    let beforeServing: () -> Void
+    /// Changes to the workflow aren't saved yet, so this goes by an earlier one than the screen shows.
+    var changesWait = false
     /// Called when the sheet closes.
     let done: () -> Void
 
@@ -59,6 +60,7 @@ struct WorkflowServeReposSheet: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if changesWait, !isDone { Text(WorkflowServeActions.savedOnly).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(18)
@@ -302,7 +304,8 @@ struct WorkflowServeReposSheet: View {
     }
 
     private func serve() {
-        beforeServing()
+        failure = WorkflowServeActions.isBehind(workflow, model: model)
+        guard failure == nil else { return }
         let list = (mine + shared).filter { picked.contains(path($0)) }
         let team = team
         let sends = sends

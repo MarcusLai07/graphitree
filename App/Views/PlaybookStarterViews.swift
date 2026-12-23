@@ -188,6 +188,7 @@ struct PlaybookSkillsTab: View {
             // A renamed skill keeps its stations in Workflow, so served repos don't lose it.
             let known = stationNames[id] ?? before
             stationNames[id] = book.carrySkillRename(of: id, from: known) ? book.skills[index].name : known
+            WorkflowDraft.carrySkillRename(of: id, from: known, in: book, directory: model.playbookDirectory)
         }
     }
 

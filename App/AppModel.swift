@@ -24,6 +24,8 @@ final class AppModel {
     private(set) var settingsRevision = 0
     private(set) var catalog: [GraphEntry] = []
     var errorMessage: String?
+    /// Changes to the workflow wait to be reviewed, so its row in the rail says so.
+    var workflowChangesWait = false
 
     private(set) var codegraph: CodegraphState = .missing
     /// "Not now" on the install or the move screen, until the next launch.
@@ -76,6 +78,7 @@ final class AppModel {
 
     init() {
         outDirectory = DataFolder.opened(saved: { UserDefaults.standard.string(forKey: $0) }, home: FileManager.default.homeDirectoryForCurrentUser.path)
+        workflowChangesWait = WorkflowDraft.load(from: outDirectory) != nil
         freshness = FreshnessSettings.load()
         if CodegraphSetup.installed() != nil { codegraph = .ready }
         findFolderToMove()
@@ -114,6 +117,7 @@ final class AppModel {
     private func open(_ directory: URL) {
         stopRefreshing()
         outDirectory = directory
+        workflowChangesWait = WorkflowDraft.load(from: directory) != nil
         UserDefaults.standard.set(directory.path, forKey: DataFolder.settingsKey)
         // These are about the map that was open.
         (moveReport, changedInOldFolder, toolChanges) = (nil, [], [])

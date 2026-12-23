@@ -753,6 +753,20 @@ enum PlaybookFile {
         (try? read(from: directory)) == nil
     }
 
+    /// `mine` as it should be saved, by a screen that has held it since `known` was the workflow in
+    /// playbook.json. A workflow saved since then stays: only the Workflow screen's review changes it.
+    static func keepingWorkflow(_ mine: Playbook, known: Workflow?, in directory: URL) -> Playbook {
+        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(jsonName).path),
+              let saved = try? read(from: directory), !WorkflowDraft.isSame(saved.workflow, known) else { return mine }
+        var book = mine
+        book.workflow = saved.workflow
+        for skill in mine.skills {
+            guard let was = saved.skills.first(where: { $0.id == skill.id })?.name, !was.isEmpty, was != skill.name else { continue }
+            book.carrySkillRename(of: skill.id, from: was)
+        }
+        return book
+    }
+
     /// Copies playbook.json to playbook.<label>-<time>.json beside it, before it's replaced.
     /// Returns the copy's name, or nil when there's no file to keep.
     @discardableResult

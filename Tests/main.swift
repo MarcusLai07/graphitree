@@ -1173,6 +1173,9 @@ try group("seed") { try seedChecks() }
 // MARK: - Workflow
 
 try group("workflow") { try workflowChecks() }
+try group("workflowDraft") { try workflowDraftChecks() }
+try group("workflowDraftRename") { try workflowDraftRenameChecks() }
+group("workflowDraftWords") { workflowDraftWordsChecks() }
 try group("workflowServing") { try workflowServingChecks() }
 try group("workflowServeMany") { try workflowServeManyChecks() }
 try group("workflowCommit") { try workflowCommitChecks() }
