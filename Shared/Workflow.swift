@@ -478,8 +478,11 @@ extension Workflow {
         ]
         let routes = [
             WorkflowRoute(id: "route-quick", name: "Quick", when: "Clear, small and reversible", stations: ["orient", "build", "prove"]),
-            WorkflowRoute(id: "route-change", name: "A change", when: "One part of the code, a clear outcome",
+            WorkflowRoute(id: "route-change", name: "A change", when: "One or two pieces in one part of the code, a clear outcome",
                           stations: ["orient", "shape", "build", "prove", "review", "integrate"]),
+            WorkflowRoute(id: "route-change-pieces", name: "A change in pieces",
+                          when: "Three or more pieces that could each be built on their own, even in one part of the code. A design already agreed skips Shape, never Plan: the plan is where the split is worked out",
+                          stations: ["orient", "shape", "plan", "build", "prove", "review", "integrate"]),
             WorkflowRoute(id: "route-project", name: "A project", when: "Several parts, or more than one session", stations: stations.map(\.id)),
         ]
         return Workflow(stations: stations, entries: entries, returns: returns, routes: routes)
