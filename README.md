@@ -142,13 +142,13 @@ A `workflow.json` can be written by hand. Only `stations` is needed, each with a
   "routes": [{ "name": "Quick", "when": "small and clear", "stations": ["build", "ship"] }],
   "always": ["house-rules"],
   "team": {
-    "isOn": false, "workers": 3, "leadSkill": "lead", "host": "auto", "designerHost": "sessions",
-    "roles": { "builder": { "model": "sonnet", "effort": "medium" }, "reviewer": { "model": "opus", "effort": "xhigh" } }
+    "isOn": false, "workers": 3, "leadSkill": "lead", "host": "herdr",
+    "roles": { "builder": { "model": "codex/gpt-6.3-astra", "effort": "high" }, "designer": { "model": "sonnet", "effort": "high", "host": "sessions" } }
   }
 }
 ```
 
-`split` is `never`, `read` or `lanes`. `host`, where Builders run, is `auto`, `subagents`, `herdr` or `sessions`, and so is `designerHost`. `roles` can name `lead`, `scout`, `builder`, `designer` and `reviewer`, each with a `model` (`sonnet` or `opus`), an `effort` (`medium`, `high` or `xhigh`), or both. What it leaves out isn't set.
+`split` is `never`, `read` or `lanes`. `host`, where workers open, is `auto`, `subagents`, `herdr` or `sessions`. `roles` can name `lead`, `scout`, `builder`, `designer` and `reviewer`, each with any of a `model` (`sonnet`, `opus` or `fable`, or `codex/` and the name Codex gives it), an `effort` (`medium`, `high`, `xhigh` or `max`) and a `host` of its own. What it leaves out isn't set. In a file with no `roles`, `host` is only for the workers that build, as it was up to 0.13.1.
 
 ### One session or a team
 
@@ -156,8 +156,9 @@ The switch in **Team**, also at the top of **Repos**, says how work runs. **One 
 
 - **Where it may split:** each station is never split, split between read-only workers that look things up and report, or split into one worker per lane of the plan, each building in its own worktree. Shape and Review start as read-only, Build by lane, and the rest never split.
 - **Most workers at once:** one to five, three to start with.
-- **Who runs on what:** a model and an effort for each role: the Lead, Scouts who look things up, Builders, Designers who build what people see, and Reviewers. Builders and Designers can also run in Herdr tabs or Claude app sessions. Nothing is set until you set it, and a worker that isn't set follows the lead. **Use Suggested** fills in a starting point: Opus to lead, look up and review, where a miss costs most, and Sonnet to build, which passed the same checks in small tests at about half the cost. The lead passes these on when it starts a worker, and what you say in a task wins for that task.
-- **How to lead:** Graphitree's short instructions, or a skill from your Playbook. The short instructions use subagents. Herdr tabs and Claude app sessions need a skill that knows how to run them.
+- **Where workers open:** one setting for all of them. As sub-sessions in the Claude app, where pictures and pages show and you click a card to start each one; as terminals in Herdr, which start by themselves; or inside the lead's session, where nothing opens. **Let the lead choose**, the default, leaves it to what the lead's app has. Only places on your Mac are offered, and a role can have a place of its own.
+- **Who runs on what:** a model and an effort for each role: the Lead, Scouts who look things up, Builders, Designers who build what people see, and Reviewers. The models are those of the AIs you've connected in AI Models: Claude, and GPT through Codex, whose own list of your account's models is read from `~/.codex`. The efforts are the ones the picked model has. A Claude session can't run a GPT worker, nor a GPT session a Claude one, so a worker on a different AI from the lead opens in Herdr. Nothing is set until you set it, and a worker that isn't set follows the lead. **Use Suggested** fills in a starting point: Opus to lead, look up and review, where a miss costs most, and Sonnet to build, which passed the same checks in small tests at about half the cost. The lead passes these on when it starts a worker, and what you say in a task wins for that task.
+- **How to lead:** Graphitree's short instructions, or a skill from your Playbook. The short instructions run every worker inside the lead's session. Herdr and the Claude app need a skill that knows how to run them.
 - **One lead:** the session you open leads. A session that another one started does its piece, starts and offers no others, and reports what's still needed to the session that started it. The one exception is a task of two unrelated pieces, each big enough for workers of its own: the lead can then start one lead per piece, within the same limit on workers.
 - **Names:** the short instructions name each worker by role first, then its part, then the task, such as `Scout · store · stock list`, `Reviewer · …` or `Builder · …`, so a list that cuts long names short still says who is who. The lead calls itself `Lead · <task>` where the app lets a session rename itself.
 - **Cost:** in tests, a read-only split used about three times the tokens of one session, and a two-lane build one and a half to two times, in about the same time.

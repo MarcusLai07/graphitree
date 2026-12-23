@@ -959,7 +959,7 @@ enum WorkflowServing {
         let leads = team.workers < 2 ? "" : " The one exception is a task of two unrelated pieces, each big enough for workers of its own, that share no files and no decisions. Then start one lead per piece, named \"Lead · <piece>\". Its brief says it's a lead, how many workers it may use, that it starts no leads, and that its questions come to you. The most workers at once, \(team.workers), is the total across them."
         lines.append("- One lead, its workers, and nothing below them: only you start workers, and every decision comes back to you.\(leads)")
         let roles = (reads ? [("Scout", "looking things up"), ("Reviewer", "a review")] : []) + (lanes ? [("Builder", "a lane")] : [])
-            + (lanes && team.runsOn(.designer) != WorkflowRunsOn() ? [("Designer", "a lane that is mostly what people see")] : [])
+            + (lanes && team.hasDesigner ? [("Designer", "a lane that is mostly what people see")] : [])
         let names = roles.enumerated().map { "\"\($0.element.0) · \($0.offset == 0 ? "store · stock list" : "…")\" for \($0.element.1)" }
         // Tested with real sessions: the lead renamed itself only when told to at the moment it splits.
         lines.append("- When you split, first rename this session \"Lead · <task>\" if your app has a tool for that. Then name each worker by role, its area or lane, and the task: \(names.joined(separator: ", ")). Lists cut long names short, so keep that order.")
@@ -974,33 +974,36 @@ enum WorkflowServing {
         return lines + roleLines(workflow, places: false)
     }
 
-    /// Who runs on what, for the lead to pass on, starting with a blank line. Empty when nobody set
-    /// anything, so a team from before roles reads as it did. `places` is for a lead with a skill:
-    /// Graphitree's short instructions run every worker as a subagent.
+    /// Who runs on what and where, for the lead to pass on, starting with a blank line. Empty when
+    /// nobody set anything the line about the host doesn't already say, so a team from before roles
+    /// reads as it did. `places` is for a lead with a skill: Graphitree's short instructions run every
+    /// worker as a subagent.
     static func roleLines(_ workflow: Workflow, places: Bool) -> [String] {
         let team = workflow.team
-        let splits = Set(workflow.splitStations.map(\.split))
-        let lines = WorkflowRole.allCases.compactMap { role -> String? in
-            switch role {
-            case .lead: break
-            case .scout, .reviewer: guard splits.contains(.read) else { return nil }
-            case .builder, .designer: guard splits.contains(.lanes) else { return nil }
-            }
+        let roles = workflow.teamRoles.filter { $0 != .designer || team.hasDesigner }
+        /// The host line is for the workers that build. The others stay with the lead unless told.
+        func isNews(_ role: WorkflowRole) -> Bool {
+            if team.runsOn(role).model != nil || team.runsOn(role).effort != nil { return true }
+            guard places, role != .lead else { return false }
+            let isBuilding = role == .builder || role == .designer
+            return team.host(of: role) != (isBuilding || team.host == .auto ? team.host : .subagents)
+        }
+        guard roles.contains(where: isNews) else { return [] }
+        let lines = roles.compactMap { role -> String? in
             let set = team.runsOn(role)
             var parts: [String] = []
-            switch (set.model?.rawValue, set.effort?.rawValue) {
+            switch (set.model?.told, set.effort?.rawValue) {
             case (let model?, let effort?): parts.append("\(model) at \(effort) effort")
             case (let model?, nil): parts.append(model)
             case (nil, let effort?): parts.append("your own model at \(effort) effort")
             case (nil, nil): break
             }
-            if places, role == .designer, let host = team.designerHost { parts.append("in \(host.told)") }
+            if places, role != .lead, let place = team.host(of: role).toldForOne { parts.append(place) }
             guard !parts.isEmpty else { return nil }
             let name = role == .designer ? "Designer, for a lane that is mostly what people see" : role.title
             let you = role == .lead ? " That's you. If you know you run on something else, say so in one line when you split, and carry on." : ""
             return "- \(name): \(parts.joined(separator: ", ")).\(you)"
         }
-        guard !lines.isEmpty else { return [] }
-        return ["", "Who runs on what, as the owner set it. Pass the model and effort every time you start a worker: one started without them gets others, and nothing says so. What the owner asks for in a task wins, for that task only. Where your app can't give a worker what's named here, say so in one line and carry on with what it has."] + lines
+        return ["", "Who runs on what\(places ? " and where" : ""), as the owner set it. Pass the model and effort every time you start a worker: one started without them gets others, and nothing says so.\(places ? " Open each one in the place its line names." : "") What the owner asks for in a task wins, for that task only. Where your app can't give a worker what's named here, say so in one line and carry on with what it has."] + lines
     }
 }
