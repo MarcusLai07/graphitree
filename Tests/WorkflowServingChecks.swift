@@ -199,13 +199,76 @@ func workflowServingChecks() throws {
     check(!WorkflowServing.earlierNotices.isEmpty && !WorkflowServing.earlierNotices.contains(WorkflowServing.noticeText), "the earlier notices are kept to know them by")
     for earlier in WorkflowServing.earlierNotices {
         check(WorkflowServing.isNotice(earlier), "an earlier notice is still a notice")
-        expectEqual(WorkflowServing.withoutNotice(rules + "\n" + earlier + "\n"), rules + "\n\n", "it's told apart from the repo's own text")
+        expectEqual(WorkflowServing.withoutNotice(rules + "\n" + earlier + "\n"), rules, "it's told apart from the repo's own text")
         try (rules + "\n" + earlier + "\n").write(toFile: glaze + "/AGENTS.md", atomically: true, encoding: .utf8)
         expectEqual(WorkflowServing.plan(workflow: workflow, playbook: book, repo: glaze, project: "personal/glaze", purpose: .personal, own: [], covers: [:], store: store).notice,
                     .present("AGENTS.md"), "and isn't added a second time")
         expectEqual(WorkflowServing.stop(reserved.record, repo: glaze), [], "stopping knows it")
         expectEqual(read(glaze + "/AGENTS.md"), rules, "and takes it out")
     }
+    // Wherever it stands, taking it out leaves no gap.
+    let more = "## Kilns\n\n\nTwo of them.\n"
+    for (with, without, place) in [
+        (WorkflowServing.noticeText + "\n\n" + rules, rules, "at the top"),
+        (rules + "\n" + WorkflowServing.noticeText + "\n\n" + more, rules + "\n" + more, "in the middle"),
+        (rules + "\n" + WorkflowServing.noticeText + "\n", rules, "at the end"),
+    ] {
+        try with.write(toFile: glaze + "/AGENTS.md", atomically: true, encoding: .utf8)
+        _ = WorkflowServing.stop(reserved.record, repo: glaze)
+        expectEqual(read(glaze + "/AGENTS.md"), without, "a notice \(place) is taken out without leaving blank lines, and the repo's own stay")
+    }
+
+    // Updating an earlier notice, where it stands.
+    for (number, earlier) in WorkflowServing.earlierNotices.enumerated() {
+        for (before, after) in [("", "\n\n\n" + more), (rules + "\n\n\n", "\n\n" + more), (rules + "\n", "\n"), ("\u{FEFF}caf\u{65}\u{301}\r\n", "\n\tand no last line")] {
+            try Data((before + earlier + after).utf8).write(to: URL(fileURLWithPath: glaze + "/AGENTS.md"))
+            check(WorkflowServing.hasEarlierNotice(in: glaze), "earlier notice \(number) is known")
+            expectEqual(try WorkflowServing.updateNotice(in: glaze), "AGENTS.md", "updating it says which file changed")
+            expectEqual(manager.contents(atPath: glaze + "/AGENTS.md"), Data((before + WorkflowServing.noticeText + after).utf8), "it's swapped where it stands, and every other byte stays")
+            check(!WorkflowServing.hasEarlierNotice(in: glaze), "after which it isn't an earlier one")
+        }
+    }
+    let first = WorkflowServing.earlierNotices[0]
+    for (text, why) in [
+        (rules + "\n" + WorkflowServing.noticeText + "\n", "today's notice"),
+        (rules + "\n" + first.replacingOccurrences(of: "once before you start", with: "before each task") + "\n", "a notice the person changed"),
+        (rules + "\n" + first + " Ask Clay first.\n", "one with words added to its last line"),
+        (rules + "\n> " + first + "\n", "one that's quoted"),
+        (rules + "\n" + first + "\n\n" + WorkflowServing.noticeText + "\n", "an earlier one beside today's"),
+        (rules, "a notice that was taken out"),
+    ] {
+        try text.write(toFile: glaze + "/AGENTS.md", atomically: true, encoding: .utf8)
+        check(!WorkflowServing.hasEarlierNotice(in: glaze), "\(why) isn't offered an update")
+        expectEqual(try WorkflowServing.updateNotice(in: glaze), nil, "\(why) isn't updated")
+        expectEqual(read(glaze + "/AGENTS.md"), text, "\(why) stays as it is")
+    }
+    try (first + "\n").write(toFile: glaze + "/AGENTS.md", atomically: true, encoding: .utf8)
+    try manager.setAttributes([.posixPermissions: 0o640], ofItemAtPath: glaze + "/AGENTS.md")
+    _ = try WorkflowServing.updateNotice(in: glaze)
+    expectEqual(try manager.attributesOfItem(atPath: glaze + "/AGENTS.md")[.posixPermissions] as? Int, 0o640, "who may read the file stays as it was")
+    // An agent file that's a link: the file itself changes, and never one outside the repo.
+    let slip = try makeRepo("slip")
+    try write(first + "\n", slip + "/CLAUDE.md")
+    try manager.createSymbolicLink(atPath: slip + "/AGENTS.md", withDestinationPath: "CLAUDE.md")
+    expectEqual(try WorkflowServing.updateNotice(in: slip), "CLAUDE.md", "a linked agent file is updated in the file it leads to")
+    expectEqual(read(slip + "/CLAUDE.md"), WorkflowServing.noticeText + "\n", "which has today's notice")
+    expectEqual(try manager.destinationOfSymbolicLink(atPath: slip + "/AGENTS.md"), "CLAUDE.md", "and the link is still a link")
+    let elsewhere = glaze + "/shared-rules.md"
+    try write(first + "\n", elsewhere)
+    let bisque = try makeRepo("bisque")
+    try manager.createSymbolicLink(atPath: bisque + "/AGENTS.md", withDestinationPath: elsewhere)
+    check(!WorkflowServing.hasEarlierNotice(in: bisque), "a link to a file outside the repo isn't offered an update")
+    expectEqual(try WorkflowServing.updateNotice(in: bisque), nil, "and isn't updated")
+    expectEqual(read(elsewhere), first + "\n", "so the file outside stays as it is")
+
+    // What the Repos tab says.
+    expectEqual(WorkflowServing.earlierNoticeNote(["personal/kiln"]), "personal/kiln has an older notice. It still works, but the new one also asks for the workflow before any plan or review.", "one repo is named")
+    expectEqual(WorkflowServing.earlierNoticeNote(["personal/kiln", "personal/glaze"]), "2 of your repos have an older notice: personal/kiln and personal/glaze. It still works, but the new one also asks for the workflow before any plan or review.", "several are counted and named")
+    check(WorkflowServing.earlierNoticeNote(["a", "b", "c", "d", "e"]).hasPrefix("5 of your repos have an older notice: a, b, c and 2 more. "), "with a limit to how many")
+    expectEqual(WorkflowServing.updatedNoticeMessage(["personal/kiln"], problems: []), "Updated the notice in personal/kiln. Commit and push it so new sessions see it.", "what was done, and what's next")
+    expectEqual(WorkflowServing.updatedNoticeMessage(["personal/kiln", "personal/glaze"], problems: ["personal/slip: It's locked."]), "Updated the notice in 2 repos. Commit and push it so new sessions see it. personal/slip: It's locked.", "with what couldn't be")
+    expectEqual(WorkflowServing.updatedNoticeMessage([], problems: []), "Nothing left to update.", "and nothing done says so")
+    expectEqual(WorkflowServing.updatedNoticeMessage(["work/till"], problems: [], isOwn: false), "Updated the notice in work/till.", "in a shared repo, whether others get it is left to the person")
 
     let quartz = try makeRepo("quartz")
     try write("# Quartz\n", quartz + "/CLAUDE.md")

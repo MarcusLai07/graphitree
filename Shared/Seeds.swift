@@ -110,6 +110,9 @@ enum Seeds {
 
         /// Not only the person's: a shared purpose (Work, Client), or someone else's account.
         var isShared: Bool { purpose?.isShared == true || othersAccount != nil }
+        /// The person's own for certain. With no purpose known, it may be someone else's: a repo moved
+        /// to an archive keeps neither its purpose nor whose account it's under.
+        var isKnownOwn: Bool { !isShared && purpose != nil }
         /// The purpose skills go by. None for someone else's account, so skills for personal
         /// repos only stay out of it.
         var skillPurpose: FolderPurpose? { othersAccount == nil ? purpose : nil }
@@ -484,7 +487,8 @@ extension Seeds {
                 continue
             }
             let then = (try? String(contentsOf: copies.appendingPathComponent(file), encoding: .utf8)) ?? ""
-            result.append(compare(file, now: now, then: then))
+            // The workflow's notice is Graphitree's own, so serving a repo or updating it changes nothing of the repo's.
+            result.append(compare(file, now: WorkflowServing.withoutNotice(now), then: WorkflowServing.withoutNotice(then)))
         }
         for link in record.links {
             let path = (repo as NSString).appendingPathComponent(link)

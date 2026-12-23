@@ -149,6 +149,12 @@ func seedChecks() throws {
     // What the repo did since: add notes under This repo, remove one link.
     var status = Seeds.status(of: "personal/kiln", key: "personal/kiln", record: book.repos["personal/kiln"]!, root: root, outDirectory: out)
     check(status.allSatisfy { $0.state == .unchanged }, "changes: nothing changed yet")
+    // Graphitree's own notice isn't something the repo did, whichever version is there.
+    for notice in [WorkflowServing.noticeText] + WorkflowServing.earlierNotices {
+        try write("personal/kiln/AGENTS.md", agents + "\n" + notice + "\n")
+        status = Seeds.status(of: "personal/kiln", key: "personal/kiln", record: book.repos["personal/kiln"]!, root: root, outDirectory: out)
+        check(status.allSatisfy { $0.state == .unchanged }, "changes: the workflow notice isn't one")
+    }
     try write("personal/kiln/AGENTS.md", agents + "\nRun it with `make dev`.\nTests: `make test`.\n")
     try manager.removeItem(atPath: root + "/personal/kiln/.claude/skills/mac-icons")
     status = Seeds.status(of: "personal/kiln", key: "personal/kiln", record: book.repos["personal/kiln"]!, root: root, outDirectory: out)

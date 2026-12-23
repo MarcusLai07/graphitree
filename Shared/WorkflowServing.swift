@@ -485,12 +485,70 @@ enum WorkflowServing {
         """,
     ]
 
-    /// The text with the notice taken out, whichever version wrote it. What's left is the repo's own.
+    /// What `noticeText` does that the earlier ones don't, for someone deciding whether to update.
+    /// Write it anew whenever `noticeText` changes.
+    static let noticeNews = "the new one also asks for the workflow before any plan or review"
+
+    /// The text with the notice taken out, whichever version wrote it. What's left is the repo's own,
+    /// with one blank line where the notice stood between two parts of it.
     static func withoutNotice(_ text: String) -> String {
         for notice in [noticeText] + earlierNotices {
-            if let range = text.range(of: notice) { return text.replacingCharacters(in: range, with: "") }
+            guard let range = text.range(of: notice) else { continue }
+            let before = text[..<range.lowerBound]
+            let head = before.lastIndex { !$0.isNewline }.map { before[...$0] } ?? ""
+            let tail = text[range.upperBound...].drop { $0.isNewline }
+            guard !head.isEmpty else { return String(tail) }
+            // The repo's own kind of line break.
+            let lineBreak = before[head.endIndex...].first.map(String.init) ?? "\n"
+            return head + lineBreak + (tail.isEmpty ? "" : lineBreak + tail)
         }
         return text
+    }
+
+    // MARK: Updating an earlier notice
+
+    /// The agent file with an earlier version's notice, its bytes, and where in them the notice is.
+    /// Nil when there's none, when today's is there too, when the person changed it, and when the
+    /// file is outside the repo.
+    private static func earlierNotice(in repo: String) -> (file: String, data: Data, range: Range<Data.Index>)? {
+        guard let file = noticeFile(in: repo), realFile(file, in: repo) != nil,
+              let data = FileManager.default.contents(atPath: (repo as NSString).appendingPathComponent(file)),
+              data.range(of: Data(noticeText.utf8)) == nil else { return nil }
+        let newline = UInt8(ascii: "\n")
+        for notice in earlierNotices {
+            // On lines of its own: with words added before or after it on one, it was changed.
+            guard let range = data.range(of: Data(notice.utf8)),
+                  range.lowerBound == data.startIndex || data[range.lowerBound - 1] == newline,
+                  range.upperBound == data.endIndex || data[range.upperBound] == newline else { continue }
+            return (file, data, range)
+        }
+        return nil
+    }
+
+    static func hasEarlierNotice(in repo: String) -> Bool { earlierNotice(in: repo) != nil }
+
+    /// Swaps an earlier version's notice for today's where it stands, and leaves every other byte.
+    /// Returns the file, or nil when there was nothing to swap.
+    static func updateNotice(in repo: String) throws -> String? {
+        guard var found = earlierNotice(in: repo) else { return nil }
+        found.data.replaceSubrange(found.range, with: Data(noticeText.utf8))
+        try found.data.write(to: URL(fileURLWithPath: repo).appendingPathComponent(found.file), options: .atomic)
+        return found.file
+    }
+
+    static func earlierNoticeNote(_ repos: [String]) -> String {
+        let names = repos.count > 3 ? repos.prefix(3).joined(separator: ", ") + " and \(repos.count - 3) more"
+            : repos.dropLast().joined(separator: ", ") + (repos.count > 1 ? " and " : "") + (repos.last ?? "")
+        return (repos.count == 1 ? "\(names) has an older notice" : "\(repos.count) of your repos have an older notice: \(names)") + ". It still works, but \(noticeNews)."
+    }
+
+    /// In a shared repo others would see the commit, and the file may be kept out of git, so there
+    /// it isn't advised.
+    static func updatedNoticeMessage(_ updated: [String], problems: [String], isOwn: Bool = true) -> String {
+        guard !updated.isEmpty || !problems.isEmpty else { return "Nothing left to update." }
+        let next = isOwn ? " Commit and push it so new sessions see it." : ""
+        let done = updated.isEmpty ? [] : ["Updated the notice in \(updated.count == 1 ? updated[0] : "\(updated.count) repos").\(next)"]
+        return (done + problems).joined(separator: " ")
     }
 
     static func hasNotice(_ path: String) -> Bool {

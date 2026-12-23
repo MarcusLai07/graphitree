@@ -57,6 +57,30 @@ func workflowSetupChecks() throws {
         WorkflowSetup.state(record(repo), look: WorkflowCommit.look(file, repo: repo), isShared: isShared)
     }
 
+    // What a served repo's row says, the first thing to do first.
+    var there = WorkflowCommit.Look(file: "AGENTS.md")
+    there.isCommitted = true
+    for (setup, says) in [(.done, .ready), (nil, .ready), (.notYet, .needsSetup), (.notOnMain, .setupNotOnMain)] as [(WorkflowSetup.State?, WorkflowSetup.RowState)] {
+        expectEqual(WorkflowSetup.rowState(there, setup: setup, isOwn: true), says, "with today's notice, a row says \(says)")
+        expectEqual(WorkflowSetup.rowState(there, setup: setup, isOwn: false), says, "and in a shared repo too: \(says)")
+    }
+    there.isNoticeOlder = true
+    expectEqual(WorkflowSetup.rowState(there, setup: .done, isOwn: true), .olderNotice, "with an earlier one, a repo that's ready says so")
+    expectEqual(WorkflowSetup.rowState(there, setup: .notYet, isOwn: true), .needsSetup, "after its setup, as the bar names it already")
+    there.isCommitted = false
+    expectEqual(WorkflowSetup.rowState(there, setup: .done, isOwn: true), .notCommitted, "and after its commit")
+    expectEqual(WorkflowSetup.rowState(there, setup: .notYet, isOwn: false), .olderNotice, "a shared repo isn't in that bar, and its notice may never be committed, so its row says it first")
+
+    // Whose repo it is decides whether one click for all may change it.
+    func repo(_ purpose: FolderPurpose?, others: String? = nil) -> Seeds.Repo {
+        var repo = Seeds.Repo(path: "x/till", folder: "x", purpose: purpose, state: .notSetUp, isNew: false)
+        repo.othersAccount = others
+        return repo
+    }
+    check(repo(.personal).isKnownOwn, "a personal repo is the person's own")
+    check(!repo(.personal, others: "clay").isKnownOwn && !repo(.work).isKnownOwn, "one under someone else's account isn't, nor a shared one")
+    check(!repo(nil).isKnownOwn, "nor one nothing is known of, such as one moved to an archive")
+
     // What a repo has of its own.
     let empty = try makeRepo("personal/empty")
     check(!facts(empty).hasOwn && facts(empty).files == 0, "an empty repo has nothing of its own")
