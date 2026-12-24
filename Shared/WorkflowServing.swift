@@ -704,7 +704,8 @@ enum WorkflowServing {
 
     /// Serves the workflow to several repos. One that can't be served doesn't stop the rest: its
     /// reason is in `problems`, and it isn't recorded. Their own skills cover no station yet.
-    static func serve(_ requests: [Request], workflow: Workflow, playbook: Playbook, outDirectory: URL, now: Date = .now) throws -> (served: [String], problems: [String: String]) {
+    /// With `notes`, a repo without any starts keeping them in Graphitree, where others do.
+    static func serve(_ requests: [Request], workflow: Workflow, playbook: Playbook, outDirectory: URL, notes: NotesMover? = nil, now: Date = .now) throws -> (served: [String], problems: [String: String]) {
         try writeStore(workflow: workflow, playbook: playbook, outDirectory: outDirectory)
         let store = storeURL(outDirectory)
         var served: [String] = []
@@ -727,7 +728,9 @@ enum WorkflowServing {
                 book.repos[path] = record
                 try save(book, to: outDirectory)
                 served.append(request.path)
-                if !outcome.problems.isEmpty { problems[request.path] = outcome.problems.joined(separator: " ") }
+                var trouble = outcome.problems
+                do { _ = try notes?.startEmpty(request.project) } catch { trouble.append("Its notes stay with Claude: \(error.localizedDescription)") }
+                if !trouble.isEmpty { problems[request.path] = trouble.joined(separator: " ") }
             } catch {
                 // Nothing records it, so links made before it failed don't stay behind.
                 for link in plan.links where !already.contains(link.path) && isLink(link, in: path) { removeLink(link.path, in: path) }
