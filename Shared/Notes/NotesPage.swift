@@ -1,0 +1,266 @@
+import Foundation
+
+/// A line on the Notes page: a project's notes, wherever they are.
+struct NotesRow: Equatable, Identifiable, Sendable {
+    enum State: Equatable, Sendable {
+        /// In Graphitree, in this folder of `notes/`.
+        case kept(String)
+        /// With Claude, for a project that's here, or an empty one for the general notes.
+        case withClaude(String)
+        /// With Claude, from a folder that isn't there any more. The suggestion can be empty.
+        case moved(suggestion: String)
+        /// With Claude, from a folder that isn't a project. They stay there.
+        case outside
+    }
+
+    let id: String
+    /// The project's path, `General`, or the place they came from.
+    let title: String
+    let state: State
+    let count: Int
+    /// When the last of them changed.
+    let changed: Date?
+    /// Claude's folders that would move with it. A project that's kept can have some too, from
+    /// another place that turned out to be its.
+    let sources: [ClaudeNotes.Folder]
+    /// How long the index is, for a project that's kept.
+    var indexLines = 0
+    var isIndexNearLimit = false
+    /// How many the owner hasn't seen.
+    var new = 0
+    /// How many the index has no line for, so that Claude doesn't know of them.
+    var unlisted = 0
+    /// Whether what it was moved from is still with Claude.
+    var hasOldCopies = false
+    /// Why it can't move, or what's wrong with where it's kept.
+    var problem: String?
+}
+
+/// What the Notes page shows, and its words.
+enum NotesPage {
+    static let generalTitle = "General"
+
+    /// Every line, in the order they're shown: the projects, the general notes, then those from
+    /// folders that moved, then the ones that stay. `problem` says what's wrong with a project's
+    /// settings file, by its path under the projects folder.
+    static func rows(places: NotesPlaces, folders: [ClaudeNotes.Folder], data: URL, problem: (String) -> String? = { _ in nil }) -> [NotesRow] {
+        let known = Set(places.places.values.flatMap(\.cameFrom))
+        let waiting = folders.filter { !known.contains($0.name) }
+        func title(_ project: String) -> String { project.isEmpty ? generalTitle : project }
+        func project(of folder: ClaudeNotes.Folder) -> String? {
+            switch folder.place {
+            case .project(let project): return project
+            case .general: return ""
+            case .moved, .outside: return nil
+            }
+        }
+        func changed(_ folders: [ClaudeNotes.Folder]) -> Date? {
+            folders.flatMap { folder in folder.notes.map { folder.folder.appendingPathComponent($0) } }
+                .compactMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date }.max()
+        }
+        func count(_ folders: [ClaudeNotes.Folder]) -> Int { folders.reduce(0) { $0 + $1.notes.count } }
+
+        var rows = places.places.map { name, place -> NotesRow in
+            let folder = NotesPlaces.folder(name, in: data), notes = Note.all(in: folder), index = NotesIndex.read(in: folder)
+            return NotesRow(
+                id: "kept:" + name, title: title(place.project), state: .kept(name), count: notes.count, changed: notes.first?.changed,
+                sources: waiting.filter { project(of: $0) == place.project }, indexLines: index.lines.count, isIndexNearLimit: index.isNearLimit,
+                new: notes.filter { $0.changed > place.seenAt }.count,
+                unlisted: notes.filter { !index.notes.contains($0.file.lastPathComponent) }.count,
+                hasOldCopies: folders.contains { place.cameFrom.contains($0.name) }, problem: problem(place.project)
+            )
+        }
+        for (project, folders) in Dictionary(grouping: waiting.filter { project(of: $0) != nil }, by: { project(of: $0)! }) where places.folder(of: project) == nil {
+            rows.append(NotesRow(id: "claude:" + project, title: title(project), state: .withClaude(project), count: count(folders), changed: changed(folders), sources: folders, problem: problem(project)))
+        }
+        rows.sort { ($0.title == generalTitle ? 1 : 0, $0.title.lowercased()) < ($1.title == generalTitle ? 1 : 0, $1.title.lowercased()) }
+        for folder in waiting {
+            switch folder.place {
+            case .moved(let from, let suggestion):
+                rows.append(NotesRow(id: "moved:" + folder.name, title: from, state: .moved(suggestion: suggestion), count: count([folder]), changed: changed([folder]), sources: [folder]))
+            case .project, .general, .outside: break
+            }
+        }
+        for folder in waiting {
+            guard case .outside(let name) = folder.place else { continue }
+            rows.append(NotesRow(id: "outside:" + folder.name, title: name, state: .outside, count: count([folder]), changed: changed([folder]), sources: [folder]))
+        }
+        return rows
+    }
+}
+
+// MARK: - Words
+
+extension NotesPage {
+    static let subtitle = "What your AI tools have learned about your projects"
+    static let generalMeans = "For no single project"
+    static let empty = ["What Claude learns about your projects is listed here, project by project.",
+                        "Once a project's notes are kept here, other AI tools can save notes to them too."]
+
+    static func count(_ notes: Int) -> String { notes == 0 ? "No notes" : "\(notes) note\(notes == 1 ? "" : "s")" }
+
+    /// When the last note changed, by the days on the calendar.
+    static func changed(_ date: Date?, now: Date, calendar: Calendar = .current) -> String? {
+        guard let date else { return nil }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        if days < 1 { return "changed today" }
+        if days == 1 { return "changed yesterday" }
+        if days < 31 { return "changed \(days) days ago" }
+        // The words around it are English, so the month is too.
+        var style = Date.FormatStyle(locale: Locale(identifier: "en_GB"), calendar: calendar, timeZone: calendar.timeZone).day().month(.wide)
+        if !calendar.isDate(date, equalTo: now, toGranularity: .year) { style = style.year() }
+        return "changed on " + date.formatted(style)
+    }
+
+    // MARK: A row
+
+    static func place(_ state: NotesRow.State) -> String {
+        if case .kept = state { return "Kept here" }
+        return "With Claude"
+    }
+
+    /// A project is called by its own folder, with the main folder after it. An old place is shown as
+    /// Claude wrote it.
+    static func name(_ row: NotesRow) -> (name: String, folder: String?) {
+        switch row.state {
+        case .moved, .outside: return (row.title, nil)
+        case .kept, .withClaude:
+            let folder = (row.title as NSString).deletingLastPathComponent
+            return ((row.title as NSString).lastPathComponent, folder.isEmpty ? nil : folder)
+        }
+    }
+
+    /// The project a row's notes go to: empty for the general notes, and nil until one is picked for
+    /// notes from a folder that moved.
+    static func project(of row: NotesRow, picked: String? = nil) -> String? {
+        switch row.state {
+        case .withClaude(let project): return project
+        case .kept(let place): return place == NotesPlaces.general ? "" : row.title
+        case .moved(let suggestion): return picked ?? (suggestion.isEmpty ? nil : suggestion)
+        case .outside: return nil
+        }
+    }
+
+    static func goesTo(_ project: String?) -> String { "goes to: " + (project ?? "choose…") }
+
+    /// The projects and the general notes, then those from folders that moved, then the ones that stay.
+    static func groups(_ rows: [NotesRow]) -> (projects: [NotesRow], moved: [NotesRow], staying: [NotesRow]) {
+        var groups: (projects: [NotesRow], moved: [NotesRow], staying: [NotesRow]) = ([], [], [])
+        for row in rows {
+            switch row.state {
+            case .kept, .withClaude: groups.projects.append(row)
+            case .moved: groups.moved.append(row)
+            case .outside: groups.staying.append(row)
+            }
+        }
+        return groups
+    }
+
+    static func canMove(_ row: NotesRow) -> Bool { row.problem == nil && !row.sources.isEmpty && row.state != .outside }
+
+    /// What Move All moves: every project that can, and neither General nor a folder that moved.
+    static func moveAll(_ rows: [NotesRow]) -> [NotesRow] {
+        rows.filter { row in
+            if case .moved = row.state { return false }
+            return canMove(row) && project(of: row) != ""
+        }
+    }
+
+    private static func waitingCount(_ row: NotesRow) -> Int { row.sources.reduce(0) { $0 + $1.notes.count } }
+
+    /// What's still with Claude for a project that's kept.
+    static func waiting(_ row: NotesRow) -> String? {
+        guard case .kept = row.state, !row.sources.isEmpty else { return nil }
+        let count = waitingCount(row)
+        return count == 0 ? "More with Claude" : "\(count) more with Claude"
+    }
+
+    static func new(_ count: Int) -> String? { count > 0 ? "\(count) new" : nil }
+
+    static func staying(_ folders: Int) -> String { folders == 1 ? "1 folder stays with Claude" : "\(folders) folders stay with Claude" }
+
+    /// Why a folder's notes stay with Claude, by what it's called.
+    static func why(_ title: String) -> String {
+        title.hasPrefix("~/") || title.hasPrefix("-") ? "Outside your projects folder" : "A folder of projects, not a project"
+    }
+
+    // MARK: A project that's open
+
+    static func index(lines: Int) -> String { "index \(lines) of 200 lines" }
+
+    /// An index is near the limit by its lines or by its size.
+    static func indexWarning(_ row: NotesRow) -> String? {
+        guard row.isIndexNearLimit else { return nil }
+        return row.indexLines >= NotesIndex.nearLines ? "Claude loads the first 200 lines" : "Claude loads the first 25 KB"
+    }
+
+    static func unlisted(_ count: Int) -> String {
+        count == 1 ? "1 note has no line in the index, so Claude doesn't know of it"
+            : "\(count) notes have no line in the index, so Claude doesn't know of them"
+    }
+
+    static func marks(_ note: Note, isNew: Bool) -> [String] {
+        [isNew ? "New" : nil, note.savedBy.map { "by \($0)" }, note.isAboutYou ? "About you" : nil].compactMap { $0 }
+    }
+
+    /// What Add to Playbook starts with.
+    static func playbookLine(_ note: Note) -> String { oneLine(note.about.isEmpty ? note.name : note.about) }
+
+    /// A rule is one line.
+    static func oneLine(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+
+    static func goesIn(_ part: String?) -> String { "goes in: " + (part ?? "choose…") }
+
+    // MARK: What's wrong
+
+    static func broken(_ projects: [String]) -> String? {
+        guard !projects.isEmpty else { return nil }
+        return "Claude can't find the notes of \(listed(projects)), because \(projects.count == 1 ? "its" : "their") settings lead somewhere else"
+    }
+
+    /// Projects by their folders' names, in a sentence. Two of one name keep their main folders.
+    private static func listed(_ projects: [String]) -> String {
+        let short = projects.map { $0.isEmpty ? generalTitle : ($0 as NSString).lastPathComponent }
+        let names = zip(projects, short).map { project, name in short.filter { $0 == name }.count > 1 ? project : name }
+        return names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+    }
+
+    // MARK: Asking first
+
+    private static let settingsFile = "personal settings file (.claude/settings.local.json)"
+    private static let bothFolders = "of your home folder and your projects folder"
+
+    static func askMove(_ row: NotesRow, to project: String) -> String {
+        let count = waitingCount(row)
+        let what = count == 0 ? "The index is" : count == 1 ? "1 note is" : "\(count) notes are"
+        let originals = " Claude's own copies stay until you remove them."
+        let copied: String
+        switch row.state {
+        // Its line is there already.
+        case .kept: return what + " copied to Graphitree's folder, compared, and listed with the ones kept here." + originals
+        case .moved: copied = " copied to Graphitree's folder, compared, and kept with \(project)'s."
+        case .withClaude, .outside: copied = " copied to Graphitree's folder and compared with Claude's."
+        }
+        let file = project.isEmpty ? "the \(settingsFile) \(bothFolders)" : "the repo's \(settingsFile)"
+        return what + copied + " Then one line in \(file) tells Claude to read and save them there." + originals
+    }
+
+    static func askMoveAll(_ rows: [NotesRow]) -> String {
+        let moving = moveAll(rows).compactMap { project(of: $0) }
+        let whose = moving.count > 4 ? "\(moving.count) projects" : listed(moving)
+        let general = rows.contains { canMove($0) && project(of: $0) == "" }
+        return "The notes of \(whose) are copied to Graphitree's folder and compared with Claude's. Then one line in \(moving.count == 1 ? "the" : "each") repo's \(settingsFile) tells Claude to read and save them there. Claude's own copies stay until you remove them."
+            + (general ? " General moves with its own button." : "")
+    }
+
+    static func askPutBack(_ row: NotesRow) -> String {
+        let file = project(of: row) == "" ? "the personal settings files \(bothFolders)" : "the repo's personal settings file"
+        return "The notes are copied back to Claude's folder, and the line comes out of \(file), so Claude reads and saves them there again. The copies kept here go to the Trash."
+    }
+
+    static func askRemoveCopies(_ row: NotesRow) -> String {
+        "Claude's own copies of \(name(row).name)'s notes go to the Trash. The ones kept here stay."
+    }
+
+    static func askDelete(_ note: Note) -> String { "“\(note.name)” goes to the Trash, and its line comes out of the index." }
+}

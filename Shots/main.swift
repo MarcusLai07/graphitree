@@ -24,6 +24,8 @@ import SwiftUI
 // `-workflowPlace herdr` where workers open, and `-workflowBuilder codex/gpt-6.3-astra` what Builders are on.
 //
 // `firstrun`, `move` and `build` also show states no made-up folder is in (Shots/CodegraphShots.swift).
+// `notes` draws only made-up notes (Shots/NotesShot.swift): `-notesState full|empty|problem|unavailable`, at
+// `-width 1060 -height 900`. `-notesOpen shop`, `-notesAsk move`, `-notesAdd <note>` and `-notesStaying YES` open things.
 // `widgets`, `toolcard` and `lab` are in their own files here. The first two take a folder.
 //
 // Sheets: `movesheet`, `newfolder`, `labels`, `usagesettings`, `claudesignin`. `commit` is the sheet
@@ -76,6 +78,10 @@ func shoot() async throws {
     }
     if arguments[1] == "firstrun" || arguments[1] == "move" {
         try await shootFirstRun(output: URL(fileURLWithPath: arguments[2])) { arguments[1] == "move" ? AnyView(moveShot()) : AnyView(installShot()) }
+        return
+    }
+    if arguments[1] == "notes" {
+        try await shootFirstRun(output: URL(fileURLWithPath: arguments[2])) { AnyView(notesShot()) }
         return
     }
     if arguments[1] == "map" {
