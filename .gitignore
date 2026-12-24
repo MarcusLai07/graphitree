@@ -13,8 +13,9 @@ xcuserdata/
 .DS_Store
 node_modules/
 
-# Our own planning notes and the history bundle, kept off the public repo
-notes/
+# Our own planning notes and the history bundle, kept off the public repo. Only the folder at the
+# top: Shared/Notes is code, and this disk doesn't tell the two apart by their capital.
+/notes/
 
 # Claude Code's local settings and previews
 .claude/
