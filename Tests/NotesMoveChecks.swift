@@ -49,6 +49,8 @@ func notesMoveChecks() throws {
     try notesSettingChecks()
     try notesMoverChecks()
     try notesLateChecks()
+    try notesFollowChecks()
+    try notesTidyChecks()
 }
 
 private func notesSettingChecks() throws {
@@ -317,4 +319,98 @@ private func notesLateChecks() throws {
     check((try? move.mover.putBack("shop")) == nil, "put back: refused when the line can't be taken out")
     check(move.places["shop"] != nil && manager.fileExists(atPath: move.kept("shop/deploy.md").path) && NotesSetting.notesFolder(in: shop) == move.kept("shop").path,
           "put back: and Graphitree's copy stays in use")
+}
+
+/// The record follows a repo that moves, a served repo without notes starts with Graphitree's, and
+/// uninstalling puts all of it back.
+private func notesFollowChecks() throws {
+    let move = try MadeUpMove(), made = move.made, manager = FileManager.default
+    let shop = try made.project("work/shop"), menu = try made.project("work/menu"), till = try made.project("work/till")
+    for repo in ["work/stock", "work/rota", "personal/kiln"] { try made.project(repo) }
+    try made.keep(["deploy.md": "On Fridays."], for: shop)
+    try made.keep(["menu.md": "Lunch."], for: menu)
+    let before = made.contents(made.claude(shop))
+
+    // An empty place, for a repo Claude has nothing about.
+    func start(_ project: String) throws -> Bool { try move.mover.startEmpty(project) }
+    let tooSoon = try start("work/till")
+    check(!tooSoon && NotesSetting.notesFolder(in: till) == nil, "start: not before any notes are kept here")
+    _ = try move.mover.move(move.from(shop), to: "work/shop")
+    let again = try start("work/shop"), theirs = try start("work/menu")
+    check(!again && !theirs && NotesSetting.notesFolder(in: menu) == nil, "start: nor where notes are, with Graphitree or with Claude")
+    let started = try start("work/till")
+    check(started && NotesSetting.notesFolder(in: till) == move.kept("till").path, "start: a repo without any gets a place")
+    try move.later("Cash only.", made.claude(till).appendingPathComponent("cash.md"))
+    expectEqual(move.mover.bringLateNotes().brought, 1, "start: what a session that was running saves is brought over")
+
+    // Serving is what starts one. Following the workflow on its own never does.
+    func serve(_ project: String, _ mover: NotesMover?) throws -> [String: String] {
+        try WorkflowServing.serve([.init(path: made.root + "/" + project, project: project)], workflow: .standard, playbook: Playbook(), outDirectory: made.data, notes: mover).problems
+    }
+    expectEqual(try serve("work/stock", move.mover), [:], "serve: with notes")
+    expectEqual(NotesSetting.notesFolder(in: made.root + "/work/stock"), move.kept("stock").path, "serve: starts a place for the repo's")
+    expectEqual(try serve("work/rota", nil), [:], "serve: without")
+    WorkflowServing.refreshStore(outDirectory: made.data)
+    check(NotesSetting.notesFolder(in: made.root + "/work/rota") == nil && move.places["rota"] == nil, "serve: and following the workflow later adds no line")
+    try made.write("{ not settings", to: settings(made.root + "/personal/kiln"))
+    let refused = try serve("personal/kiln", move.mover)
+    check(refused.values.first?.contains("settings.local.json") == true && WorkflowServing.load(from: made.data).repos[made.root + "/personal/kiln"] != nil, "serve: a repo whose settings can't be read is served, and says why its notes aren't here")
+
+    // Moved in Graphitree, and back.
+    let moved = try FolderMoves.perform(MoveRequest(item: "work/shop", newParent: "personal"), root: made.root, outDirectory: made.data, arrangement: nil)
+    expectEqual(move.places["shop"]?.project, "personal/shop", "moved: the record follows the repo")
+    check(moved.fixups?.notes == 1 && moved.fixups?.summary.contains("its notes") == true, "moved: and the move says so")
+    check(move.mover.brokenLines().isEmpty && NotesPage.rows(places: NotesPlaces.load(from: made.data), folders: made.folders(moves: [moved]), data: made.data).filter { $0.title.hasSuffix("shop") }.map(\.state) == [.kept("shop")], "moved: its notes are still its, in one line")
+    _ = try FolderMoves.undoLast(root: made.root, log: made.data)
+    expectEqual(move.places["shop"]?.project, "work/shop", "moved: undoing takes it back")
+    _ = try FolderMoves.perform(.rename("work", to: "jobs"), root: made.root, outDirectory: made.data, arrangement: nil)
+    expectEqual(move.places.values.map(\.project).sorted(), ["jobs/shop", "jobs/stock", "jobs/till"], "moved: a main folder takes all of its repos' along")
+
+    // Moved in Finder, which tells nobody. A copy isn't a move.
+    try manager.moveItem(atPath: made.root + "/jobs/till", toPath: made.root + "/personal/register")
+    try manager.copyItem(atPath: made.root + "/jobs/shop", toPath: made.root + "/personal/shop-copy")
+    _ = move.mover.bringLateNotes()
+    expectEqual(move.places["till"]?.project, "personal/register", "moved in Finder: found by the line it took along")
+    expectEqual(move.places["shop"]?.project, "jobs/shop", "moved in Finder: a copy doesn't take the notes")
+
+    // Uninstalling.
+    expectEqual(move.mover.putBackAll(), [], "put back: all of it")
+    check(move.places.isEmpty && ["jobs/shop", "jobs/stock", "personal/register"].allSatisfy { NotesSetting.notesFolder(in: made.root + "/" + $0) == nil }, "put back: no project's settings lead here any more")
+    func now(_ project: String) -> URL { made.claude(FolderMoves.realPath(made.root + "/" + project)) }
+    expectEqual(made.contents(now("jobs/shop")), before, "put back: with Claude, where it looks for them now")
+    check(made.text(now("personal/register").appendingPathComponent("cash.md")) == "Cash only.", "put back: for each repo")
+    try made.write("{", to: NotesPlaces.url(made.data))
+    expectEqual(move.mover.putBackAll().count, 1, "put back: a record that can't be read is said")
+}
+
+/// What the Notes page's own buttons change in a kept project's notes.
+private func notesTidyChecks() throws {
+    let move = try MadeUpMove(), made = move.made, manager = FileManager.default
+    let shop = try made.project("work/shop")
+    try made.keep(["deploy.md": "On Fridays.", "tax.md": "Round down."], for: shop)
+    _ = try move.mover.move(move.from(shop), to: "work/shop")
+    func index() -> NotesIndex { NotesIndex.read(in: move.kept("shop")) }
+
+    try move.mover.delete(move.kept("shop/tax.md"), from: "shop")
+    check(!manager.fileExists(atPath: move.kept("shop/tax.md").path) && index().notes == ["deploy.md"], "delete: the note and its line are gone")
+    check(manager.enumerator(atPath: move.trashed.path)?.contains { ($0 as? String)?.hasSuffix("/tax.md") == true } == true, "delete: to the Trash")
+    expectEqual(move.mover.bringLateNotes().brought, 0, "delete: and Claude's old copy doesn't bring it back")
+    try made.write("Mine.", to: made.base.appendingPathComponent("mine.md"))
+    for file in [made.base.appendingPathComponent("mine.md"), move.kept("shop/../places.json"), move.kept("shop/MEMORY.md")] {
+        check((try? move.mover.delete(file, from: "shop")) == nil && manager.fileExists(atPath: file.path), "delete: only a note that's in there")
+    }
+
+    try made.write("---\nname: stock\ndescription: Count twice\n---\nText", to: move.kept("shop/stock.md"))
+    try move.mover.addMissingLines("shop")
+    check(index().notes == ["deploy.md", "stock.md"] && index().lines.last == "- [stock](stock.md) — Count twice", "lines: a note without one gets it")
+    let had = made.contents(move.kept("shop"))
+    try move.mover.addMissingLines("shop")
+    expectEqual(made.contents(move.kept("shop")), had, "lines: and only once")
+
+    let before = move.places["shop"]!
+    move.time += 60
+    try move.mover.markSeen("shop")
+    let after = move.places["shop"]!
+    // Saving a date rounds it by less than a microsecond.
+    check(abs(after.seenAt.timeIntervalSince(move.time)) < 0.001 && after.seenAt > before.seenAt && after.movedAt == before.movedAt, "seen: opening a project's notes marks them seen, and nothing else")
 }

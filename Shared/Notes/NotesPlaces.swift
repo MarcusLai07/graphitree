@@ -83,6 +83,16 @@ struct NotesPlaces: Codable, Equatable, Sendable {
         try encoder.encode(self).write(to: Self.url(data), options: .atomic)
     }
 
+    /// Follows a folder moved in Graphitree, with every project in it. Returns how many followed.
+    static func followMove(from old: String, to new: String, in data: URL) throws -> Int {
+        var places = load(from: data)
+        let moving = places.places.filter { $0.value.project == old || $0.value.project.hasPrefix(old + "/") }
+        guard !moving.isEmpty else { return 0 }
+        for (name, place) in moving { places.places[name]!.project = new + place.project.dropFirst(old.count) }
+        try places.save(to: data)
+        return moving.count
+    }
+
     // MARK: Which folder
 
     /// The folder that holds a project's notes, or the general ones for an empty project.

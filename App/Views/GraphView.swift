@@ -194,6 +194,7 @@ struct GraphView: View {
         case "insights": panel = .insights
         case "usage": panel = .usage
         case "workflow": panel = .workflow
+        case "notes": panel = .notes
         default:
             break
         }
@@ -1006,6 +1007,7 @@ struct GraphView: View {
             PaletteItem(id: "rules", title: "Show Cleanup Rules", subtitle: "\(snapshot.rules.count.formatted()) saved, listed in Build", symbol: "checklist", run: { review = nil; askSession = nil; panel = .build }),
             PaletteItem(id: "workflow", title: "Workflow", subtitle: "How work moves from idea to production, and prompts for skills", symbol: "point.3.connected.trianglepath.dotted", run: { review = nil; askSession = nil; panel = .workflow }),
             PaletteItem(id: "folders", title: "Folders", subtitle: "Browse your projects, arrange and back up folders, and tidy up", symbol: "folder", run: { review = nil; askSession = nil; panel = .folders(nil) }),
+            PaletteItem(id: "notes", title: "Notes", subtitle: NotesPage.subtitle, symbol: "note.text", run: { review = nil; askSession = nil; panel = .notes }),
             PaletteItem(id: "arrange", title: "Arrange", subtitle: "Which folders and graphs your projects go in", symbol: "square.grid.2x2", run: { review = nil; askSession = nil; panel = .folders(.arrange) }),
             PaletteItem(id: "backup", title: "Back Up", subtitle: "Copy folders and the Playbook to private GitHub repos", symbol: "arrow.up.doc", run: { review = nil; askSession = nil; panel = .folders(.backup) }),
             PaletteItem(id: "tidy", title: "Tidy Up", subtitle: "Old copies, worktrees and folders to clear out", symbol: "sparkles", run: { review = nil; askSession = nil; panel = .folders(.tidy) }),

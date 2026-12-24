@@ -14,6 +14,8 @@ enum ShellPanel: Hashable {
     case insights
     /// How work moves from idea to production.
     case workflow
+    /// What AI tools have learned about each project.
+    case notes
 }
 
 struct RootView: View {
@@ -152,6 +154,8 @@ struct PanelContent: View {
             InsightsView(openPlaybook: { open(.playbook) })
         case .workflow:
             WorkflowView(openModels: { open(.agents) })
+        case .notes:
+            NotesPanel()
         }
     }
 }

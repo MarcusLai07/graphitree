@@ -9,6 +9,13 @@ struct NotesMover {
     var now: () -> Date
     private var manager: FileManager { .default }
 
+    /// The one for Graphitree's folder on this Mac.
+    static func live(_ data: URL, home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> NotesMover {
+        NotesMover(data: data, root: GraphSource(outDirectory: data).rootPath, home: home,
+                   copies: AppSupport.root.appendingPathComponent(AppSupport.folderName + "/Settings Copies", isDirectory: true), locks: AppSupport.locks,
+                   trash: { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }, now: { .now })
+    }
+
     /// How many notes moved. An empty project means the general notes.
     func move(_ folders: [ClaudeNotes.Folder], to project: String) throws -> Int {
         let time = now()
@@ -70,6 +77,19 @@ struct NotesMover {
                 throw error
             }
         }
+    }
+
+    /// Starts a place for a project that has no notes anywhere, once some are kept here, and says
+    /// whether it did. Claude's own folder is known, for a session that's running now.
+    func startEmpty(_ project: String) throws -> Bool {
+        let places = NotesPlaces.load(from: data)
+        guard !places.places.isEmpty, places.folder(of: project) == nil else { return false }
+        let folders = ClaudeNotes.folders(root: root, home: home, map: FolderFile.load(from: data), moves: FolderMoves.load(from: data))
+        guard !folders.contains(where: { $0.place == .project(project) }) else { return false }
+        let own = root + "/" + project
+        let names = Set([FolderMoves.realPath(own), own].map(ClaudeNotes.folderName)).sorted()
+        _ = try move(names.map { ClaudeNotes.Folder(name: $0, folder: claude($0), place: .project(project), files: []) }, to: project)
+        return true
     }
 
     /// Copies over what Claude saved at the old places since the notes last came from there.
@@ -138,6 +158,15 @@ struct NotesMover {
         }
     }
 
+    /// Puts every place back, for uninstalling. One that can't be doesn't stop the rest.
+    func putBackAll() -> [String] {
+        if let problem = NotesPlaces.problem(in: data) { return [problem] }
+        return NotesPlaces.load(from: data).places.keys.sorted().compactMap { name in
+            do { try putBack(name) } catch { return error.localizedDescription }
+            return nil
+        }
+    }
+
     /// The places that are there, with a folder whose settings don't lead to them.
     func brokenLines() -> [String] {
         let places = NotesPlaces.load(from: data).places
@@ -179,16 +208,32 @@ struct NotesMover {
 
     // MARK: -
 
-    private func locked<T>(_ work: () throws -> T) throws -> T {
+    func locked<T>(_ work: () throws -> T) throws -> T {
         guard let done = try FileLock.with(locks.appendingPathComponent("notes.lock"), until: Date.now.addingTimeInterval(10), work) else {
             throw PlaybookError(message: "Graphitree is busy changing notes somewhere else. Try again in a moment.")
         }
         return done
     }
 
-    private func record() throws -> NotesPlaces {
+    /// The record. A repo that was moved outside Graphitree is found again by the line it took along,
+    /// unless two have it.
+    func record() throws -> NotesPlaces {
         try NotesPlaces.stopIfUnreadable(in: data)
-        return NotesPlaces.load(from: data)
+        var places = NotesPlaces.load(from: data)
+        let lost = places.places.filter { !manager.fileExists(atPath: path($0.value, NotesPlaces.Place.own)) }.keys
+        guard !lost.isEmpty else { return places }
+        let others = ProjectPlaces.every(root: root, map: FolderFile.load(from: data)).filter { project in
+            places.folder(of: project) == nil && WorkflowServing.mainCheckout(of: root + "/" + project) == nil
+        }
+        var isFound = false
+        for name in lost {
+            let here = others.filter { NotesSetting.notesFolder(in: root + "/" + $0).map { NotesSetting.isSame($0, NotesPlaces.folder(name, in: data)) } ?? false }
+            guard here.count == 1 else { continue }
+            places.places[name]!.project = here[0]
+            isFound = true
+        }
+        if isFound { try places.save(to: data) }
+        return places
     }
 
     private func path(_ place: NotesPlaces.Place, _ folder: String) -> String { place.path(of: folder, root: root, home: home) }

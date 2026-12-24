@@ -13,7 +13,7 @@ import SwiftUI
 // arranges itself at a size. The map is drawn by a web page, which these pictures leave out, so
 // the canvas is empty there. `map` draws the map alone (Shots/MapShot.swift).
 //
-// Panels: build, workflow, folders, playbook, agents, browse, tidy, backup, restore, insights, usage.
+// Panels: build, workflow, folders, notes, playbook, agents, browse, tidy, backup, restore, insights, usage.
 // The panels' own launch options pick the state, such as `-foldersTab arrange`, `-playbookTab stack` or
 // `-agentsTab keys`. For the Playbook's libraries: `-playbookLibraryView list`,
 // `-playbookOpen <library name>` to open its card, or `-playbookReview YES` to start reviewing drafts.
@@ -24,6 +24,8 @@ import SwiftUI
 // `-workflowPlace herdr` where workers open, and `-workflowBuilder codex/gpt-6.3-astra` what Builders are on.
 //
 // `firstrun`, `move` and `build` also show states no made-up folder is in (Shots/CodegraphShots.swift).
+// `notes` with `-notesState full|empty|problem|unavailable` shows any state (Shots/NotesShot.swift), at
+// `-width 1060 -height 900`. `-notesOpen shop`, `-notesAsk move`, `-notesAdd <note>` and `-notesStaying YES` open things.
 // `widgets`, `toolcard` and `lab` are in their own files here. The first two take a folder.
 //
 // Sheets: `movesheet`, `newfolder`, `labels`, `usagesettings`, `claudesignin`. `commit` is the sheet
@@ -78,6 +80,10 @@ func shoot() async throws {
         try await shootFirstRun(output: URL(fileURLWithPath: arguments[2])) { arguments[1] == "move" ? AnyView(moveShot()) : AnyView(installShot()) }
         return
     }
+    if arguments[1] == "notes", UserDefaults.standard.string(forKey: "notesState") != nil {
+        try await shootFirstRun(output: URL(fileURLWithPath: arguments[2])) { AnyView(notesShot()) }
+        return
+    }
     if arguments[1] == "map" {
         try await shootMap(output: URL(fileURLWithPath: arguments[2]))
         return
@@ -108,6 +114,7 @@ func shoot() async throws {
     case "insights": panel = .insights
     case "usage": panel = .usage
     case "workflow": panel = .workflow
+    case "notes": panel = .notes
     default: throw ShotError(message: "unknown panel \(arguments[1])")
     }
     let output = URL(fileURLWithPath: arguments[2])

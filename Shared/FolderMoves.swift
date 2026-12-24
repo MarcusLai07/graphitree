@@ -49,6 +49,8 @@ struct MoveFixups: Codable, Hashable, Sendable {
     var folderStack = false
     /// Repos inside that follow the workflow, whose record followed.
     var servedRepos: Int?
+    /// Projects inside whose notes are kept in Graphitree, and whose record followed.
+    var notes: Int?
     /// What couldn't be fixed, in words.
     var problems: [String] = []
 
@@ -61,6 +63,7 @@ struct MoveFixups: Codable, Hashable, Sendable {
         if !worktrees.isEmpty { lines.append(worktrees.count == 1 ? "a worktree link" : "\(worktrees.count) worktree links") }
         if folderStack { lines.append("its stack in the playbook") }
         if let servedRepos, servedRepos > 0 { lines.append(servedRepos == 1 ? "its place in Workflow › Repos" : "\(servedRepos) places in Workflow › Repos") }
+        if let notes { lines.append(notes == 1 ? "its notes" : "\(notes) projects' notes") }
         if remoteAfter != nil { lines.append("its remote") }
         return lines
     }
@@ -302,7 +305,8 @@ enum FolderMoves {
             check.yours.append("direnv asks you to approve its .envrc again in the new place (direnv allow).")
         }
         if let sessions = claudeProjectFolder(for: source) {
-            check.yours.append("Claude Code keeps its sessions and memory for it in \(AgentGuide.abbreviate(sessions)), named after the old path. Sessions in the new place start without them; Graphitree leaves that folder alone.")
+            let what = NotesPlaces.load(from: outDirectory).folder(of: request.item) == nil ? "sessions and memory" : "sessions"
+            check.yours.append("Claude Code keeps its \(what) for it in \(AgentGuide.abbreviate(sessions)), named after the old path. Sessions in the new place start without them; Graphitree leaves that folder alone.")
         }
         if oldMain != newMain, RepoPointer.existingBlock(in: (try? String(contentsOfFile: RepoPointer.targetFile(repo: source), encoding: .utf8)) ?? "") != nil {
             check.yours.append("Its \((RepoPointer.targetFile(repo: source) as NSString).lastPathComponent) has Graphitree's pointer, written for \(oldMain)/. Update it from Pointers after the move; it's committed with the repo.")
@@ -378,6 +382,7 @@ enum FolderMoves {
         try FolderFile.stopIfUnreadable(in: outDirectory)
         try GraphPlans.stopIfUnreadable(in: outDirectory)
         try WorkflowServing.stopIfUnreadable(in: outDirectory)
+        try NotesPlaces.stopIfUnreadable(in: outDirectory)
         try DataFolder.stopIfUnreadable(fileName, in: outDirectory, read: read)
         var log = try CurationLog(url: decisionsURL(outDirectory))
         let source = absolute(old, root: root)
@@ -487,6 +492,13 @@ enum FolderMoves {
             if followed > 0 { fixups.servedRepos = followed }
         } catch {
             fixups.problems.append("Workflow still lists its served repos under the old path: \(error.localizedDescription) Stop Serving there and serve them again.")
+        }
+
+        do {
+            let followed = try NotesPlaces.followMove(from: old, to: new, in: outDirectory)
+            if followed > 0 { fixups.notes = followed }
+        } catch {
+            fixups.problems.append("Notes still lists its notes under the old path: \(error.localizedDescription)")
         }
 
         // A main folder's own stack answers follow its new name.

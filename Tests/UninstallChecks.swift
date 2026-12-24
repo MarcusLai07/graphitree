@@ -169,11 +169,19 @@ func uninstallChecks() throws {
     check(planned(installedGraphify: true).kept == plan.kept, "but not once it's gone")
     try write(".local/bin/graphify", "#!/bin/sh\n")
     try manager.removeItem(atPath: uv)
+    var kept = NotesPlaces()
+    kept.places["shop"] = .init(project: "work/shop")
+    try kept.save(to: dataFolder)
+    let withNotes = planned()
+    expectEqual(withNotes.notes, [dataFolder], "notes kept in Graphitree are part of it")
+    check(withNotes.summary.contains("Put the notes kept in Graphitree back with Claude Code"), "and the list says they go back")
+    check(plan.notes.isEmpty && !plan.summary.contains { $0.contains("back with Claude") }, "but not where none are")
+    try manager.removeItem(at: NotesPlaces.folder(in: dataFolder))
     let withKeys = planned(keyCount: 2)
     check(withKeys.summary.contains("Delete 2 AI keys from the Keychain. Keys can't be put back from the Trash."), "keys are counted and said to be gone for good")
 
     // The uninstall itself.
-    var ran: [[String]] = []
+    var ran: [[String]] = [], putBack: [String] = []
     var deletedKeyServices: [String] = []
     var emptied: [String] = []
     var trashOrder: [String] = []
@@ -185,10 +193,17 @@ func uninstallChecks() throws {
         run: { ran.append([$0] + $1) },
         deleteKeys: { deletedKeyServices += $0 },
         removeDefaults: { emptied.append($0) },
-        removeIndex: { try ProjectIndex(folder: $0, program: .at(codegraph), locks: support.appendingPathComponent("Locks")).remove(wait: 1) }
+        removeIndex: { try ProjectIndex(folder: $0, program: .at(codegraph), locks: support.appendingPathComponent("Locks")).remove(wait: 1) },
+        putBackNotes: { folder in
+            // Graphitree's own folder has the locks and gets the copies, so it can't have gone yet.
+            check(exists(support.path), "notes are put back while Graphitree's own folder is there")
+            putBack.append(folder.path)
+            return ["The notes of shop couldn't be put back."]
+        }
     )
     let problems = Uninstaller.perform(plan, effects: effects)
     expectEqual(problems, [], "the uninstall has no problems")
+    expectEqual(putBack, [], "with no notes kept here, none are put back")
     expectEqual(read(claude), "# Mine\nKeep this.\n", "Claude Code's file loses both of Graphitree's blocks")
     expectEqual(read(copilot), "# Copilot\n", "and a tool with only the owner's rules loses those")
     check(read(claude)?.contains("Keep this.") == true, "and keeps the person's own lines")
@@ -224,6 +239,14 @@ func uninstallChecks() throws {
     expectEqual(deletedKeyServices, [], "no keys, no Keychain change")
     expectEqual(emptied, ["com.marcuslai.Graphitree"], "Graphitree's settings are emptied")
 
+    // Notes, with everything else gone already but Graphitree's own folder.
+    var onlyNotes = plan
+    (onlyNotes.notes, onlyNotes.edits, onlyNotes.indexes, onlyNotes.trash, onlyNotes.backupCopies, onlyNotes.commandLinks) = ([dataFolder], [], [], [support], [], [])
+    try manager.createDirectory(at: support, withIntermediateDirectories: true)
+    try? manager.removeItem(at: fakeTrash.appendingPathComponent(support.lastPathComponent))
+    expectEqual(Uninstaller.perform(onlyNotes, effects: effects), ["The notes of shop couldn't be put back."], "what can't be put back is said")
+    expectEqual(putBack, [dataFolder.path], "each of Graphitree's folders with notes is asked")
+
     // A Mac with nothing of Graphitree's, and someone else's `graphitree` file.
     let bare = manager.temporaryDirectory.appendingPathComponent("graphitree-bare-\(UUID().uuidString)")
     defer { try? manager.removeItem(at: bare) }
@@ -245,7 +268,7 @@ func uninstallChecks() throws {
     try manager.createDirectory(at: busy.appendingPathComponent(".graphitree"), withIntermediateDirectories: true)
     var withBusy = empty
     withBusy.indexes = [busy]
-    let locked = Uninstaller.Effects(trash: { _ in }, run: { _, _ in }, deleteKeys: { _ in }, removeDefaults: { _ in }, removeIndex: { _ in throw PlaybookError(message: "shop is being indexed.") })
+    let locked = Uninstaller.Effects(trash: { _ in }, run: { _, _ in }, deleteKeys: { _ in }, removeDefaults: { _ in }, removeIndex: { _ in throw PlaybookError(message: "shop is being indexed.") }, putBackNotes: { _ in [] })
     expectEqual(Uninstaller.perform(withBusy, effects: locked), ["Couldn't remove the index in \(busy.path): shop is being indexed."], "an index that can't be removed is named")
 
     // Graphitree's own sign-in to Claude, without any AI keys.
@@ -256,7 +279,7 @@ func uninstallChecks() throws {
     check(UninstallPlan.keychainServices.contains(ClaudeSignInStore.standard.keychain.service), "the sign-in's Keychain service is one uninstalling empties")
     check(!UninstallPlan.keychainServices.contains(ClaudeCodeSignIn.service), "Claude Code's own Keychain item never is")
     var signInDeletes: [String] = []
-    let signInEffects = Uninstaller.Effects(trash: { _ in }, run: { _, _ in }, deleteKeys: { signInDeletes += $0 }, removeDefaults: { _ in }, removeIndex: { _ in })
+    let signInEffects = Uninstaller.Effects(trash: { _ in }, run: { _, _ in }, deleteKeys: { signInDeletes += $0 }, removeDefaults: { _ in }, removeIndex: { _ in }, putBackNotes: { _ in [] })
     _ = Uninstaller.perform(signedIn, effects: signInEffects)
     check(signInDeletes.contains(ClaudeSignInStore.standard.keychain.service), "with only the sign-in, the Keychain is still emptied of it")
 }
