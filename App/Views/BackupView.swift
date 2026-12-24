@@ -83,7 +83,7 @@ struct BackupView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(step == .setup ? "Back up" : "Review and back up").font(.headline)
             Text(step == .setup
-                 ? "Pick where each graph's backup goes. A backup holds what you decided, because the index can be made again from your projects. Each graph goes to the account your git rules give its folders."
+                 ? "Pick where each graph's backup goes. A backup holds what you decided and the notes you tick, because the index can be made again from your projects. Each graph goes to the account your git rules give its folders."
                  : "What each backup will write, commit and push. Files marked D come out of the backup, and its history keeps them.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -155,6 +155,7 @@ struct BackupView: View {
                     Text(note).font(.caption).foregroundStyle(.secondary).padding(.leading, 112).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if plan.destination != .none, let bundle, !bundle.notesRows.isEmpty { notesFields(graph, bundle) }
             ForEach(BackupWarnings.warnings(graph: graph, arrangement: arrangement, accounts: accounts, root: root, newFolders: newFolders[graph.id] ?? [], visibility: visibility[graph.id], holdsOthersFiles: holdsOthersFiles.contains(graph.id), dismissed: dismissed)) { warning in
                 warningRow(warning, graph: graph)
             }
@@ -218,6 +219,36 @@ struct BackupView: View {
             .foregroundStyle(.tertiary)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.leading, 112)
+    }
+
+    /// A tick for each main folder's notes, who could read them there, and what stays here anyway.
+    @ViewBuilder
+    private func notesFields(_ graph: GraphPlan, _ bundle: BackupBundle) -> some View {
+        field("Include notes") {
+            FlowLayout(spacing: 14) {
+                ForEach(bundle.notesRows) { row in
+                    Toggle(isOn: Binding(get: { graph.backup.notesFrom.contains(row.id) }, set: { setNotes(row.id, $0, graph: graph) })) {
+                        HStack(spacing: 4) {
+                            Text(row.title).font(.caption)
+                            Text("\(row.count)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .accessibilityLabel("Include \(counted(row.count, "note")) from \(row.title)")
+                }
+            }
+        }
+        VStack(alignment: .leading, spacing: 3) {
+            Text(NotesBackup.readers(of: graph.backup, visibility: visibility[graph.id])).foregroundStyle(.secondary)
+            if !bundle.notesLeftOut.isEmpty {
+                Text("Left out, and only on this Mac:").foregroundStyle(Palette.gold).padding(.top, 3)
+                ForEach(bundle.notesLeftOut.prefix(6), id: \.self) { Text($0).foregroundStyle(.secondary).textSelection(.enabled) }
+                if bundle.notesLeftOut.count > 6 { Text("And \(bundle.notesLeftOut.count - 6) more.").foregroundStyle(.secondary) }
+            }
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 112)
     }
 
     private func warningRow(_ warning: BackupWarning, graph: GraphPlan) -> some View {
@@ -429,7 +460,7 @@ struct BackupView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("What gets saved, and why").font(.headline)
-                    principle("checkmark", "Save what you decided.", "Labels, separate graphs, cleanup decisions and what you left out. Nothing else can bring those back.")
+                    principle("checkmark", "Save what you decided.", "Labels, separate graphs, cleanup decisions, what you left out, and the notes you tick. Nothing else can bring those back.")
                     principle("xmark", "Skip what can be made again.", "The index comes from your projects, and your code has its own repos.")
                     principle("arrow.triangle.branch", "Keep graphs apart.", "A backup only has what's about its own projects. What Graphitree can't place goes in none.")
                     principle("lock", "Follow your git rules.", "Each graph goes to the account your rules give its folders, signed as that account.")
@@ -552,6 +583,17 @@ struct BackupView: View {
         }
         message = model.saveGraphPlans(arrangement.graphs)
         if plan.destination != .none { Task { await buildBundle(graphID, arrangement: arrangement) } }
+    }
+
+    /// Notes go in one backup at most, so a tick here can take one off another card.
+    private func setNotes(_ folder: String, _ isOn: Bool, graph: GraphPlan) {
+        guard var arrangement else { return }
+        let before = arrangement.graphs
+        arrangement.setNotes(folder, isOn, forGraph: graph.id)
+        self.arrangement = arrangement
+        message = model.saveGraphPlans(arrangement.graphs)
+        let changed = zip(before, arrangement.graphs).filter { $0 != $1 && $1.backup.destination != .none }.map(\.1.id)
+        Task { for id in changed { await buildBundle(id, arrangement: arrangement) } }
     }
 
     private func setDestination(_ destination: BackupPlan.Destination, graph: GraphPlan, arrangement: Arrangement, accounts: GitAccounts) {

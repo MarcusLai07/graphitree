@@ -798,6 +798,8 @@ extension Arrangement {
             var seen = Set<String>()
             // A folder that's in no graph can share an area with others now, and doesn't take them along.
             graph.areaIDs = graph.areaIDs.filter { id in !next.isSaved(mapped(id)) || isSaved(id) }.map(mapped).filter { seen.insert($0).inserted }
+            // A main folder's tick for its notes goes with its name, and goes off when it's a main folder no more.
+            graph.backup.notesFrom = graph.backup.notesFrom.compactMap { oldIsMain && $0 == old ? labelPaths[old] : $0 }
             return graph
         }
 

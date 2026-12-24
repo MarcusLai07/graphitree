@@ -89,7 +89,7 @@ struct NoteDraft {
         guard Self.kinds.contains(kind) else { throw refuse("The kind is project, feedback, reference or user.") }
         guard !text.isEmpty else { throw refuse("The note has no text. Give it on standard input.") }
         guard text.count <= Self.longestText else { throw refuse("A note is at most \(Self.longestText.formatted()) characters. Save what a later session needs, and leave out the rest.") }
-        for part in [name, about, by, text] where SessionDigest.redacted(part) != part {
+        for part in [name, about, by, text] where SessionDigest.hasSecret(part) {
             throw refuse("The note has something that looks like a key or password. Any long code counts as one, so leave it out or shorten it.")
         }
         (self.name, self.about, self.kind, self.by, self.text) = (name, about, kind, by.isEmpty ? "another tool" : String(by.prefix(40)), text)

@@ -1196,6 +1196,7 @@ try group("notesMove") { try notesMoveChecks() }
 try group("notesPage") { try notesPageChecks() }
 try group("notesRead") { try notesReadChecks() }
 try group("notesSave") { try notesSaveChecks() }
+try group("notesBackup") { try notesBackupChecks() }
 try group("connection") { try connectionChecks() }
 try group("usage") { try usageChecks() }
 group("usageWeeklyPeriod") { usageWeeklyPeriodChecks() }

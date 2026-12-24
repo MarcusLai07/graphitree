@@ -1506,7 +1506,7 @@ final class AppModel {
         guard !isRestoring, !isMoving else { return }
         finishRestore()
         isRestoring = true
-        let out = outDirectory, cache = Self.indexDirectory
+        let out = outDirectory, cache = Self.indexDirectory, home = agentHome
         let result: Result<BackupRestore.Added, PlaybookError> = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let log: (String) -> Void = { line in Task { @MainActor [weak self] in self?.restoreLog += line + "\n" } }
@@ -1521,7 +1521,7 @@ final class AppModel {
                         found.append(try BackupRestore.decisions(from: folder, index: GraphIndex.openCombined(source: GraphSource(outDirectory: out), cacheDirectory: cache)))
                     }
                     log("Adding what isn't here yet")
-                    continuation.resume(returning: .success(try BackupRestore.add(found, to: out, now: .now)))
+                    continuation.resume(returning: .success(try BackupRestore.add(found, to: out, now: .now, mover: { .live($0, home: home) })))
                 } catch {
                     log("Stopped")
                     continuation.resume(returning: .failure(PlaybookError(message: error.localizedDescription)))
@@ -1530,7 +1530,9 @@ final class AppModel {
         }
         isRestoring = false
         lastRestore = (out, result)
-        guard case .success = result, out == outDirectory else { return }
+        guard case .success(let added) = result, out == outDirectory else { return }
+        // Other tools are told about notes once some are kept.
+        if added.notes > 0 { refreshRules(loadPlaybook()) }
         FolderScan.forgetDetectedGroups(root: graphRoot)
         settingsRevision += 1
         syncBackgroundJob()

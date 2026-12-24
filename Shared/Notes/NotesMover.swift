@@ -92,7 +92,86 @@ struct NotesMover {
         return true
     }
 
-    /// Copies over what Claude saved at the old places since the notes last came from there.
+    /// Puts back the notes from a backup, and says how many came, how many repos aren't here yet and
+    /// what went wrong. What's here stays as it is. What Claude has of its own for a project comes along,
+    /// because Claude no longer looks there once the project has its line.
+    func restore(_ saved: [NotesBackup.Saved]) throws -> (added: Int, waiting: Int, problems: [String]) {
+        try locked {
+            var places = try record(), added = 0, waiting = 0, problems: [String] = []
+            for notes in saved {
+                do {
+                    let known = places.folder(of: notes.project), name = known ?? places.newFolder(for: notes.project)
+                    added += try fill(name, with: notes, isNew: known == nil)
+                    guard known == nil else { continue }
+                    var place = NotesPlaces.Place(project: notes.project, seenAt: now(), waitsForRepo: true)
+                    place.cameFrom = Set(place.settingsFolders.map { path(place, $0) }.flatMap { [FolderMoves.realPath($0), $0] }.map(ClaudeNotes.folderName)).sorted()
+                    places.places[name] = place
+                    try places.save(to: data)
+                    // Nothing came from there yet, so all of it is late, until the repo has its line.
+                    _ = try bring(name, &places)
+                    if try !addLines(name, &places) { waiting += 1 }
+                } catch {
+                    problems.append("\(notes.project.isEmpty ? "The general notes" : notes.project): \(error.localizedDescription)")
+                }
+            }
+            return (added, waiting, problems)
+        }
+    }
+
+    /// Writes a backup's files that aren't here, with their lines in the index, and says how many notes
+    /// those were.
+    private func fill(_ name: String, with saved: NotesBackup.Saved, isNew: Bool) throws -> Int {
+        let target = NotesPlaces.folder(name, in: data)
+        guard !isNew || !manager.fileExists(atPath: target.path) else {
+            throw PlaybookError(message: "There's already a folder called \(name) in Graphitree's notes that it has no record of. Move it away first.")
+        }
+        try NotesPlaces.makeFolder(in: data)
+        let folder = isNew ? NotesPlaces.folder(name + NotesPlaces.partial, in: data) : target
+        if isNew, manager.fileExists(atPath: folder.path) { try trash(folder) }
+        let here = names(in: folder), missing = saved.files.filter { $0.key != NotesIndex.fileName && here[$0.key.lowercased()] == nil }
+        for (file, bytes) in missing {
+            let to = folder.appendingPathComponent(file)
+            try manager.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: to, options: .atomic)
+        }
+        if let theirs = saved.files[NotesIndex.fileName] {
+            let to = folder.appendingPathComponent(NotesIndex.fileName)
+            if isNew {
+                try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+                try theirs.write(to: to, options: .atomic)
+            } else {
+                var index = NotesIndex.read(in: folder), lines = NotesIndex(text: String(decoding: theirs, as: UTF8.self))
+                lines.lines = lines.lines.filter { NotesIndex.note(on: $0).map { missing[$0] != nil } ?? false }
+                let before = index
+                index.join(lines, renamed: [:])
+                if index != before { try Data(index.text.utf8).write(to: to, options: .atomic) }
+            }
+        }
+        if isNew { try manager.moveItem(at: folder, to: target) }
+        return missing.keys.filter(Note.isNote).count
+    }
+
+    /// Adds the lines for a place that came from a backup, unless its repo isn't here yet. It's tried
+    /// once: after that, a line that's missing is the owner's to add.
+    private func addLines(_ name: String, _ places: inout NotesPlaces) throws -> Bool {
+        var place = places.places[name]!
+        guard manager.fileExists(atPath: path(place, NotesPlaces.Place.own)) else { return false }
+        (place.waitsForRepo, place.movedAt) = (nil, now())
+        defer { places.places[name] = place }
+        var failed: Error?
+        for folder in place.settingsFolders {
+            do {
+                note(try NotesSetting.add(NotesPlaces.folder(name, in: data), to: path(place, folder), copies: copies, now: now()), for: folder, in: &place)
+            } catch { failed = failed ?? error }
+        }
+        places.places[name] = place
+        try places.save(to: data)
+        if let failed { throw failed }
+        return true
+    }
+
+    /// Copies over what Claude saved at the old places since the notes last came from there. A repo that
+    /// wasn't here when its notes came from a backup gets its line once it is.
     func bringLateNotes() -> (brought: Int, problems: [String]) {
         do {
             return try locked {
@@ -100,6 +179,7 @@ struct NotesMover {
                 for name in places.places.keys.sorted() {
                     do {
                         brought += try bring(name, &places)
+                        if places.places[name]?.waitsForRepo == true { _ = try addLines(name, &places) }
                     } catch {
                         problems.append(error.localizedDescription)
                     }

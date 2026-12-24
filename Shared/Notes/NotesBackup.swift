@@ -1,0 +1,159 @@
+import Foundation
+
+/// Which of the notes kept here go in a graph's backup: those of the main folders you ticked for it,
+/// and no others. Each backup can go to another account, so what can't be told stays on this Mac.
+enum NotesBackup {
+    /// The tick for the general notes. No main folder has a slash in its name.
+    static let general = "/general"
+
+    /// A main folder, or an area made in Arrange, that can be ticked.
+    struct Row: Equatable, Identifiable, Sendable {
+        let id: String, title: String
+        /// How many notes there are of its projects.
+        let count: Int
+    }
+
+    /// What can be ticked for a graph: its own folders that have notes, then the general notes. One
+    /// that's ticked and has none now shows too, so that it can be taken off.
+    static func folders(for graph: GraphPlan, owners: DecisionOwners, data: URL) -> [Row] {
+        var counts: [String: Int] = [:]
+        for (name, place) in NotesPlaces.load(from: data).places {
+            guard let tick = tick(for: place.project, in: graph.id, owners) else { continue }
+            counts[tick, default: 0] += ClaudeNotes.files(in: NotesPlaces.folder(name, in: data)).filter(Note.isNote).count
+        }
+        for tick in graph.backup.notesFrom { counts[tick, default: 0] += 0 }
+        return counts.map { Row(id: $0, title: title(of: $0, owners), count: $1) }
+            .sorted { ($0.id == general ? 1 : 0, $0.title) < ($1.id == general ? 1 : 0, $1.title) }
+    }
+
+    static func title(of tick: String, _ owners: DecisionOwners) -> String { tick == general ? "General" : owners.folderName(tick) }
+
+    /// Who could read the notes in a backup, by what GitHub last said about its repo.
+    static func readers(of plan: BackupPlan, visibility: BackupRemote.Visibility?) -> String {
+        guard plan.destination == .github else { return "They stay on this Mac, in the backup's own folder." }
+        let repo = "\(plan.login ?? "?")/\(plan.repo)"
+        switch visibility {
+        case .onlyOwner: return "\(repo) is private: you and anyone you invited to it can read them."
+        case .missing: return "\(repo) will be private: only you can read them until you invite someone."
+        case .everyone: return "\(repo) is public, so nothing goes there until you make it private."
+        case nil: return "Whoever can open \(repo) can read them. Graphitree only backs up to a private repo."
+        }
+    }
+
+    /// The tick a project's notes wait for in a graph's backup, or nil when they go in none of it.
+    private static func tick(for project: String, in graph: String, _ owners: DecisionOwners) -> String? {
+        guard !project.isEmpty else { return general }
+        guard let place = owners.notesPlace(of: project, in: graph), !place.isStray else { return nil }
+        return place.folder
+    }
+
+    /// The files for a graph's backup by their path in it, and what was left out of the ticked folders, in words.
+    static func files(for graph: GraphPlan, owners: DecisionOwners, data: URL) throws -> (files: [String: Data], leftOut: [String]) {
+        let ticked = Set(graph.backup.notesFrom)
+        guard !ticked.isEmpty else { return ([:], []) }
+        // One that can't be read never counts as empty, because that would go over a good backup.
+        try NotesPlaces.stopIfUnreadable(in: data)
+        let places = NotesPlaces.load(from: data).places
+        let others = owners.namesOfOthers(than: graph.id, also: places.values.map(\.project))
+        var files: [String: Data] = [:], leftOut: [String] = [], own = NotesPlaces()
+
+        for (name, place) in places.sorted(by: { $0.key < $1.key }) {
+            if let found = owners.notesPlace(of: place.project, in: graph.id), found.isStray, ticked.contains(found.folder) {
+                leftOut.append("\(place.project): it's in \(ProjectPlaces.mainFolder(of: place.project)), so its notes stay on this Mac, though you put it in \(owners.folderName(found.folder))")
+            }
+            guard let tick = tick(for: place.project, in: graph.id, owners), ticked.contains(tick) else { continue }
+            let folder = NotesPlaces.folder(name, in: data)
+            guard isPlain(folder, .typeDirectory) else {
+                leftOut.append("\(name): its folder isn't there, or it's a link")
+                continue
+            }
+            var texts: [String: String] = [:]
+            for file in ClaudeNotes.files(in: folder) {
+                let url = folder.appendingPathComponent(file)
+                func leave(_ why: String) { leftOut.append("\(name)/\(file): \(why)") }
+                guard isPlain(url, .typeRegular) else { leave("it's a link to another file"); continue }
+                guard let bytes = try? Data(contentsOf: url) else { throw PlaybookError(message: "The note \(name)/\(file) can't be read, so nothing was backed up. The last backup stays as it is.") }
+                guard let text = String(data: bytes, encoding: .utf8) else { leave("it isn't text"); continue }
+                if file == NotesIndex.fileName {
+                    texts[file] = text
+                } else if let why = problem(file + "\n" + text, others) {
+                    leave(why)
+                } else {
+                    files["\(NotesPlaces.folderName)/\(name)/\(file)"] = bytes
+                    texts[file] = text
+                }
+            }
+            let index = texts.removeValue(forKey: NotesIndex.fileName)
+            guard !texts.isEmpty else { continue }
+            if let index {
+                files["\(NotesPlaces.folderName)/\(name)/\(NotesIndex.fileName)"] = Data(kept(of: NotesIndex(text: index), notes: Set(texts.keys), others).text.utf8)
+            }
+            own.places[name] = .init(project: place.project)
+        }
+        if !own.places.isEmpty { files["\(NotesPlaces.folderName)/\(NotesPlaces.fileName)"] = try own.encoded() }
+        return (files, leftOut)
+    }
+
+    // MARK: Bringing them back
+
+    /// One project's notes in a backup, by the path each file had. An empty project is the general notes.
+    struct Saved: Equatable, Sendable {
+        let project: String
+        var files: [String: Data]
+    }
+
+    /// The notes in a fetched backup, with what's damaged in words. Links aren't followed, because a repo
+    /// could have one to any file on this Mac.
+    static func saved(in backup: URL) -> (notes: [Saved], lost: [String]) {
+        let shown = "\(NotesPlaces.folderName)/\(NotesPlaces.fileName)"
+        guard manager.fileExists(atPath: NotesPlaces.url(backup).path) else { return ([], []) }
+        guard isPlain(NotesPlaces.folder(in: backup), .typeDirectory), isPlain(NotesPlaces.url(backup), .typeRegular),
+              let record = try? NotesPlaces.read(Data(contentsOf: NotesPlaces.url(backup))) else { return ([], ["\(shown) can't be read, so no notes come back"]) }
+        var notes: [Saved] = [], lost: [String] = []
+        for (name, place) in record.places.sorted(by: { $0.key < $1.key }) {
+            let folder = NotesPlaces.folder(name, in: backup)
+            guard NotesPlaces.isSafe(name, place), isPlain(folder, .typeDirectory) else {
+                lost.append("The notes on \(place.project.isEmpty ? "general" : place.project): \(shown) doesn't lead to them")
+                continue
+            }
+            var found = Saved(project: place.project, files: [:])
+            for file in ClaudeNotes.files(in: folder) {
+                if isPlain(folder.appendingPathComponent(file), .typeRegular), let bytes = manager.contents(atPath: folder.appendingPathComponent(file).path), String(data: bytes, encoding: .utf8) != nil {
+                    found.files[file] = bytes
+                } else {
+                    lost.append("\(NotesPlaces.folderName)/\(name)/\(file) can't be read")
+                }
+            }
+            if !found.files.isEmpty { notes.append(found) }
+        }
+        return (notes, lost)
+    }
+
+    // MARK: -
+
+    private static var manager: FileManager { .default }
+
+    /// Whether something is there and is a file or folder itself, not a link to one.
+    private static func isPlain(_ url: URL, _ type: FileAttributeType) -> Bool { (try? manager.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType == type }
+
+    private static func problem(_ text: String, _ others: NSRegularExpression?) -> String? {
+        if SessionDigest.hasSecret(text) { return "it looks like it has a key or password in it" }
+        return isNaming(text, others) ? "it names a project from another graph" : nil
+    }
+
+    private static func isNaming(_ text: String, _ others: NSRegularExpression?) -> Bool {
+        others?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    /// The index with only the lines of the notes that go in, and its own words. A key can go over
+    /// several lines, so when there's one anywhere, only the lines of notes are kept.
+    private static func kept(of index: NotesIndex, notes: Set<String>, _ others: NSRegularExpression?) -> NotesIndex {
+        var index = index
+        let isClean = !SessionDigest.hasSecret(index.text)
+        index.lines = index.lines.filter { line in
+            guard problem(line, others) == nil else { return false }
+            return NotesIndex.note(on: line).map(notes.contains) ?? isClean
+        }
+        return index
+    }
+}

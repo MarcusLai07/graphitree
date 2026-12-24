@@ -302,6 +302,14 @@ func secretsChecks() {
         "Rename secretary to assistant in work/shop/src/roles.ts", "Mail ann@example.com about ssh://git@example.com/shop",
     ] { expectEqual(SessionDigest.redacted(ordinary), ordinary, "ordinary words stay") }
 
+    // A note has long names and numbers of its own, and still no key.
+    for ordinary in ["originSessionId: 1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "See 2026-12-24-notes-in-the-data-folder-design-v2.md", "/var/folders/xq/T/made-up-notes-1B9D6BCD-BBFD-4B2D-9B5D-AB8DFBBD4BED/a.ts", "Fixed in f863fde", "internationalizationconfigurationloader"] {
+        check(!SessionDigest.hasSecret(ordinary), "a note can have this: \(ordinary)")
+    }
+    for secret in ["DB_PASSWORD=hunter2", "Bearer abc123def456", "sk-ant-api03-hunter2AbCdEf0123456789", "Use 4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c", "-----BEGIN PRIVATE KEY-----\nabc", "it is aB3xY9kL2mN8pQ4rS7tV1wZ6"] {
+        check(SessionDigest.hasSecret(secret), "a note can't have this: \(secret.prefix(12))…")
+    }
+
     // A long message is cut, and what's left of a secret at the cut may not look like one.
     for secret in ["postgres://ann:hunter2@db.example.com/shop", "sk-ant-api03-hunter2AbCdEf0123456789"] {
         for end in 0...50 {

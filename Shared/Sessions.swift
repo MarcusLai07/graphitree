@@ -407,6 +407,17 @@ enum SessionDigest {
         return result
     }
 
+    /// Whether a note has a key, token or password in it. Notes are full of long names, dates and the
+    /// number of the session they're from, so of the long runs above only one with a long mixed part counts,
+    /// and not the name macOS gives its folder for temporary files.
+    static func hasSecret(_ text: String) -> Bool {
+        if secretPatterns.dropLast().contains(where: { text.range(of: $0.pattern, options: .regularExpression) != nil }) { return true }
+        let made = /\b[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b|\/var\/folders\/\w+\/\w+/
+        return text.replacing(made, with: "").matches(of: /[A-Za-z0-9]{20,}/).contains { run in
+            run.output.contains(where: \.isNumber) && run.output.contains(where: \.isLetter)
+        }
+    }
+
     static let instructions = """
     Below are the owner's own messages to AI coding tools, and the packages they installed. Suggest How You Work notes and playbook changes that these clearly show: preferences they repeat, corrections they make more than once, things they always ask for or push back on, and libraries they reach for. Describe patterns, not one-off requests, and never copy private details such as names, keys, client data or URLs. Each habit change gives the full new text for its prompt, keeping what's already written. In the reply, say briefly what you noticed and how many sessions it's based on.
     """

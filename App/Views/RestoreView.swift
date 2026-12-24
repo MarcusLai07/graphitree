@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Restore from Backup: pick backups (this folder's, or any GitHub repo Graphitree wrote), and what
-/// they hold is added to the folder in use. Nothing that's there is replaced or taken away.
+/// they hold, notes included, is added to the folder in use. Nothing that's there is replaced or taken away.
 struct RestorePane: View {
     @Environment(AppModel.self) private var model
     let plans: [GraphPlan]
@@ -18,7 +18,7 @@ struct RestorePane: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Restore from backup").font(.headline)
-                Text("Adds the decisions in the backups you pick to the ones you have for \(AgentGuide.abbreviate(model.graphRoot)). Yours stay as they are, and restoring twice adds nothing the second time.")
+                Text("Adds the decisions and notes in the backups you pick to the ones you have for \(AgentGuide.abbreviate(model.graphRoot)). Yours stay as they are, and restoring twice adds nothing the second time. Claude then reads a restored repo's notes from Graphitree, with any it had there itself.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

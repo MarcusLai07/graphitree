@@ -17,6 +17,9 @@ struct NotesPlaces: Codable, Equatable, Sendable {
         /// so that putting back undoes only that. See `settingsFolders`.
         var madeSettings: [String] = []
         var excluded: [String] = []
+        /// Set when the notes came from a backup and the repo isn't on this Mac yet. Its line is added
+        /// when it is.
+        var waitsForRepo: Bool?
 
         /// The folders whose settings lead here: the project's own, or for the general notes the
         /// projects folder and the home folder. Named the same wherever they are now.
@@ -61,7 +64,7 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     /// Whether any notes are kept in a folder of Graphitree's.
     static func hasSome(in data: URL) -> Bool { !load(from: data).places.isEmpty }
 
-    private static func read(_ data: Data) throws -> NotesPlaces {
+    static func read(_ data: Data) throws -> NotesPlaces {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
         return try decoder.decode(NotesPlaces.self, from: data)
@@ -80,10 +83,14 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     func save(to data: URL) throws {
         try Self.stopIfUnreadable(in: data)
         try Self.makeFolder(in: data)
+        try encoded().write(to: Self.url(data), options: .atomic)
+    }
+
+    func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(self).write(to: Self.url(data), options: .atomic)
+        return try encoder.encode(self)
     }
 
     /// Follows a folder moved in Graphitree, with every project in it. Returns how many followed.
@@ -94,6 +101,12 @@ struct NotesPlaces: Codable, Equatable, Sendable {
         for (name, place) in moving { places.places[name]!.project = new + place.project.dropFirst(old.count) }
         try places.save(to: data)
         return moving.count
+    }
+
+    /// Whether a record leads only into its own folder and yours, for one that came from somewhere else.
+    static func isSafe(_ name: String, _ place: Place) -> Bool {
+        func isPlain(_ part: some StringProtocol) -> Bool { !part.isEmpty && !part.hasPrefix(".") && !part.contains("\0") }
+        return isPlain(name) && !name.contains("/") && (place.project.isEmpty || place.project.split(separator: "/", omittingEmptySubsequences: false).allSatisfy(isPlain))
     }
 
     // MARK: Which folder

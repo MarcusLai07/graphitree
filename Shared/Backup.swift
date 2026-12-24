@@ -202,6 +202,10 @@ struct BackupBundle: Sendable {
     let decisions: Int
     /// The decisions that go in no graph's backup, because whose they are can't be told, in words.
     let untold: [String]
+    /// The notes that stay on this Mac though their folder is ticked, and why.
+    var notesLeftOut: [String] = []
+    /// What can be ticked for its notes.
+    var notesRows: [NotesBackup.Row] = []
 
     var savedBytes: Int { files.values.reduce(0) { $0 + $1.count } }
 
@@ -230,7 +234,15 @@ enum BackupContents {
     static func others(_ files: [String], text: (String) -> String?) -> [String] {
         let isOld = files.contains { $0.hasPrefix("graph") } && text(oldGraphFile) != nil, isMarked = text(readmeName)?.contains(mark) == true
         guard isOld || isMarked || files.contains(rulesName) else { return files }
-        return files.filter { $0 == readmeName ? !isMarked : !fileNames.contains($0) && !(isOld && OldGraph.isInBackup($0)) }
+        let isOwnNote = notes(in: files, text: text)
+        return files.filter { $0 == readmeName ? !isMarked : !fileNames.contains($0) && !(isOld && OldGraph.isInBackup($0)) && !isOwnNote($0) }
+    }
+
+    /// Whether a file is in the folder of notes a backup wrote. Without its record, that folder is someone else's.
+    private static func notes(in files: [String], text: (String) -> String?) -> (String) -> Bool {
+        let folder = NotesPlaces.folderName, record = "\(folder)/\(NotesPlaces.fileName)"
+        guard files.contains(where: { $0 == folder || $0 == record }), let places = text(record).flatMap({ try? NotesPlaces.read(Data($0.utf8)) }) else { return { _ in false } }
+        return { file in file == folder || file == record || places.places.keys.contains { file.hasPrefix("\(folder)/\($0)/") } }
     }
 
     /// Builds one graph's backup: what the person decided about it, and nothing that can be made
@@ -282,11 +294,15 @@ enum BackupContents {
         let projects = arrangement.projects.map(\.path).filter {
             !leftOut.isLeftOut($0) && !arrangement.placement(of: $0).isLeftOut && (!owners.isSplit || owners.graph(ofProject: $0) == graphID)
         }
-        files[readmeName] = Data(readmeText(plan: plan, projects: owners.isSplit ? projects : nil).utf8)
+        // What's ticked is what was saved, also when a folder was moved since this arrangement was opened.
+        let ticked = plans?.first { $0.id == graphID } ?? plan
+        let notes = try NotesBackup.files(for: ticked, owners: owners, data: outDirectory)
+        files.merge(notes.files) { own, _ in own }
+        files[readmeName] = Data(readmeText(plan: plan, projects: owners.isSplit ? projects : nil, hasNotes: !notes.files.isEmpty).utf8)
 
         let rules = RuleSet(entries: kept.rules).active.count
         func size(_ name: String) -> Int { files[name]?.count ?? 0 }
-        let items = [
+        var items = [
             BackupItem(title: "Folder labels", detail: FolderFile.fileName, why: "What each main folder is for, and where you put each project.", bytes: size(FolderFile.fileName)),
             BackupItem(title: "Separate graphs", detail: GraphPlans.fileName, why: "Which folders go together, and where each graph is backed up.", bytes: size(GraphPlans.fileName)),
             BackupItem(title: "Cleanup decisions", detail: "\(rulesName) · \(rules) in force", why: "What you hid, rejected or kept. Nothing else can bring these back.", bytes: size(rulesName)),
@@ -296,7 +312,14 @@ enum BackupContents {
             BackupItem(title: "Your code", detail: "in your own repos", why: "It's never copied into a backup.", isSaved: false),
             BackupItem(title: "Your Playbook", detail: "\(PlaybookFile.markdownName), \(PlaybookFile.jsonName)", why: isPlaybookBackedUp ? "It has a backup of its own, set up in the Playbook." : "It isn't backed up anywhere now. Set that up in the Playbook.", isSaved: false),
         ]
-        return BackupBundle(graphID: graphID, files: files, items: items, projects: projects, decisions: rules + kept.lines.count, untold: untold)
+        if !notes.files.isEmpty {
+            let count = notes.files.keys.filter { Note.isNote(($0 as NSString).lastPathComponent) }.count
+            items.insert(BackupItem(title: "Notes", detail: "\(NotesPlaces.folderName)/ · \(counted(count, "note"))", why: "What your AI tools noted about the projects in the folders you ticked.", bytes: notes.files.values.reduce(0) { $0 + $1.count }), at: 4)
+        } else if NotesPlaces.hasSome(in: outDirectory) {
+            items.append(BackupItem(title: "Notes", detail: "in \(NotesPlaces.folderName)/ on this Mac", why: "They stay here until you tick a folder above.", isSaved: false))
+        }
+        return BackupBundle(graphID: graphID, files: files, items: items, projects: projects, decisions: rules + kept.lines.count, untold: untold,
+                            notesLeftOut: notes.leftOut, notesRows: NotesBackup.folders(for: ticked, owners: owners, data: outDirectory))
     }
 
     static func notMoved(_ folder: URL) -> String {
@@ -316,7 +339,7 @@ enum BackupContents {
     }
 
     /// `projects` is nil when there's only one graph. No date: git records when each backup was made.
-    private static func readmeText(plan: GraphPlan, projects: [String]?) -> String {
+    private static func readmeText(plan: GraphPlan, projects: [String]?, hasNotes: Bool) -> String {
         var text = """
         # \(plan.name)
 
@@ -327,7 +350,7 @@ enum BackupContents {
         - `\(FolderFile.fileName)`: what each main folder is for, and where each project goes.
         - `\(GraphPlans.fileName)`: which folders go together, and where each graph is backed up.
         - `\(rulesName)`: what was hidden, rejected or kept, one decision on each line.\(projects == nil ? " Undoing one adds a line." : "")
-        - `\(LeftOut.fileName)`: what's left out of the index.
+        - `\(LeftOut.fileName)`: what's left out of the index.\(hasNotes ? "\n- `\(NotesPlaces.folderName)/`: what your AI tools noted about these projects. `\(NotesPlaces.fileName)` says which folder is whose." : "")
 
         ## Restore
 
@@ -366,6 +389,8 @@ struct DecisionOwners {
     private let groups: Set<String>
     /// The one project of a map of a single repo, where paths start in the repo.
     private let repo: String?
+    /// Where the projects are, or empty when that wasn't said.
+    private let projectsRoot: String
     let entries: [CurationEntry]
     /// Less the ones that were undone. Those aren't decisions any more, and after a folder moves they
     /// still have its old name, when nothing says whose that was.
@@ -378,7 +403,7 @@ struct DecisionOwners {
 
     /// `root` is where the projects are, to look for those names in them.
     init(arrangement: Arrangement, map: FolderMap?, plans saved: [GraphPlan]?, leftOut: LeftOut = LeftOut(lines: []), rules: String = "", repo: String? = nil, root: String? = nil) {
-        (self.arrangement, self.map, list, self.repo) = (arrangement, map, leftOut, repo)
+        (self.arrangement, self.map, list, self.repo, projectsRoot) = (arrangement, map, leftOut, repo, root ?? "")
         plans = saved.flatMap { $0.count > 1 ? $0 : nil } ?? arrangement.graphs
         let labels = arrangement.labels + (map?.folders ?? [])
         groups = Set(labels.filter(\.holdsProjects).map(\.path))
@@ -585,7 +610,56 @@ struct DecisionOwners {
     func plan(_ plan: GraphPlan) -> GraphPlan {
         guard var saved = plans.first(where: { $0.id == plan.id }) else { return plan }
         saved.areaIDs.removeAll { self.graph(ofProject: $0) != plan.id }
+        saved.backup.notesFrom.removeAll { $0 != NotesBackup.general && self.graph(ofProject: $0) != plan.id }
         return saved
+    }
+
+    // MARK: Notes
+
+    /// The main folder or area whose tick a project's notes go by in a graph's backup. Nil when the
+    /// project isn't in that graph, or nobody has labelled its folder. It's a stray when it's in a work
+    /// or client folder and was put somewhere else: its notes can still be the job's or the client's.
+    func notesPlace(of project: String, in graph: String) -> (folder: String, isStray: Bool)? {
+        let main = ProjectPlaces.mainFolder(of: project), place = map?.placement[project], folder = place?.areaID ?? place?.leftOutFrom ?? main
+        guard !project.isEmpty, purpose(of: folder) != nil, !isSplit || self.graph(ofProject: project) == graph else { return nil }
+        return (folder, folder != main && purpose(of: main)?.isShared == true)
+    }
+
+    func folderName(_ folder: String) -> String { map?.arrangedAreas.first { $0.id == folder }?.name ?? folder }
+
+    private func purpose(of folder: String) -> FolderPurpose? {
+        map?.label(folder)?.purpose ?? map?.arrangedAreas.first { $0.id == folder }?.purpose
+    }
+
+    /// Finds the projects and main folders of every other graph, and of none, in a note's text. Nil with one
+    /// graph, which has no others. Notes have whole paths in them, and often only a project's name.
+    /// `also` is projects that may not be on this Mac any more.
+    func namesOfOthers(than graph: String, also: [String]) -> NSRegularExpression? {
+        guard isSplit else { return nil }
+        func last(_ name: String) -> String { (name as NSString).lastPathComponent }
+        let known = names.values.reduce(into: Set(also.filter { !$0.isEmpty })) { $0.formUnion($1) }
+        let own = known.filter { self.graph(ofProject: $0) == graph }, ownNames = Set(own.map { last($0).lowercased() })
+        let root = (projectsRoot as NSString).lastPathComponent
+        var parts: [String] = []
+        for name in known.subtracting(own).sorted() {
+            let plain = NSRegularExpression.escapedPattern(for: name), isMain = !name.contains("/")
+            if isMain {
+                // An ordinary word until a slash follows it, or the projects folder comes before it.
+                parts.append("(?<![/.-])\(plain)/")
+                if !root.isEmpty { parts.append("\(NSRegularExpression.escapedPattern(for: root))/\(plain)(?![\\w-])") }
+            } else {
+                // Also as Claude Code writes a path in its own folder's name.
+                parts += ["\(plain)(?![\\w-])", "\(NSRegularExpression.escapedPattern(for: ClaudeNotes.folderName(for: name)))(?!\\w)"]
+            }
+            let word = last(name)
+            guard !groups.contains(name), !ownNames.contains(word.lowercased()) else { continue }
+            // `shop` is a word like any other. `shop-portal` isn't, and any name can be a client's.
+            let isClient = [ProjectPlaces.mainFolder(of: name), map?.placement[name]?.areaID].contains { $0.flatMap(purpose) == .client }
+            if isClient || word.contains(where: { !$0.isLetter }) || word.dropFirst().contains(where: \.isUppercase) {
+                parts.append(NSRegularExpression.escapedPattern(for: word).replacingOccurrences(of: "[-_ ]", with: isClient ? "[-_ ]?" : "$0", options: .regularExpression) + "(?![\\w-])")
+            }
+        }
+        return parts.isEmpty ? nil : try? NSRegularExpression(pattern: "(?<![\\w])(?:\(parts.joined(separator: "|")))", options: .caseInsensitive)
     }
 
     /// Whether a note names a project or a main folder of another graph, as "Duplicate of work/shop" does.
@@ -643,21 +717,32 @@ extension GraphPlans {
     /// graph though nobody has put it there.
     static func updating(_ saved: [GraphPlan]?, with shown: [GraphPlan]) -> [GraphPlan] {
         guard let saved, !saved.isEmpty else { return shown }
-        return saved.map { old in
+        return ownTicks(saved.map { old in
             var new = old
             if let backup = shown.first(where: { $0.id == old.id })?.backup { new.backup = backup }
             return new
-        } + shown.filter { new in !saved.contains { $0.id == new.id } }
+        } + shown.filter { new in !saved.contains { $0.id == new.id } })
+    }
+
+    /// With only the ticks for notes of folders that are in the graph, so that one that leaves and comes
+    /// back isn't ticked. With one graph, every folder is in it.
+    private static func ownTicks(_ graphs: [GraphPlan]) -> [GraphPlan] {
+        guard graphs.count > 1 else { return graphs }
+        return graphs.map { graph in
+            var graph = graph
+            graph.backup.notesFrom.removeAll { $0 != NotesBackup.general && !graph.areaIDs.contains($0) }
+            return graph
+        }
     }
 
     /// Puts main folders in a graph, so that what's decided about them goes in its backup.
     static func placing(_ folders: [String], in graphID: String, _ saved: [GraphPlan]) -> [GraphPlan] {
-        saved.map { graph in
+        ownTicks(saved.map { graph in
             var graph = graph
             graph.areaIDs.removeAll(where: folders.contains)
             if graph.id == graphID { graph.areaIDs += folders }
             return graph
-        }
+        })
     }
 
     /// The graphs to save after a change in Arrange, where `shown` is what it opened with. Each main
@@ -667,7 +752,7 @@ extension GraphPlans {
     /// that were removed, and `joined` is for when all graphs were made one.
     static func saving(_ draft: [GraphPlan], shown: [GraphPlan], saved: [GraphPlan]?, gone: Set<String> = [], joined: Bool = false) -> [GraphPlan] {
         // With one graph, there's nowhere else for a folder to go.
-        guard let saved, saved.count > 1 else { return draft }
+        guard let saved, saved.count > 1 else { return ownTicks(draft) }
         func graph(_ folder: String, in graphs: [GraphPlan]) -> String? { graphs.first { $0.areaIDs.contains(folder) }?.id }
         var result = draft
         if joined {
@@ -703,7 +788,7 @@ extension GraphPlans {
             guard result.count > 1, result[index].name == defaultName, let old = saved.first(where: { $0.id == result[index].id }) else { continue }
             result[index].name = old.name
         }
-        return uniquelyNamed(saved.compactMap { old in result.first { $0.id == old.id } } + result.filter { new in !saved.contains { $0.id == new.id } })
+        return ownTicks(uniquelyNamed(saved.compactMap { old in result.first { $0.id == old.id } } + result.filter { new in !saved.contains { $0.id == new.id } }))
     }
 
     /// The graphs of a file from before 0.12 with every main folder in them. It listed only the first of
@@ -1093,7 +1178,8 @@ enum BackupDiff {
         }
         func group(_ path: String) -> String {
             for folder in ["graph/", "cache/semantic/"] where path.hasPrefix(folder) { return folder }
-            return path
+            let parts = path.split(separator: "/")
+            return parts.count > 2 && parts[0] == NotesPlaces.folderName ? "\(parts[0])/\(parts[1])/" : path
         }
         var counts: [String: (added: Int, changed: Int, removed: Int, bytes: Int)] = [:]
         for (path, data) in bundle.files {
@@ -1112,6 +1198,11 @@ enum BackupDiff {
         let size = { (bytes: Int) in ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
         return counts.sorted { $0.key < $1.key }.compactMap { path, entry in
             guard entry.added + entry.changed + entry.removed > 0 else { return nil }
+            // A project's notes can come and go at once.
+            if path.hasPrefix(NotesPlaces.folderName + "/"), path.hasSuffix("/"), entry.added + entry.changed > 0 {
+                let parts = [(entry.added, "new"), (entry.changed, "changed"), (entry.removed, "no longer saved")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+                return Line(status: entry.added > 0 ? "A" : "M", path: path, detail: parts.joined(separator: ", ") + " · " + size(entry.bytes))
+            }
             if entry.removed > 0 {
                 let files = path.hasSuffix("/") ? counted(entry.removed, "file") + ", no" : "No"
                 return Line(status: "D", path: path, detail: files + " longer saved. The repo's history keeps \(entry.removed == 1 ? "it" : "them").")

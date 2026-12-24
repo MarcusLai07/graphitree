@@ -4,7 +4,7 @@ import Foundation
 // from where it runs, which fit its words, and what a tool can save. Called from main.swift.
 
 /// A made-up home with notes kept in Graphitree for some projects, in two separate graphs.
-private final class KeptNotes {
+final class KeptNotes {
     let made: MadeUpNotes
     var trashed: [String: String] = [:]
 
@@ -180,37 +180,14 @@ private func notesVisibleRandomChecks() throws {
     let made = try MadeUpNotes(), mains = ["work", "jobs", "home", "side"]
     let projects = mains.flatMap { ["\($0)/a", "\($0)/b"] }
     for project in projects { try made.project(project) }
-    let purposes: [FolderPurpose] = [.work, .client, .personal]
     var seen = 0, hidden = 0, faults: [String] = []
     for number in 0..<500 {
         var dice = Dice(state: UInt64(number) &+ 41)
-        var map = FolderMap(), plans = (0..<(1 + Int(dice.next() % 3))).map { GraphPlan(id: "g\($0)", name: "G\($0)", areaIDs: [], isHome: $0 == 0) }
-        // The truth, as it's made up: each folder's purpose and graph, and where each project was put.
-        var purpose: [String: FolderPurpose] = [:], graph: [String: Int] = [:], isOff = Set<String>(), put: [String: String] = [:], left = Set<String>()
-        for main in mains where main == "home" || dice.chance(80) {
-            purpose[main] = dice.pick(purposes)
-            if dice.chance(12) { isOff.insert(main) }
-            map.folders.append(FolderLabel(path: main, purpose: purpose[main]!, holdsProjects: true, isIncluded: !isOff.contains(main)))
-        }
-        if dice.chance(30) {
-            purpose["area-1"] = dice.pick(purposes)
-            map.arrangedAreas = [ArrangedArea(id: "area-1", name: "Area", purpose: purpose["area-1"]!)]
-        }
-        for folder in purpose.keys.sorted() where dice.chance(85) {
-            graph[folder] = Int(dice.next() % UInt64(plans.count))
-            plans[graph[folder]!].areaIDs.append(folder)
-        }
-        for project in projects where dice.chance(20) && purpose[ProjectPlaces.mainFolder(of: project)] != nil {
-            let target = dice.pick(purpose.keys.sorted())
-            if dice.chance(25) { left.insert(project) } else { put[project] = target }
-            map.placement[project] = left.contains(project) ? .leftOut(reason: "Old", from: target) : .area(target)
-        }
-        // A graph with nothing in it isn't kept.
-        plans.removeAll { $0.areaIDs.isEmpty }
+        let said = MadeUpSay(mains: mains, projects: projects, &dice), plans = said.plans, purpose = said.purpose, graph = said.graph
+        let (put, left, isOff) = (said.put, Set(said.left.keys), said.isOff)
         var record = NotesPlaces()
         for project in projects + [""] where dice.chance(75) { record.places[record.newFolder(for: project)] = .init(project: project) }
-        try FolderFile.save(map, to: made.data)
-        try GraphPlans.save(plans, to: made.data)
+        try said.save(to: made.data)
         try record.save(to: made.data)
 
         let reading = try NotesReading(source: GraphSource(outDirectory: made.data), home: made.home)
@@ -303,4 +280,45 @@ func notesSaveChecks() throws {
     expectEqual(listed.sorted(), all.sorted(), "save: each with one line, also the ones that had lost theirs")
 
     check(!MCPServer.toolList.contains { ($0["name"] as? String)?.contains("save") == true } && MCPServer(tools: tools).call("save_note", ["name": "x"]).1, "save: over MCP there's no way to save")
+}
+
+/// What an owner might have said about their folders, made up from a seed: the truth that the rules
+/// about notes are held against, and the same as Graphitree saves it.
+struct MadeUpSay {
+    /// By main folder, or area made in Arrange.
+    var purpose: [String: FolderPurpose] = [:], graph: [String: Int] = [:]
+    var isOff = Set<String>()
+    /// The projects put somewhere else, and the ones left out with where they were.
+    var put: [String: String] = [:], left: [String: String] = [:]
+    var map = FolderMap(), plans: [GraphPlan]
+
+    init(mains: [String], projects: [String], _ dice: inout Dice) {
+        plans = (0..<(1 + Int(dice.next() % 3))).map { GraphPlan(id: "g\($0)", name: "G\($0)", areaIDs: [], isHome: $0 == 0) }
+        let purposes: [FolderPurpose] = [.work, .client, .personal]
+        for main in mains where main == "home" || dice.chance(80) {
+            purpose[main] = dice.pick(purposes)
+            if dice.chance(12) { isOff.insert(main) }
+            map.folders.append(FolderLabel(path: main, purpose: purpose[main]!, holdsProjects: true, isIncluded: !isOff.contains(main)))
+        }
+        if dice.chance(30) {
+            purpose["area-1"] = dice.pick(purposes)
+            map.arrangedAreas = [ArrangedArea(id: "area-1", name: "Area", purpose: purpose["area-1"]!)]
+        }
+        for folder in purpose.keys.sorted() where dice.chance(85) {
+            graph[folder] = Int(dice.next() % UInt64(plans.count))
+            plans[graph[folder]!].areaIDs.append(folder)
+        }
+        for project in projects where dice.chance(20) && purpose[ProjectPlaces.mainFolder(of: project)] != nil {
+            let target = dice.pick(purpose.keys.sorted())
+            if dice.chance(25) { left[project] = target } else { put[project] = target }
+            map.placement[project] = left[project] == nil ? .area(target) : .leftOut(reason: "Old", from: target)
+        }
+        // A graph with nothing in it isn't kept.
+        plans.removeAll { $0.areaIDs.isEmpty }
+    }
+
+    func save(to data: URL) throws {
+        try FolderFile.save(map, to: data)
+        try GraphPlans.save(plans, to: data)
+    }
 }
