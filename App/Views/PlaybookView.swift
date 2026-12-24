@@ -1307,7 +1307,6 @@ struct PlaybookView: View {
                     }
                 } else {
                     HStack(spacing: 8) {
-                        Image(systemName: "lock.fill").foregroundStyle(Palette.jade)
                         Text(Self.place(backup.remote)).font(.callout.monospaced())
                         Spacer()
                         if isBackingUp {

@@ -357,9 +357,8 @@ enum PlaybookBackup {
             throw PlaybookError(message: "\(account ?? "This account") can't see \(remote) on GitHub, so nothing was pushed.")
         }
         let mirror = mirror ?? Self.mirror(for: remote)
-        let existed = FileManager.default.fileExists(atPath: mirror.appendingPathComponent(".git").path)
         let git = try GitMirror(directory: mirror, remote: remote, login: account)
-        try git.prepare()
+        let existed = try !git.prepare()
         let synced = syncedCommit(in: mirror, existed: existed, git: git)
         // Takes in anything pushed from another Mac first. History is never rewritten.
         try git.catchUp()
@@ -388,9 +387,8 @@ enum PlaybookBackup {
     /// The caller saves it as this Mac's playbook, then calls `markSynced`.
     static func takeRemoteCopy(remote: String, account: String?, mirror: URL? = nil) throws -> (playbook: Playbook, commit: String) {
         let mirror = mirror ?? Self.mirror(for: remote)
-        let existed = FileManager.default.fileExists(atPath: mirror.appendingPathComponent(".git").path)
         let git = try GitMirror(directory: mirror, remote: remote, login: account)
-        try git.prepare()
+        let existed = try !git.prepare()
         _ = syncedCommit(in: mirror, existed: existed, git: git)
         try git.fetch(remote)
         guard let head = git.commitID("refs/remotes/origin/main"), let theirs = playbook(at: "refs/remotes/origin/main", git: git), !theirs.isEmpty else {
@@ -447,8 +445,8 @@ enum PlaybookBackup {
         return theirs.isEmpty ? nil : theirs
     }
 
-    /// Which of the names at the top of a commit a playbook's backup didn't put there: all of them
-    /// when it isn't one. One from before the mark still reads as a playbook.
+    /// Which of a commit's files a playbook's backup didn't write: all of them when it isn't one.
+    /// One from before the mark still reads as a playbook.
     private static func others(_ names: [String], at commit: String, git: GitMirror) -> [String] {
         let isBackup = git.text(of: PlaybookFile.markdownName, at: commit)?.contains(PlaybookFile.mark) == true || playbook(at: commit, git: git)?.isEmpty == false
         return isBackup ? names.filter { !files.contains($0) } : names

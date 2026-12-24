@@ -542,6 +542,15 @@ func backupTargetChecks() throws {
     try makeAgain(ours)
     check(backUpBook(to: ours, mirror: "ours") == nil, "and it goes on once it's empty again")
 
+    // jane/work-kb and jane-work/kb share a folder here, because of how it's named.
+    let mineFirst = try repo("mine-first"), theirsNext = try repo("theirs-next")
+    func commits(_ bare: URL) throws -> String { try abGit(["--git-dir", bare.path, "rev-list", "--count", "main"], in: place).output.trimmingCharacters(in: .whitespacesAndNewlines) }
+    check(backUpBook(to: mineFirst, mirror: "shared") == nil, "a playbook is backed up")
+    try PlaybookFile.save(Playbook(libraries: [PlaybookLibrary(name: "Zod")]), to: book)
+    check(backUpBook(to: theirsNext, mirror: "shared") == nil, "and another, whose repo shares the folder on this Mac")
+    expectEqual([try commits(mineFirst), try commits(theirsNext)], ["1", "1"], "without one's history going to the other")
+    check(backUpBook(to: mineFirst, mirror: "shared")?.remoteCopy != nil, "and what's in a repo this folder wasn't for counts as not seen here")
+
     // MARK: Who can see it
 
     // Without an answer made up here, only a repo on this Mac needs no asking.
@@ -559,8 +568,11 @@ func backupTargetChecks() throws {
     check(backUpBook(to: ours, mirror: "ours", look: answers(.onlyOwner)) == nil, "a private one gets it")
     let oursAfter = try state(ours)
     check(oursAfter != oursBefore, "with the change")
-    expectEqual(BackupRemote.visibility("private\n"), .onlyOwner, "GitHub's word for a private repo is read")
-    for word in ["public\n", "internal\n", "null\n", ""] { expectEqual(BackupRemote.visibility(word), .everyone, "\(word.debugDescription) doesn't count as private") }
+    func seen(_ answer: String) throws -> BackupRemote.Visibility { try BackupRemote.visibility(answer, of: "home-me", name: "kb") }
+    expectEqual(try seen("private Home-Me\n"), .onlyOwner, "GitHub's word for a private repo is read")
+    for word in ["public home-me\n", "internal home-me\n", "null null\n", ""] { expectEqual(try seen(word), .everyone, "\(word.debugDescription) doesn't count as private") }
+    check(problem { _ = try seen("private big-shop\n") }?.contains("belongs to big-shop now") == true, "nor does one that moved to an organization, whose members may see it")
+    check(problem { _ = try seen("private\n") } != nil, "nor one GitHub doesn't name the owner of")
     expectEqual(BackupRemote.repo(at: "https://github.com/home-me/my.kb.git").map { [$0.login, $0.name] }, ["home-me", "my.kb"], "a repo is told from its address")
     for address in ["https://example.com/home-me/kb.git", "https://github.com/home-me", "git@github.com:home-me/kb.git"] { check(BackupRemote.repo(at: address) == nil, "and \(address) isn't one GitHub can be asked about") }
 
@@ -595,10 +607,15 @@ func backupTargetChecks() throws {
     let stop = backUpGraph("mixed", to: mixed)?.message ?? "nothing"
     check(stop.contains("other files: index.html."), "files added next to a graph's backup stop it, and only they are named: \(stop)")
     expectEqual(try state(mixed), mixedBefore, "so they stay")
-    let old = ["README.md": mark, "graph/_index.json": "{}", "manifest.json": "{}", ".graphify_labels.json": "{}", ".graphify_labels.json.sig": "", "cache/semantic/a.json": "{}", "AGENT_GUIDE.md": "", "PLAYBOOK.md": "", "playbook.json": "{}", "graph.html": "", "GRAPH_REPORT.md": "", "join_graph.py": "", "graphs.json": "{}", "folders.json": "{}", "curation.jsonl": ""]
+    let old = ["README.md": mark, "graph/_index.json": "{}", "graph/shop.json": "{}", "manifest.json": "{}", ".graphify_labels.json": "{}", ".graphify_labels.json.sig": "", "cache/semantic/a.json": "{}", "AGENT_GUIDE.md": "", "PLAYBOOK.md": "", "playbook.json": "{}", "graph.html": "", "GRAPH_REPORT.md": "", "join_graph.py": "", "graphs.json": "{}", "folders.json": "{}", "curation.jsonl": ""]
     let oldRepo = try repo("old", old), edited = try repo("edited", ["README.md": "My notes", "curation.jsonl": "", "graphs.json": "{}"])
+    let oldNotes = try repo("old-notes", old.merging(["graph/my-notes.md": "", "cache/photos/a.jpg": ""]) { $1 })
     check(backUpGraph("old", to: oldRepo) == nil, "a backup from before 0.12 is still one, with all it held")
-    check(backUpGraph("edited", to: edited) == nil, "and so is one whose README was rewritten")
+    check(backUpGraph("old-notes", to: oldNotes)?.message.contains("other files: cache/photos/a.jpg, graph/my-notes.md.") == true, "but not what someone put in its folders")
+    check(backUpGraph("edited", to: edited)?.message.contains("other files: README.md.") == true, "nor a README someone wrote over the backup's")
+    let first = try repo("first"), second = try repo("second")
+    check(backUpGraph("shared", to: first) == nil && backUpGraph("shared", to: second, note: "Another") == nil, "two graphs' repos can share a folder on this Mac too")
+    expectEqual([try commits(first), try commits(second)], ["1", "1"], "without one's history going to the other")
     let again = try repo("again")
     check(backUpGraph("again", to: again) == nil, "a graph is backed up")
     let againFiles = try state(again).map { String($0.split(separator: " ").last ?? "") }

@@ -639,6 +639,8 @@ struct BackupView: View {
                         continuation.resume(returning: (found, exists && BackupRemote.holdsOthersFiles(login: login, repo: repo) == true))
                     }
                 }
+                // The repo's name can be edited meanwhile, and this answer isn't about the new one.
+                guard self.arrangement?.graphs.first(where: { $0.id == graph.id })?.backup == graph.backup else { continue }
                 visibility[graph.id] = found
                 if others { holdsOthersFiles.insert(graph.id) } else { holdsOthersFiles.remove(graph.id) }
             }

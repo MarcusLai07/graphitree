@@ -45,7 +45,16 @@ struct GitMirror {
         let fileManager = FileManager.default
         let parent = directory.deletingLastPathComponent()
         try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
-        let isNew = !fileManager.fileExists(atPath: directory.appendingPathComponent(".git").path)
+        var isNew = !fileManager.fileExists(atPath: directory.appendingPathComponent(".git").path)
+        // Two repos can get the same folder, as jane/work-kb and jane-work/kb do. The other one's
+        // copy goes, because its history would be pushed to this one.
+        if !isNew, let remote {
+            let origin = try git(["config", "--get", "remote.origin.url"], allowFailure: true).output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !origin.isEmpty, origin != remote {
+                try fileManager.removeItem(at: directory)
+                isNew = true
+            }
+        }
         if isNew {
             let heads = try remote.map { try git(["ls-remote", "--heads", $0], in: parent, timeout: 60, allowFailure: true) }
             if let remote, let heads, heads.status == 0, !heads.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -93,16 +102,15 @@ struct GitMirror {
     }
 
     /// Stops when the repo holds files that aren't a backup's, because a backup replaces everything
-    /// in it. `others` picks those out of what's at the top of a commit. A copy made just now goes
-    /// again.
-    func stopAtOthersFiles(madeNow: Bool, others: (_ names: [String], _ commit: String) -> [String]) throws {
+    /// in it. `others` picks those out of a commit's files. A copy made just now goes again.
+    func stopAtOthersFiles(madeNow: Bool, others: (_ files: [String], _ commit: String) -> [String]) throws {
         var commits = commitID("HEAD").map { [$0] } ?? []
         // With no main there, what the repo holds is on another branch, such as master.
         if remote != nil, commitID("refs/remotes/origin/main") == nil {
             commits += try git(["for-each-ref", "--format=%(objectname)", "refs/remotes/origin"]).output.split(separator: "\n").map(String.init)
         }
         for commit in commits {
-            let names = others(try git(["ls-tree", "--name-only", "-z", commit]).output.split(separator: "\0").map(String.init), commit)
+            let names = others(try git(["ls-tree", "-r", "--name-only", "-z", commit]).output.split(separator: "\0").map(String.init), commit)
             guard !names.isEmpty else { continue }
             if madeNow { try? FileManager.default.removeItem(at: directory) }
             let more = names.count > 3 ? " and \(names.count - 3) more" : ""
@@ -206,13 +214,13 @@ enum BackupContents {
     /// What every backup had before 0.12, when it held the graph as well.
     static let oldGraphFile = "graph/_index.json"
 
-    /// Which of the names at the top of a repo a graph's backup didn't put there: all of them when
-    /// it isn't a backup, and in one, what someone added. `text` reads a file in it.
-    static func others(_ names: [String], text: (String) -> String?) -> [String] {
-        let isOld = names.contains("graph") && text(oldGraphFile) != nil
-        // The README can have been rewritten. Nothing else has a file of cleanup decisions.
-        guard isOld || names.contains(rulesName) || text(readmeName)?.contains(mark) == true else { return names }
-        return names.filter { !fileNames.contains($0) && !(isOld && OldGraph.backupNames.contains($0)) }
+    /// Which of a repo's files a graph's backup didn't write: all of them when it isn't a backup,
+    /// and in one, what someone added, or a README they wrote over its own. `text` reads a file. The
+    /// names at the top will do, but then what's inside a backup's own folders goes unseen.
+    static func others(_ files: [String], text: (String) -> String?) -> [String] {
+        let isOld = files.contains { $0.hasPrefix("graph") } && text(oldGraphFile) != nil, isMarked = text(readmeName)?.contains(mark) == true
+        guard isOld || isMarked || files.contains(rulesName) else { return files }
+        return files.filter { $0 == readmeName ? !isMarked : !fileNames.contains($0) && !(isOld && OldGraph.isInBackup($0)) }
     }
 
     /// Builds one graph's backup: what the person decided about it, and nothing that can be made
@@ -835,7 +843,7 @@ enum BackupRunner {
             let mirror = try GitMirror(directory: BackupStore.mirror(for: plan, graph: graph, in: store), remote: remote, login: plan.login)
             let madeNow = try mirror.prepare()
             try mirror.catchUp()
-            try mirror.stopAtOthersFiles(madeNow: madeNow) { names, commit in BackupContents.others(names) { mirror.text(of: $0, at: commit) } }
+            try mirror.stopAtOthersFiles(madeNow: madeNow) { files, commit in BackupContents.others(files) { mirror.text(of: $0, at: commit) } }
             try mirror.replaceContents(with: bundle.files)
             log("Wrote \(bundle.files.count.formatted()) files (\(ByteCountFormatter.string(fromByteCount: Int64(bundle.savedBytes), countStyle: .file)))")
             let commit = try mirror.commit(message: message, identity: identity)
@@ -857,7 +865,8 @@ enum BackupRunner {
 
 /// Asking GitHub about a backup repo, as the account that owns it.
 enum BackupRemote {
-    /// Who can see a repo, or that there isn't one by that name.
+    /// Who can see a repo, or that there isn't one by that name. `onlyOwner` takes in the people the
+    /// owner invited to it.
     enum Visibility: Equatable, Sendable { case missing, onlyOwner, everyone }
 
     /// Who can see the repo at an address. The checks answer for GitHub.
@@ -879,16 +888,23 @@ enum BackupRemote {
         guard let repo = repo(at: remote) else { throw PlaybookError(message: "\(remote) isn't a GitHub address, so whether it's private can't be checked. Nothing was pushed.") }
         guard let gh = PlaybookBackup.gh() else { throw PlaybookError(message: "The GitHub command (gh) isn't installed. Install it from cli.github.com and sign in.") }
         let token = try PlaybookBackup.token(for: account)
-        let result = try ProcessRunner.run(gh, ["api", "repos/\(repo.login)/\(repo.name)", "--jq", ".visibility"], environment: ["GH_TOKEN": token], timeout: 30)
-        if result.status == 0 { return visibility(result.output) }
+        let result = try ProcessRunner.run(gh, ["api", "repos/\(repo.login)/\(repo.name)", "--jq", "\"\\(.visibility) \\(.owner.login)\""], environment: ["GH_TOKEN": token], timeout: 30)
+        if result.status == 0 { return try visibility(result.output, of: repo.login, name: repo.name) }
         let text = result.errors + result.output
         if text.contains("404") || text.contains("Not Found") { return .missing }
         throw PlaybookError(message: "Couldn't ask GitHub about \(repo.login)/\(repo.name): \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
     }
 
-    /// GitHub's word for who sees a repo. Only a plain "private" counts as that.
-    static func visibility(_ answer: String) -> Visibility {
-        answer.trimmingCharacters(in: .whitespacesAndNewlines) == "private" ? .onlyOwner : .everyone
+    /// GitHub's words for who sees a repo and whose it is, such as "private jane". Only a plain
+    /// "private" counts as that. GitHub also answers for a repo that has moved, and an
+    /// organization's members may see theirs, so one with another owner is an error.
+    static func visibility(_ answer: String, of login: String, name: String) throws -> Visibility {
+        let words = answer.split(whereSeparator: \.isWhitespace)
+        guard words.first == "private" else { return .everyone }
+        guard words.count == 2, words[1].lowercased() == login.lowercased() else {
+            throw PlaybookError(message: "\(login)/\(name) belongs to \(words.count == 2 ? String(words[1]) : "someone else") now, so others may see it. Nothing was pushed. Pick another repo name.")
+        }
+        return .onlyOwner
     }
 
     /// The account and name in an address Graphitree writes, `https://github.com/<account>/<name>.git`.
@@ -913,7 +929,7 @@ enum BackupRemote {
             if result.map({ ($0.errors + $0.output).contains("404") }) != true { isUnanswered = true }
             return nil
         }
-        let names = read("", ["--jq", ".[].name"])?.split(separator: "\n").map(String.init) ?? []
+        guard let names = read("", ["--jq", ".[].name"])?.split(separator: "\n").map(String.init) else { return isUnanswered ? nil : false }
         let others = BackupContents.others(names) { read("/" + $0, ["-H", "Accept: application/vnd.github.raw+json"]) }
         return isUnanswered ? nil : !others.isEmpty
     }
