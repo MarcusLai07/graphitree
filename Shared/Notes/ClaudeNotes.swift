@@ -21,8 +21,11 @@ enum ClaudeNotes {
         /// Where the notes are.
         let folder: URL
         let place: Place
-        /// Whether the path is still there. When it isn't, the project is only where it went.
+        /// Whether the path is the project's, and always was as far as anyone knows. When it isn't, the
+        /// notes can be another repo's that was there.
         var isHere = false
+        /// The path under the projects folder. One that's gone is as Claude wrote it.
+        var path = ""
         /// Every file in it, by its path from there, the index included.
         var files: [String]
 
@@ -48,26 +51,26 @@ enum ClaudeNotes {
     static func folders(root: String, home: String, map: FolderMap?, moves: [FolderMove] = []) -> [Folder] {
         let base = projectsFolder(home: home)
         let rootNames = names(of: root), homeNames = names(of: home)
-        let groups = map.map(\.groups).flatMap { $0.isEmpty ? nil : $0 } ?? SourcePath.defaultGroups
+        let groups = ProjectScheme.groups(root: root, map: map)
         var projects: [String]?
         return subfolders(of: base.path).compactMap { name in
             let folder = base.appendingPathComponent(name).appendingPathComponent("memory", isDirectory: true)
             let files = files(in: folder)
             // An index can hold words of its own, without any notes.
             guard !files.isEmpty, files != [NotesIndex.fileName] || !NotesIndex.read(in: folder).text.allSatisfy(\.isWhitespace) else { return nil }
-            func found(_ place: Place, isHere: Bool = false) -> Folder { Folder(name: name, folder: folder, place: place, isHere: isHere, files: files) }
+            func found(_ place: Place, isHere: Bool = false, path: String = "") -> Folder { Folder(name: name, folder: folder, place: place, isHere: isHere, path: path, files: files) }
             if rootNames.contains(name) || homeNames.contains(name) { return found(.general, isHere: true) }
             guard let rest = after(rootNames, in: name) else {
                 return found(.outside(after(homeNames, in: name).map { "~/" + $0 } ?? name))
             }
             let now = resolve(rest, under: root)
             guard let path = now ?? following(rest, through: moves).flatMap({ resolve($0, under: root) }) else {
-                let known = projects ?? ProjectPlaces.every(root: root, map: map).filter { WorkflowServing.mainCheckout(of: root + "/" + $0) == nil }
+                let known = projects ?? ProjectPlaces.list(root: root, groups: groups).filter { WorkflowServing.mainCheckout(of: root + "/" + $0) == nil }
                 projects = known
                 return found(.moved(from: rest, suggestion: suggestion(for: rest, among: known)))
             }
             let project = project(of: path, root: root, groups: groups)
-            return found(groups.contains(project) ? .outside(project) : .project(project), isHere: now != nil)
+            return found(groups.contains(project) ? .outside(project) : .project(project), isHere: now != nil, path: now ?? rest)
         }
     }
 

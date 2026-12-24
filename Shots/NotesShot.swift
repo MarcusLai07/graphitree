@@ -7,8 +7,8 @@ import SwiftUI
 func notesShot() -> some View {
     let now = Date.now
     func ago(_ days: Double) -> Date { now.addingTimeInterval(-days * 86_400) }
-    func waiting(_ count: Int) -> [ClaudeNotes.Folder] {
-        [ClaudeNotes.Folder(name: "-made-up", folder: URL(fileURLWithPath: "/made/up"), place: .general, files: (1...count).map { "\($0).md" })]
+    func waiting(_ count: Int, isHere: Bool = true) -> [ClaudeNotes.Folder] {
+        [ClaudeNotes.Folder(name: "-made-up", folder: URL(fileURLWithPath: "/made/up"), place: .general, isHere: isHere, path: "work-old-shop", files: (1...count).map { "\($0).md" })]
     }
     func row(_ title: String, _ state: NotesRow.State, _ count: Int, _ days: Double, sources: Int = 0) -> NotesRow {
         NotesRow(id: title, title: title, state: state, count: count, changed: ago(days), sources: sources > 0 ? waiting(sources) : [])
@@ -39,7 +39,7 @@ func notesShot() -> some View {
         note("test-database", "The checks start their own database on port 54330.", "reference"),
     ]
     var status = NotesView.Status(
-        rows: [], notes: { $0 == "shop" ? notes : [] }, projects: ["personal/stock", "personal/till", "work/menu", "work/shop"], brokenLines: [],
+        rows: [], notes: { $0 == "shop" ? notes : [] }, projects: ["personal/stock", "personal/till", "work/menu", "work/shop"], brokenLines: [], strays: [],
         unavailable: nil, problems: [], isWorking: false,
         parts: [("always", "Always do"), ("never", "Never do"), ("design", "Design taste"), ("workflow", "Working with AI"), ("other", "Anything else")],
         isInPlaybook: { $0.name == "ask-before-migrations" })
@@ -48,13 +48,17 @@ func notesShot() -> some View {
     case "empty": break
     case "problem":
         (rows[1].indexLines, rows[1].isIndexNearLimit, rows[1].unlisted, rows[1].new) = (171, true, 2, 0)
-        rows[1] = withSources(rows[1], waiting(3))
+        rows[1].sources = waiting(3, isHere: false)
         rows[0].problem = "git tracks ~/Code/work/menu/.claude/settings.local.json, so it wasn't changed."
         if let kept = rows.lastIndex(where: { if case .kept = $0.state { true } else { false } }) {
             rows[kept].holders = ["personal/till-copy"]
         }
+        let stock = rows.firstIndex { $0.title == "work/stock" }!
+        rows[stock] = row("work/stock", .unclaimed("stock", suggestion: ""), 6, 2)
+        (rows[stock].holders, rows[stock].isHolderUnlisted) = (["archive/2023/stock"], true)
         status.rows = rows
         status.brokenLines = ["work/shop", "personal/till"]
+        status.strays = ["kiln"]
         status.problems = ["The copy of ~/.claude/projects/-made-up/memory/deploy.md isn't the same as the file, so nothing was moved."]
         status.isWorking = UserDefaults.standard.bool(forKey: "notesWorking")
     case "unavailable":
@@ -65,11 +69,4 @@ func notesShot() -> some View {
     let nothing = NotesView.Actions(move: { _, _ in }, moveAll: {}, give: { _, _ in }, takeLine: { _, _ in }, putBack: { _ in }, removeOldCopies: { _ in }, delete: { _, _ in }, open: { _ in },
                                     showInFinder: { _ in }, fixLines: {}, addMissingLines: { _ in }, addToPlaybook: { _, _ in nil }, opened: { _ in })
     return NotesView(status: status, actions: nothing).background(Palette.panel)
-}
-
-/// The same row with notes still with Claude.
-private func withSources(_ row: NotesRow, _ sources: [ClaudeNotes.Folder]) -> NotesRow {
-    var new = NotesRow(id: row.id, title: row.title, state: row.state, count: row.count, changed: row.changed, sources: sources)
-    (new.indexLines, new.isIndexNearLimit, new.unlisted, new.new, new.hasOldCopies) = (row.indexLines, row.isIndexNearLimit, row.unlisted, row.new, row.hasOldCopies)
-    return new
 }

@@ -26,7 +26,7 @@ struct NotesRow: Equatable, Identifiable, Sendable {
     let changed: Date?
     /// Claude's folders that would move with it. A project that's kept can have some too, from
     /// another place that turned out to be its.
-    let sources: [ClaudeNotes.Folder]
+    var sources: [ClaudeNotes.Folder]
     /// How long the index is, for a project that's kept.
     var indexLines = 0
     var isIndexNearLimit = false
@@ -38,8 +38,10 @@ struct NotesRow: Equatable, Identifiable, Sendable {
     var hasOldCopies = false
     /// Why it can't move, or what's wrong with where it's kept.
     var problem: String?
-    /// The other projects whose settings lead to these notes.
+    /// The other folders whose settings lead to these notes.
     var holders: [String] = []
+    /// Whether the only one of them is no project of Graphitree's, so it can't be given them.
+    var isHolderUnlisted = false
 }
 
 /// What the Notes page shows, and its words.
@@ -49,7 +51,7 @@ enum NotesPage {
     /// Every line, in the order they're shown: the projects, the general notes, then those from
     /// folders that moved, then the ones that stay. `problem` says what's wrong with a project's
     /// settings file, by its path under the projects folder.
-    static func rows(places: NotesPlaces, folders: [ClaudeNotes.Folder], data: URL, holders: [String: [String]] = [:], problem: (String) -> String? = { _ in nil }) -> [NotesRow] {
+    static func rows(places: NotesPlaces, folders: [ClaudeNotes.Folder], data: URL, holders: [String: [String]] = [:], projects: [String] = [], problem: (String) -> String? = { _ in nil }) -> [NotesRow] {
         let waiting = places.waiting(folders)
         func title(_ project: String) -> String { project.isEmpty ? generalTitle : project }
         func project(of folder: ClaudeNotes.Folder) -> String? {
@@ -66,8 +68,8 @@ enum NotesPage {
         func count(_ folders: [ClaudeNotes.Folder]) -> Int { folders.reduce(0) { $0 + $1.notes.count } }
 
         let unclaimed = places.places.filter { $0.value.was != nil }.map { name, place -> NotesRow in
-            let notes = Note.all(in: NotesPlaces.folder(name, in: data)), here = holders[name] ?? []
-            return NotesRow(id: "kept:" + name, title: place.lastProject, state: .unclaimed(name, suggestion: here.count == 1 ? here[0] : ""), count: notes.count, changed: notes.first?.changed, sources: [], holders: here)
+            let notes = Note.all(in: NotesPlaces.folder(name, in: data)), here = holders[name] ?? [], only = here.count == 1 ? here[0] : "", isListed = projects.contains(only)
+            return NotesRow(id: "kept:" + name, title: place.lastProject, state: .unclaimed(name, suggestion: isListed ? only : ""), count: notes.count, changed: notes.first?.changed, sources: [], holders: here, isHolderUnlisted: !only.isEmpty && !isListed)
         }
         var rows = places.places.filter { $0.value.was == nil }.map { name, place -> NotesRow in
             let folder = NotesPlaces.folder(name, in: data), notes = Note.all(in: folder), index = NotesIndex.read(in: folder)
@@ -170,12 +172,24 @@ extension NotesPage {
 
     static func canMove(_ row: NotesRow) -> Bool { row.problem == nil && !row.sources.isEmpty && row.state != .outside }
 
-    /// What Move All moves: every project that can, and neither General nor a folder that moved.
+    /// What Move All moves: every project that can, and neither General nor a folder that moved. For one
+    /// that's kept, what can be another repo's waits for its own button.
     static func moveAll(_ rows: [NotesRow]) -> [NotesRow] {
-        rows.filter { row in
-            if case .moved = row.state { return false }
-            return canMove(row) && project(of: row) != ""
+        rows.compactMap { row in
+            var row = row
+            switch row.state {
+            case .moved: return nil
+            case .kept: row.sources = row.sources.filter(\.isHere)
+            case .withClaude, .unclaimed, .outside: break
+            }
+            return canMove(row) && project(of: row) != "" ? row : nil
         }
+    }
+
+    /// The places that some of a project's notes with Claude are from, where another repo can have been.
+    private static func unsure(_ row: NotesRow) -> [String] {
+        if case .moved = row.state { return [] }
+        return row.sources.filter { !$0.isHere && !$0.path.isEmpty }.map(\.path)
     }
 
     private static func waitingCount(_ row: NotesRow) -> Int { row.sources.reduce(0) { $0 + $1.notes.count } }
@@ -184,7 +198,8 @@ extension NotesPage {
     static func waiting(_ row: NotesRow) -> String? {
         guard case .kept = row.state, !row.sources.isEmpty else { return nil }
         let count = waitingCount(row)
-        return count == 0 ? "More with Claude" : "\(count) more with Claude"
+        let left = unsure(row)
+        return (count == 0 ? "More with Claude" : "\(count) more with Claude") + (left.isEmpty ? "" : ", from \(named(left))")
     }
 
     static func new(_ count: Int) -> String? { count > 0 ? "\(count) new" : nil }
@@ -234,7 +249,11 @@ extension NotesPage {
     private static func listed(_ projects: [String]) -> String {
         let short = projects.map { $0.isEmpty ? generalTitle : ($0 as NSString).lastPathComponent }
         let names = zip(projects, short).map { project, name in short.filter { $0 == name }.count > 1 ? project : name }
-        return names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        return named(names)
+    }
+
+    private static func named(_ names: [String]) -> String {
+        names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
     }
 
     // MARK: Asking first
@@ -245,7 +264,9 @@ extension NotesPage {
     static func askMove(_ row: NotesRow, to project: String) -> String {
         let count = waitingCount(row)
         let what = count == 0 ? "The index is" : count == 1 ? "1 note is" : "\(count) notes are"
-        let originals = " Claude's own copies stay until you remove them."
+        let left = unsure(row)
+        let whose = left.isEmpty ? "" : " Some were saved in \(named(left)). If another repo was there before, they can be that one's."
+        let originals = whose + " Claude's own copies stay until you remove them."
         let copied: String
         switch row.state {
         // Its line is there already.
@@ -258,10 +279,11 @@ extension NotesPage {
     }
 
     static func askMoveAll(_ rows: [NotesRow]) -> String {
-        let moving = moveAll(rows).compactMap { project(of: $0) }
+        let moving = moveAll(rows).compactMap { project(of: $0) }, left = moveAll(rows).flatMap(unsure)
         let whose = moving.count > 4 ? "\(moving.count) projects" : listed(moving)
         let general = rows.contains { canMove($0) && project(of: $0) == "" }
         return "The notes of \(whose) are copied to Graphitree's folder and compared with Claude's. Then one line in \(moving.count == 1 ? "the" : "each") repo's \(settingsFile) tells Claude to read and save them there. Claude's own copies stay until you remove them."
+            + (left.isEmpty ? "" : " Some were saved in \(named(left)). If another repo was there before, they can be that one's.")
             + (general ? " General moves with its own button." : "")
     }
 
@@ -275,18 +297,34 @@ extension NotesPage {
         let who = switch row.holders.count {
         case 0: "The repo these belonged to isn't in its place any more."
         case 1: "The settings of \(row.holders[0]) lead to these notes now."
-        default: "The settings of \(row.holders.dropLast().joined(separator: ", ")) and \(row.holders.last!) lead to these notes now."
+        default: "The settings of \(named(row.holders)) lead to these notes now."
         }
+        let unlisted = !row.isHolderUnlisted ? "" : " \(row.holders[0]) isn't one of your projects in Graphitree, so it can't be picked here. "
+            + "Label its main folder in Folders first if that has no label, or press Put Back to return them to Claude there."
         return who + " Until you say whose they are, Graphitree tells no AI tool about them and puts them in no backup."
-            + (row.holders.isEmpty ? "" : " Claude Code still reads and saves them there.")
-    }
-    static func askGive(_ row: NotesRow, to project: String) -> String {
-        let others = row.holders.filter { $0 != project }
-        let line = others.isEmpty ? "" : " The line comes out of the personal settings file of \(listed(others))."
-        return "These are \(project)'s notes from now on. AI tools there are told about them, and they go in a backup with the rest of \(ProjectPlaces.mainFolder(of: project))'s." + line
+            + (row.holders.isEmpty ? "" : " Claude Code still reads and saves them there.") + unlisted
     }
 
-    static func copy(_ project: String) -> String { "\(project) is a copy with the same settings, so Claude reads and saves these notes there too." }
+    /// `rows` are the page's, for what the project has already.
+    static func askGive(_ row: NotesRow, to project: String, among rows: [NotesRow] = []) -> String {
+        let others = row.holders.filter { $0 != project }
+        let line = others.isEmpty ? "" : " The line comes out of the personal settings file of \(listed(others))."
+        let own = switch rows.first(where: { $0.id != row.id && self.project(of: $0) == project })?.state {
+        case .kept: " They join the ones that \(project) has here."
+        case .withClaude: " The notes that Claude has for \(project) stay there, and it doesn't load them until you move them here too."
+        case .moved, .unclaimed, .outside, nil: ""
+        }
+        let copied = rows.first { if case .kept = $0.state { $0.holders.contains(project) } else { false } }
+            .map { " \(project)'s settings lead to \($0.title)'s notes now, as a copy's do, and lead to these after that." } ?? ""
+        return "These are \(project)'s notes from now on. AI tools there are told about them, and they go in a backup with the rest of \(ProjectPlaces.mainFolder(of: project))'s." + own + copied + line
+    }
+
+    static func copy(_ project: String) -> String { "\(project) has the same settings, as a copy of a repo does, so Claude reads and saves these notes there too." }
+
+    /// A folder in `notes/` that the record doesn't know.
+    static func stray(_ folder: String) -> String {
+        "Graphitree has no record of notes/\(folder), so no AI tool reads what's in it. A session that was still open after Put Back can have saved there."
+    }
 
     static func askTakeLine(_ project: String) -> String {
         "The line comes out of the \(settingsFile) of \(project), so Claude reads and saves that repo's notes in its own folder. The notes kept here stay."

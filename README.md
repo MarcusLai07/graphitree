@@ -207,7 +207,7 @@ Claude Code writes down what it learns about a project and reads it again at the
 
 - **After a move,** Claude Code reads and saves that project's notes in Graphitree, as it did before. They're plain files, so this works with Graphitree closed. Claude's old copies stay until you move them to the Trash. What a session that was still open saves at the old place comes over when you next open Graphitree or come back to it.
 - **Put Back** returns a project's notes to Claude Code with everything added since, and takes the setting out again. Graphitree's copy goes to the Trash.
-- **A project you move** in Folders takes its notes along, and so does one you rename in Finder. When you move one into another main folder in Finder, the page asks whose the notes are, because the two can be for different people. Until you answer, Graphitree tells no AI tool about them and puts them in no backup. Claude Code still reads them in the repo that has its setting.
+- **A project you move** in Folders takes its notes along, and so does one you rename in Finder. When you move one into another main folder in Finder, or somewhere that Graphitree lists no projects, the page asks whose the notes are, because the two can be for different people. Until you answer, Graphitree tells no AI tool about them and puts them in no backup. Claude Code still reads them in the repo that has its setting.
 - **A copy of a project** has that setting too, so Claude Code reads and saves the same notes there. The page names the copy and can take the setting out of it.
 - **Notes about you,** such as how you like things explained, have **Add to Playbook**, which puts a line in How You Work.
 

@@ -101,7 +101,7 @@ private func notesWordsChecks() {
     expectEqual(NotesPage.changed(nil, now: now, calendar: calendar), nil, "notes words: nothing to say without a date")
 
     func folder(_ notes: [String], _ place: ClaudeNotes.Place = .general) -> ClaudeNotes.Folder {
-        ClaudeNotes.Folder(name: "-x", folder: URL(fileURLWithPath: "/made/up"), place: place, files: notes + ["MEMORY.md"])
+        ClaudeNotes.Folder(name: "-x", folder: URL(fileURLWithPath: "/made/up"), place: place, isHere: true, files: notes + ["MEMORY.md"])
     }
     func row(_ title: String, _ state: NotesRow.State, sources: [ClaudeNotes.Folder] = [], problem: String? = nil) -> NotesRow {
         NotesRow(id: title, title: title, state: state, count: 0, changed: nil, sources: sources, problem: problem)

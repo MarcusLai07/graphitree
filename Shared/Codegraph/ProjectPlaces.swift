@@ -124,7 +124,7 @@ struct ProjectPlaces: Sendable {
 
     /// Each folder inside one that holds projects, and each other main folder, less Graphitree's own
     /// folders and copies.
-    private static func list(root: String, groups: Set<String>) -> [String] {
+    static func list(root: String, groups: Set<String>) -> [String] {
         func folders(in base: String) -> [String] {
             ((try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []).filter { name in
                 var isFolder: ObjCBool = false

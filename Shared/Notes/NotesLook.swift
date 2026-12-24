@@ -10,6 +10,8 @@ struct NotesLook: Sendable {
     /// Projects whose settings no longer lead to their notes. An empty one is the general notes.
     var brokenLines: [String] = []
     var unavailable: String?
+    /// Folders of notes that the record doesn't know, such as one a session saved in after Put Back.
+    var strays: [String] = []
 
     static func read(_ mover: NotesMover) -> NotesLook {
         let data = mover.data, root = mover.root, map = FolderFile.load(from: data), places = NotesPlaces.current(in: data, root: root)
@@ -21,13 +23,22 @@ struct NotesLook: Sendable {
             return place.settingsFolders.lazy.compactMap { NotesSetting.problem(in: place.path(of: $0, root: root, home: mover.home), for: NotesPlaces.folder(name, in: data)) }.first
         }
         let folders = ClaudeNotes.folders(root: root, home: mover.home, map: map, moves: FolderMoves.load(from: data))
+        let projects = NotesPlaces.projects(in: data).filter { WorkflowServing.mainCheckout(of: root + "/" + $0) == nil }.sorted(), unavailable = NotesMover.unavailable(data)
         return NotesLook(
-            rows: NotesPage.rows(places: places, folders: folders, data: data, holders: places.holders(in: data, root: root), problem: problem),
+            rows: NotesPage.rows(places: places, folders: folders, data: data, holders: places.holders(in: data, root: root), projects: projects, problem: problem),
             notes: Dictionary(uniqueKeysWithValues: places.places.keys.map { ($0, Note.all(in: NotesPlaces.folder($0, in: data))) }),
-            projects: ProjectPlaces.every(root: root, map: map).filter { WorkflowServing.mainCheckout(of: root + "/" + $0) == nil }.sorted(),
+            projects: projects,
             brokenLines: broken,
-            unavailable: NotesMover.unavailable(data)
+            unavailable: unavailable,
+            strays: unavailable == nil ? strays(places, data) : []
         )
+    }
+
+    private static func strays(_ places: NotesPlaces, _ data: URL) -> [String] {
+        let known = Set(places.places.keys.map { $0.lowercased() }), folder = NotesPlaces.folder(in: data)
+        return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { name in
+            !name.hasPrefix(".") && !name.hasSuffix(NotesPlaces.partial) && !known.contains(name.lowercased()) && !ClaudeNotes.files(in: folder.appendingPathComponent(name)).isEmpty
+        }.sorted()
     }
 }
 

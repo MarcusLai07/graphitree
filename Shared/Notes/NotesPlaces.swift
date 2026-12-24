@@ -9,6 +9,10 @@ struct NotesPlaces: Codable, Equatable, Sendable {
         /// Claude's folders the notes came from, by name, each with when they last did. What's saved
         /// there later isn't here yet.
         var cameFrom: [String: Date] = [:]
+        /// Those of them that the project has left since, by going to another path. Another repo can have
+        /// been there meanwhile, so nothing comes over from one by itself again. Nil for a project that
+        /// was never anywhere else: only then is what's at its path its own for sure.
+        var left: [String]?
         /// When they last came from Claude. A note that's changed here after it was changed here.
         var movedAt = Date(timeIntervalSince1970: 0)
         /// Notes changed after it are new to the owner.
@@ -34,7 +38,14 @@ struct NotesPlaces: Codable, Equatable, Sendable {
         /// them and no backup takes them.
         var was: String? { project.hasPrefix(Self.aside) ? String(project.dropFirst(Self.aside.count)) : nil }
         private static let aside = ".aside/"
-        mutating func setAside() { if was == nil { project = Self.aside + project } }
+        mutating func setAside() { if was == nil { belong(to: Self.aside + project) } }
+        /// Every change of whose they are goes through here.
+        mutating func belong(to project: String) {
+            guard project != self.project else { return }
+            self.project = project
+            left = cameFrom.keys.sorted()
+        }
+        func hasLeft(_ folder: String) -> Bool { left?.contains(folder) == true }
         /// The project it is, or was until then.
         var lastProject: String { was ?? project }
 
@@ -120,26 +131,28 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     /// place, they're nobody's until the owner says.
     func current(in data: URL, root: String) -> NotesPlaces {
         var now = self, unsure: [String] = []
+        let names = names(in: data)
         for (name, place) in places where !place.project.isEmpty {
-            if leads(place.lastProject, to: name, root: root, data: data) { now.places[name]!.project = place.lastProject } else { unsure.append(name) }
+            if leads(place.lastProject, to: name, names, root: root, data: data) { now.places[name]!.belong(to: place.lastProject) } else { unsure.append(name) }
         }
         guard !unsure.isEmpty else { return now }
-        let holders = holders(in: data, root: root), placed = FolderFile.load(from: data)?.placement ?? [:]
+        let holders = holders(in: data, root: root), projects = Self.projects(in: data), placed = FolderFile.load(from: data)?.placement ?? [:]
         for name in unsure {
             let old = places[name]!.lastProject
             guard let here = holders[name] else {
                 // It's gone, or the owner took the line out. Then they're still its, unless a repo with other notes is there.
-                if holders.values.contains(where: { $0.contains(old) }) { now.places[name]!.setAside() }
+                if Self.place(for: root + "/" + old, names, data) != nil { now.places[name]!.setAside() }
                 continue
             }
             func isRenamed(to new: String) -> Bool {
-                if old.lowercased() == new.lowercased() { return FolderMoves.realPath(root + "/" + old) == FolderMoves.realPath(root + "/" + new) }
-                return ProjectPlaces.mainFolder(of: old) == ProjectPlaces.mainFolder(of: new) && placed[old] == placed[new] && !FileManager.default.fileExists(atPath: root + "/" + old)
+                guard projects.contains(new), ProjectPlaces.mainFolder(of: old) == ProjectPlaces.mainFolder(of: new), placed[old] == placed[new] else { return false }
+                // It's still there when only the capitals changed.
+                return !FileManager.default.fileExists(atPath: root + "/" + old) || FolderMoves.realPath(root + "/" + old) == FolderMoves.realPath(root + "/" + new)
             }
             if here.contains(old) {
-                now.places[name]!.project = old
+                now.places[name]!.belong(to: old)
             } else if here.count == 1, isRenamed(to: here[0]) {
-                now.places[name]!.project = here[0]
+                now.places[name]!.belong(to: here[0])
             } else {
                 now.places[name]!.setAside()
             }
@@ -149,44 +162,100 @@ struct NotesPlaces: Codable, Equatable, Sendable {
 
     /// Whether a project is there, by exactly that name, and its settings lead to these notes. One that's
     /// a link isn't found this way, but `holders` has it.
-    private func leads(_ project: String, to name: String, root: String, data: URL) -> Bool {
+    private func leads(_ project: String, to name: String, _ names: [String: String], root: String, data: URL) -> Bool {
         let path = root + "/" + project
         // The disk takes `Shop` for `shop`.
         guard FolderMoves.realPath(path).hasSuffix("/" + project) else { return false }
-        return NotesSetting.notesFolder(in: path).map { NotesSetting.isSame($0, Self.folder(name, in: data)) } ?? false
+        return Self.place(for: path, names, data) == name
     }
+
+    /// The places by their folder's path, as `NotesSetting.plain` writes it.
+    private func names(in data: URL) -> [String: String] {
+        Dictionary(places.keys.map { (NotesSetting.plain(Self.folder($0, in: data).path), $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The place that a project's settings lead to, whoever's it is.
+    func place(ledToBy project: String, root: String, data: URL) -> String? { Self.place(for: root + "/" + project, names(in: data), data) }
+
+    /// The place that a folder's settings lead to, also by where Graphitree's folder was before it moved.
+    private static func place(for folder: String, _ names: [String: String], _ data: URL) -> String? {
+        guard let line = NotesSetting.notesFolder(in: folder) else { return nil }
+        return names[NotesSetting.plain(line)] ?? names.values.first { isLeftBehind(line, $0, data) }
+    }
+
+    /// Whether a path is where Graphitree's folder had these notes before it moved: named the same, with
+    /// nothing else of Graphitree's there.
+    static func isLeftBehind(_ path: String, _ name: String, _ data: URL) -> Bool {
+        let folder = URL(fileURLWithPath: path), before = folder.deletingLastPathComponent().deletingLastPathComponent()
+        return folder.lastPathComponent == name && Self.folder(name, in: before).path == folder.path && before.lastPathComponent == data.lastPathComponent && !DataFolder.isOne(before)
+    }
+
+    /// Every folder that Graphitree takes for a project, worktrees included.
+    static func projects(in data: URL) -> [String] { ProjectPlaces.list(in: GraphSource(outDirectory: data)) }
 
     /// Whether a project's settings lead to notes that are nobody's until the owner says.
     func isWaiting(for project: String, root: String, data: URL) -> Bool {
-        places.contains { $0.value.was != nil && leads(project, to: $0.key, root: root, data: data) }
+        let names = names(in: data)
+        return places.contains { $0.value.was != nil && leads(project, to: $0.key, names, root: root, data: data) }
     }
 
-    /// The projects whose settings lead to each folder of notes, which is where Claude loads and saves
-    /// them. More than one, once a repo was copied.
+    /// The folders whose settings lead to each place, which is where Claude loads and saves its notes.
+    /// More than one, once a repo was copied. Some may be no project of Graphitree's.
     func holders(in data: URL, root: String) -> [String: [String]] {
-        let names = Dictionary(places.keys.map { (NotesSetting.plain(Self.folder($0, in: data).path), $0) }, uniquingKeysWith: { first, _ in first })
-        guard !names.isEmpty else { return [:] }
-        return ProjectPlaces.every(root: root, map: FolderFile.load(from: data)).sorted().reduce(into: [:]) { found, project in
-            guard let name = NotesSetting.notesFolder(in: root + "/" + project).flatMap({ names[NotesSetting.plain($0)] }),
-                  WorkflowServing.mainCheckout(of: root + "/" + project) == nil else { return }
-            found[name, default: []].append(project)
+        guard !places.isEmpty else { return [:] }
+        let names = names(in: data)
+        var found: [String: [String: [String]]] = [:]
+        for folder in Self.everyFolder(root: root, data: data) {
+            let path = root + "/" + folder
+            guard let name = Self.place(for: path, names, data), WorkflowServing.mainCheckout(of: path) == nil else { continue }
+            found[name, default: [:]][FolderMoves.realPath(path), default: []].append(folder)
         }
+        // A repo with links to it is one: by the name the record has, or else by its own.
+        return found.reduce(into: [:]) { holders, entry in
+            holders[entry.key] = entry.value.map { path, folders in
+                folders.first { $0 == places[entry.key]!.lastProject } ?? folders.first { path.hasSuffix("/" + $0) } ?? folders[0]
+            }.sorted()
+        }
+    }
+
+    /// Every folder a repo can be in: four levels down, and one into a repo. It can be somewhere that
+    /// Graphitree looks for no projects, such as an archive or a main folder without a label.
+    private static func everyFolder(root: String, data: URL) -> [String] {
+        let manager = FileManager.default, groups = GraphSource(outDirectory: data).scheme.groups
+        var found: [String] = []
+        func look(in folder: String, level: Int) {
+            let base = folder.isEmpty ? root : root + "/" + folder
+            for name in ((try? manager.contentsOfDirectory(atPath: base)) ?? []).sorted() where !name.hasPrefix(".") && !FolderScan.isReserved(name) {
+                let child = folder.isEmpty ? name : folder + "/" + name, path = root + "/" + child
+                var isFolder: ObjCBool = false
+                guard manager.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else { continue }
+                if level == 1, GraphCopies.isOne(URL(fileURLWithPath: path)) { continue }
+                found.append(child)
+                // A link can lead to anything, so only a main folder that holds projects is followed.
+                let isLink = (try? manager.destinationOfSymbolicLink(atPath: path)) != nil
+                if level < 4, level == 1 && groups.contains(name) || !isLink && !FolderScan.isRepo(base) { look(in: child, level: level + 1) }
+            }
+        }
+        // The whole home folder is no folder of projects, and looking there asks for permissions.
+        guard FolderMoves.realPath(root) != FolderMoves.realPath(NSHomeDirectory()) else { return projects(in: data) }
+        look(in: "", level: 1)
+        return found
     }
 
     /// Follows a folder moved in Graphitree, with every project in it. Returns how many followed. When a
     /// repo was at the new place before, it's gone, and its notes are nobody's now.
     static func followMove(from old: String, to new: String, root: String, in data: URL) throws -> Int {
         var places = load(from: data), followed = 0
-        let before = places, holders = places.holders(in: data, root: root)
+        let before = places, holders = places.holders(in: data, root: root), names = places.names(in: data)
         for (name, place) in before.places where !place.project.isEmpty {
             let had = place.lastProject
             if had == old || had.hasPrefix(old + "/") {
                 let project = new + had.dropFirst(old.count)
                 // Their own repo can have gone somewhere else before, and this be another one.
-                guard before.leads(project, to: name, root: root, data: data) || (place.was == nil && holders[name] == nil) else { continue }
-                places.places[name]!.project = project
+                guard before.leads(project, to: name, names, root: root, data: data) || (place.was == nil && holders[name] == nil) else { continue }
+                places.places[name]!.belong(to: project)
                 followed += 1
-            } else if had == new || had.hasPrefix(new + "/"), FileManager.default.fileExists(atPath: root + "/" + had), !before.leads(had, to: name, root: root, data: data) {
+            } else if had == new || had.hasPrefix(new + "/"), FileManager.default.fileExists(atPath: root + "/" + had), !before.leads(had, to: name, names, root: root, data: data) {
                 places.places[name]!.setAside()
             }
         }
@@ -206,12 +275,14 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     }
 
     /// What's with Claude and waits for the owner. What's saved in a folder that some came from comes
-    /// over by itself, as long as it's still one of that project's.
+    /// over by itself, as long as it's still one of that project's and always was.
     func waiting(_ folders: [ClaudeNotes.Folder]) -> [ClaudeNotes.Folder] {
         folders.compactMap { folder in
-            guard !places.values.contains(where: { $0.cameFrom[folder.name] != nil && folder.isNow($0.project) }) else { return nil }
+            let now = places.values.first { folder.isNow($0.project) }
+            guard now?.hasLeft(folder.name) == true || now?.cameFrom[folder.name] == nil else { return nil }
             var folder = folder
             folder.files = new(in: folder)
+            if now?.left != nil { folder.isHere = false }
             return folder.files.isEmpty ? nil : folder
         }
     }

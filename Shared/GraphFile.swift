@@ -12,12 +12,9 @@ struct GraphSource: Sendable {
         let isRepo = FileManager.default.fileExists(atPath: rootPath + "/.git")
         if isRepo {
             scheme = ProjectScheme(singleRepoName: (rootPath as NSString).lastPathComponent)
-        } else if let map = FolderFile.load(from: outDirectory), !map.folders.isEmpty {
-            // The person's labels say which folders hold projects and how the map groups them.
-            scheme = ProjectScheme(singleRepoName: nil, groups: map.groups, areas: map.areasByFolder, projectAreas: map.areasByProject)
         } else {
-            let detected = FolderScan.detectedGroups(root: rootPath)
-            scheme = ProjectScheme(singleRepoName: nil, groups: detected.isEmpty ? SourcePath.defaultGroups : detected)
+            let map = FolderFile.load(from: outDirectory).flatMap { $0.folders.isEmpty ? nil : $0 }, groups = ProjectScheme.groups(root: rootPath, map: map)
+            scheme = map.map { ProjectScheme(singleRepoName: nil, groups: groups, areas: $0.areasByFolder, projectAreas: $0.areasByProject) } ?? ProjectScheme(singleRepoName: nil, groups: groups)
         }
     }
 
@@ -40,6 +37,14 @@ struct ProjectScheme: Sendable, Equatable {
     var areas: [String: FolderArea] = [:]
     /// Areas by project, where Arrange put a project somewhere its main folder doesn't.
     var projectAreas: [String: FolderArea] = [:]
+
+    /// The main folders that hold projects: the ones the person's labels say, or before there are any,
+    /// the ones that have repos in them.
+    static func groups(root: String, map: FolderMap?) -> Set<String> {
+        if let map, !map.folders.isEmpty { return map.groups }
+        let detected = FolderScan.detectedGroups(root: root)
+        return detected.isEmpty ? SourcePath.defaultGroups : detected
+    }
 
     func project(of path: String) -> String {
         guard let singleRepoName else { return SourcePath.project(of: path, groups: groups) }

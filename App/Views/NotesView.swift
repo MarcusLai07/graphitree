@@ -12,6 +12,8 @@ struct NotesView: View {
         var projects: [String]
         /// Projects whose settings no longer lead to their notes, so Claude can't find them.
         var brokenLines: [String]
+        /// Folders of notes that nothing is known about.
+        var strays: [String]
         /// Why notes can't be kept here yet, or nil.
         var unavailable: String?
         /// What went wrong last.
@@ -117,6 +119,14 @@ struct NotesView: View {
                 warning(broken)
                 Spacer(minLength: 0)
                 Button("Fix", action: actions.fixLines).buttonStyle(GoldButtonStyle())
+            }
+            .modifier(RowCard())
+        }
+        ForEach(status.strays, id: \.self) { folder in
+            HStack(spacing: 12) {
+                warning(NotesPage.stray(folder), color: Palette.gold)
+                Spacer(minLength: 0)
+                Button("Show in Finder") { actions.showInFinder(folder) }.buttonStyle(SoftButtonStyle())
             }
             .modifier(RowCard())
         }
@@ -456,7 +466,7 @@ struct NotesView: View {
             }
             if question == .move(row.id), let project {
                 if let place {
-                    confirmation(NotesPage.askGive(row, to: project), confirm: "Give") { actions.give(place, project) }
+                    confirmation(NotesPage.askGive(row, to: project, among: status.rows), confirm: "Give") { actions.give(place, project) }
                 } else {
                     confirmation(NotesPage.askMove(row, to: project), confirm: "Move") { actions.move(row, project) }
                 }
@@ -512,7 +522,7 @@ struct NotesView: View {
         }
     }
 
-    /// For screenshots: `-notesOpen shop` opens a kept project, `-notesAsk move`, `moveAll`, `putBack`
+    /// For screenshots: `-notesOpen shop` opens a kept project, `-notesAsk move`, `give`, `moveAll`, `putBack`
     /// or `delete` shows what that button asks first, `-notesAdd <note>` its line for the Playbook,
     /// and `-notesStaying YES` unfolds the ones that stay.
     private func launchOptions() {
@@ -523,6 +533,7 @@ struct NotesView: View {
         let notes = place.map(status.notes) ?? []
         switch defaults.string(forKey: "notesAsk") {
         case "move": question = status.rows.first(where: NotesPage.canMove).map { .move($0.id) }
+        case "give": question = status.rows.first { if case .unclaimed = $0.state { true } else { false } }.map { .move($0.id) }
         case "moveAll": question = .moveAll
         case "putBack": question = .putBack(place ?? "")
         case "delete": question = notes.first.map { .delete($0.file) }

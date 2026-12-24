@@ -79,7 +79,7 @@ struct NotesPanel: View {
         _ = model.settingsRevision
         let notes = model.notes, look = notes.look, playbook = model.loadPlaybook()
         return NotesView.Status(
-            rows: look.rows, notes: { look.notes[$0] ?? [] }, projects: look.projects, brokenLines: look.brokenLines, unavailable: look.unavailable,
+            rows: look.rows, notes: { look.notes[$0] ?? [] }, projects: look.projects, brokenLines: look.brokenLines, strays: look.strays, unavailable: look.unavailable,
             problems: notes.problems, isWorking: notes.isWorking,
             parts: PlaybookQuestions.habits.filter { !["build", "users"].contains($0.id) }.map { ($0.id, $0.title) },
             isInPlaybook: { NotesPage.isIn(playbook, $0) }
