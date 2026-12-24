@@ -337,7 +337,7 @@ enum SessionDigest {
         var used = 0
         var seen = Set<String>()
         for message in scan.messages {
-            let text = redacted(message.text.replacingOccurrences(of: "\n", with: " "))
+            let text = redacted(message.text.components(separatedBy: .newlines).joined(separator: " "))
             guard text.count >= 12, seen.insert(text.lowercased()).inserted else { continue }
             let line = "- [\(place(message.cwd))] \(text)"
             guard used + line.count <= maxCharacters else { break }
@@ -369,7 +369,7 @@ enum SessionDigest {
         let quoted = #"(?:"{3}.*?(?:"{3}|$)|\\"(?:(?!\\").)*(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$)|`[^`]*(?:`|$))"#
         let value = "(?:" + quoted + #"[^\s,;}]*|\S+)"#
         return [
-            (#"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)"#, ""),
+            (#"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?s:.*?)(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)"#, ""),
             (#"\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}"#, ""),
             (#"\b(?:(?:sk|rk|pk)_(?:live|test)|whsec)_[A-Za-z0-9]{8,}"#, ""),
             (#"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"#, ""),
@@ -383,8 +383,10 @@ enum SessionDigest {
             (#"(://[^\s/:@]*:)\S+@"#, "$1[redacted]@"),
             (#"(://)[^\s/:@]{16,}@"#, "$1[redacted]@"),
             (#"(?i)\b(bearer|basic)\s+(?=\S*[0-9=])[A-Za-z0-9._~+/=-]{6,}"#, "$1 [redacted]"),
-            // After a name, however it's set: `=`, `: `, `:=`, `=>`, `is:`, with the name in quotes, in bold or not.
-            (#"(?i)("# + name + #"[\\"'`\]*]{0,3}(?:\s+is)?\s*(?::=|=>|->|[:=])[\s*]*)"# + value, "$1[redacted]"),
+            // After a name, however it's set: `=`, `: `, `:=`, `=>`, `is:`, with the name in quotes, in bold or not,
+            // or with its type, as in `apiKey: String = `. A quote and a space right after it close what's
+            // quoted, as in "The label 'Password:' is off".
+            (#"(?i)("# + name + #"[\\"'`\]*]{0,3}(?:\s+is)?(?::\s*(?:String|str|Optional)\b[^=]{0,12}(?==))?\s*(?::=|=>|->|[:=])(?!["'`]\s)[\s*]*)"# + value, "$1[redacted]"),
             (#"(?i)(<"# + name + #">)[^<]+"#, "$1[redacted]"),
             (#"(?i)(?<![A-Za-z0-9_.-])(--?"# + name + #"\s+)(?!\[redacted\])"# + value, "$1[redacted]"),
             (#"((?:^|\s)(?:-u|--user)\s+[^\s:]+:)\S+"#, "$1[redacted]"),

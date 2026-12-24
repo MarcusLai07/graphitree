@@ -420,17 +420,23 @@ enum WorkflowServing {
                 plan.skipped.append(Skipped(skill: name, reason: reason))
                 continue
             }
-            // It's someone's own, and other repos can share it.
-            if let outside = folders.outside {
-                plan.skipped.append(Skipped(skill: name, reason: "\(outside) is a link to a folder outside this repo."))
-                continue
-            }
-            let target = store.appendingPathComponent(name).path
-            let links: [Link] = folders.only.map { [Link(path: "\($0)/\(name)", target: target)] } ?? (skill.claudeOnly
+            let target = store.appendingPathComponent(name).path, toShared = "../../\(Seeds.skillsFolder)/\(name)"
+            var links: [Link] = folders.only.map { [Link(path: "\($0)/\(name)", target: target)] } ?? (skill.claudeOnly
                 ? [Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: target)]
                 : [Link(path: "\(Seeds.skillsFolder)/\(name)", target: target),
-                   Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: "../../\(Seeds.skillsFolder)/\(name)")])
-            if let taken = links.first(where: { !isLink($0, in: repo) && exists((repo as NSString).appendingPathComponent($0.path)) }) {
+                   Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: toShared)])
+            // A folder outside is someone's own, and other repos can share it. Without `.agents/skills` there's
+            // nothing for Claude Code's link to point at. Without Claude Code's, other tools still get theirs.
+            if let outside = folders.outside {
+                links = outside == Seeds.skillsFolder ? [] : links.filter { !$0.path.hasPrefix(outside) }
+                plan.skipped.append(Skipped(skill: name, reason: "\(links.isEmpty ? "" : "Claude Code won't see it: ")\(outside) is a link to a folder outside this repo."))
+                if links.isEmpty { continue }
+            }
+            // Graphitree's own link to a folder that has since been joined with this one is replaced.
+            if let taken = links.first(where: { link in
+                let path = (repo as NSString).appendingPathComponent(link.path)
+                return !isLink(link, in: repo) && exists(path) && (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != toShared
+            }) {
                 plan.skipped.append(Skipped(skill: name, reason: "Something is already at \(taken.path)."))
                 continue
             }

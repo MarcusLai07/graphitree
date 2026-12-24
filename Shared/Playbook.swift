@@ -548,9 +548,15 @@ extension Playbook {
         workflow = values.value(.workflow, or: nil)
     }
 
-    /// Decodes only when reading a playbook steps over nothing: no list, answer or workflow in it has
-    /// another shape.
+    /// Decodes only when reading a playbook steps over nothing: no list or answer in it, or in its skills
+    /// and workflow, has another shape.
     fileprivate struct Whole: Decodable {
+        private struct Skill: Decodable { let files: [SkillFile]? }
+        private struct Station: Decodable { let steps: [WorkflowStep]? }
+        private struct Line: Decodable {
+            let stations: [Station]?, entries: [WorkflowEntry]?, returns: [WorkflowReturn]?, routes: [WorkflowRoute]?
+        }
+
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             _ = try values.decodeIfPresent([PlaybookLibrary].self, forKey: .libraries)
@@ -558,8 +564,8 @@ extension Playbook {
             _ = try values.decodeIfPresent([String: String].self, forKey: .habits)
             _ = try values.decodeIfPresent([String: [String: StackAnswer]].self, forKey: .folderStacks)
             _ = try values.decodeIfPresent([PlaybookRule].self, forKey: .rules)
-            _ = try values.decodeIfPresent([PlaybookSkill].self, forKey: .skills)
-            _ = try values.decodeIfPresent(Workflow.self, forKey: .workflow)
+            _ = try values.decodeIfPresent([Skill].self, forKey: .skills)
+            _ = try values.decodeIfPresent(Line.self, forKey: .workflow)
         }
     }
 }

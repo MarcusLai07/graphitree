@@ -22,10 +22,10 @@ struct GitMirror {
     private static let settings = ["commit.gpgSign=false", "push.gpgSign=false", "merge.verifySignatures=false", "core.hooksPath=/dev/null",
                                    "core.attributesFile=/dev/null", "core.autocrlf=false"].flatMap { ["-c", $0] }
 
-    /// Keeps the address as it is where the person's git rewrites GitHub's to SSH: the account picked for
-    /// a backup is signed in over HTTPS, and an SSH key can be another account's.
-    static func asWritten(_ remote: String) -> [String] {
-        ["-c", "url.\(remote).insteadOf=\(remote)", "-c", "url.\(remote).pushInsteadOf=\(remote)"]
+    /// Pushes with the token of the account that was picked, whichever one is active. The address stays as
+    /// it is where the person's git rewrites GitHub's to SSH, because the key there can be another account's.
+    static func signedIn(to remote: String, gh: String) -> [String] {
+        ["credential.helper=", "credential.helper=!\(gh) auth git-credential", "url.\(remote).insteadOf=\(remote)", "url.\(remote).pushInsteadOf=\(remote)"].flatMap { ["-c", $0] }
     }
 
     init(directory: URL, remote: String?, login: String?) throws {
@@ -33,8 +33,7 @@ struct GitMirror {
         self.remote = remote
         if let login, let remote, remote.hasPrefix("https://"), let gh = PlaybookBackup.gh() {
             environment["GH_TOKEN"] = try PlaybookBackup.token(for: login)
-            // Push with this account's token, whichever SSH key or account is active.
-            credential = ["-c", "credential.helper=", "-c", "credential.helper=!\(gh) auth git-credential"] + Self.asWritten(remote)
+            credential = Self.signedIn(to: remote, gh: gh)
         }
     }
 

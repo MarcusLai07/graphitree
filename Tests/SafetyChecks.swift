@@ -103,10 +103,15 @@ func unreadableFileChecks() throws {
 
     // The Playbook opens with whatever can be read, so what can't is kept before it's saved over.
     func copies() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: out.path).filter { $0.hasPrefix("playbook.unreadable-") } }
-    try PlaybookFile.save(Playbook(libraries: [PlaybookLibrary(name: "Vaul", task: "Drawers", purpose: "Small.", verified: true)]), to: out)
+    var whole = Playbook(libraries: [PlaybookLibrary(name: "Vaul", task: "Drawers", purpose: "Small.", verified: true)]), checker = PlaybookSkill(name: "check")
+    checker.files = [SkillFile(path: "scripts/check.sh", text: "true\n")]
+    (whole.skills, whole.workflow, whole.rules) = ([checker], .standard, [PlaybookRule(text: "", category: "")])
+    (whole.stack, whole.folderStacks) = (["web": StackAnswer(choices: ["Next.js"])], ["work": ["web": StackAnswer(choices: ["Astro"])]])
+    try PlaybookFile.save(whole, to: out)
     try PlaybookFile.save(PlaybookFile.load(from: out), to: out)
     expectEqual(try copies(), [], "a Playbook that's read whole needs no copy")
-    for odd in [#"{"stack": {"ui": "SwiftUI", "web": {"choices": ["Next.js"]}}}"#, #"{"skills": {"plan": "Slices"}}"#, #"{"libraries": [{"name": "Vaul"}, "Sonner"]}"#] {
+    for odd in [#"{"stack": {"ui": "SwiftUI", "web": {"choices": ["Next.js"]}}}"#, #"{"skills": {"plan": "Slices"}}"#, #"{"libraries": [{"name": "Vaul"}, "Sonner"]}"#,
+                #"{"workflow": {"stations": {"plan": "Slices"}}}"#, #"{"workflow": {"stations": [{"id": "plan", "steps": ["Slice it"]}]}}"#, #"{"skills": [{"name": "plan", "files": [{"path": "a.sh"}]}]}"#] {
         try box.write(odd, data + PlaybookFile.jsonName)
         try PlaybookFile.save(PlaybookFile.load(from: out), to: out)
         expectEqual(try copies().map { box.text(data + $0) }, [odd], "what a hand edit gave another shape is kept in a copy")
@@ -276,6 +281,10 @@ func secretsChecks() {
     hides("ter2", in: #"password="hun"ter2""#, "the end of one with a double quote in it")
     hides("horse", in: #"password = """correct horse""""#, "one in three quotes")
     hides("horse", in: #"password: "correct horse"#, "one whose quote never closes")
+    hides("abc123", in: #"let apiKey: String = "abc123""#, "one in Swift, after its type")
+    hides("abc123", in: "const API_KEY: string = 'abc123'", "one in TypeScript")
+    hides("hunter2", in: #"password: Optional[str] = "hunter2""#, "one in Python")
+    hides("bWFkZSB1cA", in: "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nbWFkZSB1cA\n-----END PGP PRIVATE KEY BLOCK-----", "a PGP key")
 
     let kept = "DB_PASSWORD=hunter2 npm start"
     expectEqual(SessionDigest.redacted(kept), "DB_PASSWORD=[redacted] npm start", "what's around it stays")
@@ -289,6 +298,7 @@ func secretsChecks() {
     for ordinary in [
         "Look at http://localhost:3000/login and https://example.com/a:b", "Use git@github.com:ann/shop.git, not https",
         "The password field needs a label, and the token count is off", "basic layout first, then the bearer of bad news",
+        "The label 'Password:' is misaligned. Use the shared field, and don't touch the schema", #"Change "API key:" to "Key:" in the form"#,
         "Rename secretary to assistant in work/shop/src/roles.ts", "Mail ann@example.com about ssh://git@example.com/shop",
     ] { expectEqual(SessionDigest.redacted(ordinary), ordinary, "ordinary words stay") }
 
@@ -298,6 +308,13 @@ func secretsChecks() {
             let text = SessionReader.typedText(String(repeating: "word ", count: 160).dropLast(end) + " " + secret) ?? ""
             if SessionDigest.redacted(text).contains("hunt") { check(false, "a secret cut short is still in: \(SessionDigest.redacted(text).suffix(40))"); break }
         }
+    }
+
+    for end in ["\n", "\r\n", "\r"] {
+        var pasted = SessionScan()
+        pasted.messages = [SessionMessage(date: .now, cwd: "/r/shop", text: ["Use this:", "-----BEGIN PRIVATE KEY-----", "bWFkZSB1cA", "bW9yZQ", "-----END PRIVATE KEY-----"].joined(separator: end))]
+        let sent = SessionDigest.make(pasted, root: "/r", scheme: ProjectScheme(singleRepoName: nil))
+        check(!sent.contains("bWFkZSB1cA") && !sent.contains("bW9yZQ"), "a private key goes whole, whichever line ends it has (\(end.debugDescription))")
     }
 
     var scan = SessionScan()
@@ -378,7 +395,7 @@ func backupSettingsChecks() throws {
     let address = "https://github.com/ann/kb.git"
     for push in [[], ["--push"]] {
         _ = try mirror.git(["remote", "set-url", "origin", address])
-        expectEqual(try mirror.git(GitMirror.asWritten(address) + ["remote", "get-url"] + push + ["origin"]).output, address + "\n", "a rewritten address doesn't change which account \(push.isEmpty ? "reads" : "pushes")")
+        expectEqual(try mirror.git(GitMirror.signedIn(to: address, gh: "/made-up/gh") + ["remote", "get-url"] + push + ["origin"]).output, address + "\n", "a rewritten address doesn't change which account \(push.isEmpty ? "reads" : "pushes")")
     }
 }
 
@@ -438,8 +455,13 @@ func oneSkillsFolderChecks() throws {
         _ = try box.git("shop", "init", "-q")
         try box.link("shop/\(link)", to: box.at(link == ".claude" ? "mine" : "mine/skills"))
         let plan = WorkflowServing.plan(workflow: workflow, playbook: book, repo: box.at("shop"), project: "shop", purpose: .personal, own: [], covers: [:], store: WorkflowServing.storeURL(out))
-        check(plan.links.isEmpty && plan.skipped.contains { $0.reason.contains("outside this repo") }, "a \(link) outside the repo is left alone, and said")
+        // Other tools read `.agents/skills`, so where only Claude Code's folder is elsewhere they still get theirs.
+        let others = link == ".agents/skills" ? [] : [".agents/skills/write-spec"]
+        expectEqual(plan.links.map(\.path), others, "a \(link) outside the repo is left alone")
+        expectEqual(plan.skipped.filter { $0.reason.contains("outside this repo") }.map(\.skill), ["write-spec", "review-pass"], "and said")
         _ = try WorkflowServing.serve([WorkflowServing.Request(path: box.at("shop"), project: "shop", purpose: .personal)], workflow: workflow, playbook: book, outDirectory: out)
+        for _ in 1...2 { WorkflowServing.refreshStore(outDirectory: out) }
+        expectEqual(WorkflowServing.load(from: out).repos[box.at("shop")]?.links ?? [], others, "also after the next saves")
         expectEqual(try FileManager.default.contentsOfDirectory(atPath: box.at("mine/skills")), [], "with nothing put in it")
     }
 
@@ -456,6 +478,17 @@ func oneSkillsFolderChecks() throws {
     for _ in 1...2 { WorkflowServing.refreshStore(outDirectory: out) }
     expectEqual(WorkflowServing.load(from: out).repos[repo]?.links ?? [], [".agents/skills/write-spec", ".agents/skills/review-pass"], "a repo that joined its two folders later has each skill once")
     check(box.text("shop/.claude/skills/write-spec/SKILL.md") == spec.skillText, "and Claude Code still reads it")
+
+    // The other way round, the folder that's left holds Graphitree's own links to the one that went.
+    try box.folder("till")
+    _ = try box.git("till", "init", "-q")
+    _ = try WorkflowServing.serve([WorkflowServing.Request(path: box.at("till"), project: "till", purpose: .personal)], workflow: workflow, playbook: book, outDirectory: out)
+    try FileManager.default.removeItem(atPath: box.at("till/.agents/skills"))
+    try box.link("till/.agents/skills", to: "../.claude/skills")
+    for save in 1...2 {
+        WorkflowServing.refreshStore(outDirectory: out)
+        check(box.text("till/.agents/skills/write-spec/SKILL.md") == spec.skillText, "joined the other way, it's there after save \(save)")
+    }
 }
 
 // MARK: - Asking servers
