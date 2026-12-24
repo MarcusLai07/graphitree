@@ -111,6 +111,8 @@ while IFS= read -r exe; do
   if codesign -d --entitlements - --xml "$exe" 2>/dev/null | grep -q get-task-allow; then
     fail "${exe#"$BUILT/"} still has get-task-allow, which lets other programs debug it."
   fi
+  [[ "$(file -b "$exe")" != *Mach-O* || "$(signature "$exe")" == *flags=*runtime* ]] \
+    || fail "${exe#"$BUILT/"} doesn't have the hardened runtime, so other programs can load code into it."
 done < <(find "$BUILT" -type f -perm -u+x)
 
 info() { /usr/libexec/PlistBuddy -c "Print :$1" "$BUILT/Contents/Info.plist" 2>/dev/null; }
