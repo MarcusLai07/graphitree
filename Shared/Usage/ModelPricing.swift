@@ -28,12 +28,13 @@ struct ModelPrice: Equatable {
 enum ModelPricing {
     /// Keyed by display name ("Opus 5.5"), as transcripts are stored. Cache
     /// reads differ by model: 0.025× input on Fable 5.1/5.2, 0.05× on Opus
-    /// and Sonnet 5.5, 0.1× elsewhere. Prices as of 2026-11.
+    /// and Sonnet 5.5/5.6, 0.1× elsewhere. Prices as of 2026-12-24.
     static let table: [String: ModelPrice] = {
         var table: [String: ModelPrice] = [
             "Fable 5.2": ModelPrice(8, 40, cacheRead: 0.20),
             "Fable 5.1": ModelPrice(10, 50, cacheRead: 0.25),
             "Fable 5": ModelPrice(10, 50, cacheRead: 1.00),
+            "Opus 5.6": ModelPrice(4, 20, cacheRead: 0.20),
             "Opus 5.5": ModelPrice(4, 20, cacheRead: 0.20),
             "Opus 5": ModelPrice(5, 25, cacheRead: 0.50),
             "Opus 4.8": ModelPrice(5, 25, cacheRead: 0.50),
@@ -42,6 +43,7 @@ enum ModelPricing {
             "Opus 4.5": ModelPrice(5, 25, cacheRead: 0.50),
             "Opus 4.1": ModelPrice(15, 75, cacheRead: 1.50),
             "Opus 4": ModelPrice(15, 75, cacheRead: 1.50),
+            "Sonnet 5.6": ModelPrice(2, 10, cacheRead: 0.10),
             "Sonnet 5.5": ModelPrice(2, 10, cacheRead: 0.10),
             "Sonnet 5": ModelPrice(2, 10, cacheRead: 0.20),
             "Sonnet 4.6": ModelPrice(3, 15, cacheRead: 0.30),

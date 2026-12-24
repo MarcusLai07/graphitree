@@ -194,7 +194,7 @@ struct CompactionSection: View {
             HStack {
                 if compaction.changes {
                     let saved = compaction.cost - compaction.low
-                    Badge(text: "\(Int((compaction.saving * 100).rounded()))% fewer tokens · \(compactTokens(Int(saved))) over the period · \(costText(saved * compaction.usdPerUnit))",
+                    Badge(text: "\(Int((compaction.saving * 100).rounded()))% fewer tokens · \(compactTokens(Int(saved))) over the period" + money(saved * compaction.usdPerUnit),
                           color: .dataAccent)
                     Spacer()
                     Button(copied ? "Copied" : "Copy setting") {
@@ -257,9 +257,12 @@ struct CacheSection: View {
             if cache.best == cache.current {
                 Badge(text: "Already the leanest for how you work", color: .costGreen)
             } else {
-                Badge(text: "\(Int((cache.saving * 100).rounded()))% fewer tokens with \(cache.best) · \(costText((cache.currentCost - cache.bestCost) * cache.usdPerUnit))",
+                Badge(text: "\(Int((cache.saving * 100).rounded()))% fewer tokens with \(cache.best)" + money((cache.currentCost - cache.bestCost) * cache.usdPerUnit),
                       color: .dataAccent)
             }
         }
     }
 }
+
+/// What a saving comes to, or nothing for a model with no known price.
+private func money(_ usd: Double) -> String { usd > 0 ? " · " + costText(usd) : "" }

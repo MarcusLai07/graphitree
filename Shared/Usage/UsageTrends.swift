@@ -268,7 +268,7 @@ final class TrendModel: ObservableObject {
 
     /// Reads Graphitree's own history of readings again.
     func reload() async {
-        let since = Date().addingTimeInterval(-365 * 86400)
+        let since = Date().addingTimeInterval(-UsageHistory.kept)
         await reload { UsageHistory.load(since: since) }
     }
 

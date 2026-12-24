@@ -47,6 +47,13 @@ struct ProjectPlaces: Sendable {
         folders.filter { !isLeftOut($0) && !Self.isWorktree($0, in: source) }
     }
 
+    /// All of them, or `only` that one.
+    func projects(only: String?) throws -> [String] {
+        guard let only else { return projects() }
+        guard projects().contains(only) else { throw Self.leftOut(only) }
+        return [only]
+    }
+
     func folder(of project: String) -> URL {
         URL(fileURLWithPath: source.scheme.singleRepoName == nil ? path(project) : source.rootPath, isDirectory: true)
     }

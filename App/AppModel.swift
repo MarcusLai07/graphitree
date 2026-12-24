@@ -252,21 +252,26 @@ final class AppModel {
         await ask(nil) { try $0.ringScene(at: level, showHidden: showHidden) }
     }
 
-    /// What a question's words are found in, across every project, once they're up to date.
-    func askGraph(_ question: String) async -> AskState {
+    /// What a question's words are found in, across every project or in one, once they're up to
+    /// date. `first` hears what the last refresh left, when that has an answer already.
+    func askGraph(_ question: String, in project: String?, first: (Answers.Search) -> Void) async -> AskState {
         guard !needsSetup else { return .failed("Nothing can be searched yet. Build says what's left to set up.") }
         let answers = Answers(source: GraphSource(outDirectory: outDirectory), cwd: graphRoot, program: CodegraphSetup.installed(), cacheDirectory: Self.indexDirectory, locks: AppSupport.locks)
-        let state: AskState = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    continuation.resume(returning: .ready(try answers.search(question)))
-                } catch {
-                    continuation.resume(returning: .failed(error.localizedDescription))
+        func state(_ search: @escaping @Sendable () throws -> Answers.Search) async -> AskState {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        continuation.resume(returning: .ready(try search()))
+                    } catch {
+                        continuation.resume(returning: .failed(error.localizedDescription))
+                    }
                 }
             }
         }
+        if case .ready(let found) = await state({ try answers.searchNow(question, in: project) }), !found.items.isEmpty { first(found) }
+        let current = await state { try answers.search(question, in: project) }
         catchUp()
-        return state
+        return current
     }
 
     // MARK: - codegraph

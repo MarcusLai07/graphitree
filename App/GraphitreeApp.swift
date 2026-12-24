@@ -49,15 +49,12 @@ struct GraphitreeApp: App {
                     .disabled(model.isLoading)
             }
             CommandGroup(replacing: .undoRedo) {
-                // A panel with its own undo, like Arrange's draft, takes ⌘Z while it's open.
-                if let panelUndo = model.panelUndo {
-                    Button(panelUndo.title) { panelUndo.run() }
-                        .keyboardShortcut("z")
-                } else {
-                    Button("Undo Last Decision") { model.undoLast() }
-                        .keyboardShortcut("z")
-                        .disabled(model.snapshot?.canUndo != true)
-                }
+                // Never disabled: a menu can't tell that typing has begun in a text field, and a disabled
+                // item would keep ⌘Z from it.
+                Button(model.panelUndo?.title ?? "Undo") { undo() }
+                    .keyboardShortcut("z")
+                Button("Redo") { KeyCode.sendToText("redo:") }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
             }
         }
 
@@ -71,5 +68,14 @@ struct GraphitreeApp: App {
         .handlesExternalEvents(matching: [])
 
         // The menu bar item is AppKit's, not a scene: `MenuBarStatusItem`, started at launch.
+    }
+
+    private func undo() {
+        switch UndoTarget.now(isEditingText: KeyCode.undoesTyping, hasPanel: model.panelUndo != nil, canUndoDecision: model.snapshot?.canUndo == true) {
+        case .text: KeyCode.sendToText("undo:")
+        case .panel: model.panelUndo?.run()
+        case .decision: model.undoLast()
+        case .nothing: NSSound.beep()
+        }
     }
 }

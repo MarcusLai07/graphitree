@@ -256,6 +256,14 @@ enum KeyCode {
 
     /// True while a text field is being edited, when single-letter shortcuts must stay out of the way.
     static var isEditingText: Bool {
-        NSApp.keyWindow?.firstResponder is NSText
+        (NSApp.keyWindow?.firstResponder as? NSText)?.isEditable == true
+    }
+
+    /// Whether ⌘Z is for typing: in a text field, or anywhere in the web lab's page.
+    static var undoesTyping: Bool { isEditingText || NSApp.keyWindow?.firstResponder is LabPage }
+
+    /// Sends `undo:` or `redo:` to what's being typed in.
+    static func sendToText(_ action: String) {
+        _ = NSApp.keyWindow?.firstResponder?.tryToPerform(Selector(action), with: nil)
     }
 }

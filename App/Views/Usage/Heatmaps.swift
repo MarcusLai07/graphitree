@@ -49,7 +49,7 @@ struct HeatLegend: View {
 struct DailyHeatmap: View {
     /// Day start → value.
     let values: [Date: Double]
-    let describe: (Double) -> String
+    let describe: (Date, Double) -> String
     var weeks = 53
 
     /// The width it's given. Cells grow with it, and the height follows the cells, so a wide panel
@@ -96,7 +96,7 @@ struct DailyHeatmap: View {
                             RoundedRectangle(cornerRadius: 2)
                                 .fill(day > today ? Color.clear : HeatScale.color(scale.level(value)))
                                 .frame(width: cell, height: cell)
-                                .help(day > today ? "" : "\(day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())): \(describe(value))")
+                                .help(day > today ? "" : "\(day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())): \(describe(day, value))")
                         }
                     }
                 }

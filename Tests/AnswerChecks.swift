@@ -306,6 +306,17 @@ func askChecks() throws {
     expectEqual(Set(searched.items.map(\.project)), ["work/shop", "work/till"], "the app's own search looks in every project, wherever it's asked")
     expectEqual(searched.notes, [], "and has nothing to add when all of them are up to date")
     check(standIn.calls.contains { $0.project == bench.made.at("work/till") }, "because it brings them up to date first")
+    for project in ["work/shop", "work/till"] { try bench.date(project, anOldDate) }
+    standIn.forget()
+    let atOnce = try bench.answers(in: "work/shop").searchNow("cart drawer")
+    expectEqual(atOnce, searched, "what the last refresh left is there at once")
+    expectEqual(standIn.calls.count, 0, "without asking codegraph anything, however old it is")
+    expectEqual(Set(try bench.answers(in: "work/shop").searchNow("cart drawer", in: "work/till").items.map(\.project)), ["work/till"], "asked in one project, only that one is looked in")
+    expectEqual(Set(try bench.answers(in: "work/shop").search("cart drawer", in: "work/till").items.map(\.project)), ["work/till"], "then too when it's brought up to date first")
+    expectEqual(Set(standIn.calls.map(\.project)), [bench.made.at("work/till")], "which leaves the others for later")
+    for search in [{ try bench.answers(in: "work/shop").searchNow("cart", in: "work/gone") }, { try bench.answers(in: "work/shop").search("cart", in: "work/gone") }] {
+        check(problem { try search() }?.contains("work/gone") == true, "a project that isn't there or was left out is said to be, not searched for nothing")
+    }
     standIn.fails[bench.made.at("work/till")] = "disk is full"
     try bench.date("work/till", anOldDate)
     expectEqual(try bench.answers(in: "work/shop").search("drawer").notes, ["Couldn't be refreshed, so these may be behind: work/till."], "it names one that may be behind")

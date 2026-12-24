@@ -56,7 +56,7 @@ struct GraphView: View {
             let state: String
             switch askSession.answer {
             case .running: state = "running"
-            case .ready(let outcome): state = "ready\(outcome.items.count)"
+            case .ready(let outcome): state = "ready\(outcome.items.map(\.id).hashValue)"
             case .failed: state = "failed"
             }
             return "ask|\(askSession.id)|\(state)"
@@ -153,6 +153,7 @@ struct GraphView: View {
                     actions: paletteActions,
                     projects: paletteProjects,
                     searchNodes: paletteNodes,
+                    askedIn: askedIn,
                     ask: { startAsk($0) },
                     close: { isPaletteOpen = false }
                 )
@@ -528,7 +529,7 @@ struct GraphView: View {
             }
             HStack(spacing: 10) {
                 Image(systemName: "sparkles").foregroundStyle(Palette.gold)
-                TextField("Ask about your projects: where are payments handled?", text: $askText)
+                TextField("Ask about \(askedIn ?? "your projects"): where are payments handled?", text: $askText)
                     .textFieldStyle(.plain)
                     .onSubmit { startAsk(askText) }
                     .onExitCommand {
@@ -575,7 +576,8 @@ struct GraphView: View {
             if askSession != nil {
                 AnswerPanel(
                     session: Binding(get: { askSession ?? AskSession(question: "") }, set: { askSession = $0 }),
-                    open: { jump(toNode: $0) }
+                    open: { jump(toNode: $0) },
+                    askEverywhere: { if let askSession { startAsk(askSession.question, everywhere: true) } }
                 )
                 .frame(maxHeight: .infinity)
                 .glassPanel()
@@ -806,8 +808,11 @@ struct GraphView: View {
 
     // MARK: - Ask
 
-    /// Looks a question's words up in every project, as an AI tool's search does.
-    private func startAsk(_ text: String) {
+    /// The project a question is asked in: the open one, until "All Projects" is pressed.
+    private var askedIn: String? { askSession.map(\.project) ?? SceneLevel.project(openedIn: path) }
+
+    /// Looks a question's words up, as an AI tool's search does.
+    private func startAsk(_ text: String, everywhere: Bool = false) {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
         review = nil
@@ -815,11 +820,21 @@ struct GraphView: View {
         selectedID = nil
         isolatedGroup = nil
         askText = question
-        let session = AskSession(question: question)
+        let session = AskSession(question: question, project: everywhere ? nil : askedIn)
         askSession = session
         Task {
-            let state = await model.askGraph(question)
-            if askSession?.id == session.id { askSession?.answer = state }
+            let state = await model.askGraph(question, in: session.project) { found in
+                if askSession?.id == session.id { askSession?.answer = .ready(found) }
+            }
+            guard askSession?.id == session.id else { return }
+            askSession?.isCatchingUp = false
+            if case .failed(let why) = state, case .ready(var shown) = askSession?.answer {
+                // What was found stays, with why it may be behind.
+                shown.notes.append(why)
+                askSession?.answer = .ready(shown)
+            } else {
+                askSession?.answer = state
+            }
         }
     }
 
@@ -991,6 +1006,10 @@ struct GraphView: View {
             PaletteItem(id: "rules", title: "Show Cleanup Rules", subtitle: "\(snapshot.rules.count.formatted()) saved, listed in Build", symbol: "checklist", run: { review = nil; askSession = nil; panel = .build }),
             PaletteItem(id: "workflow", title: "Workflow", subtitle: "How work moves from idea to production, and prompts for skills", symbol: "point.3.connected.trianglepath.dotted", run: { review = nil; askSession = nil; panel = .workflow }),
             PaletteItem(id: "folders", title: "Folders", subtitle: "Browse your projects, arrange and back up folders, and tidy up", symbol: "folder", run: { review = nil; askSession = nil; panel = .folders(nil) }),
+            PaletteItem(id: "arrange", title: "Arrange", subtitle: "Which folders and graphs your projects go in", symbol: "square.grid.2x2", run: { review = nil; askSession = nil; panel = .folders(.arrange) }),
+            PaletteItem(id: "backup", title: "Back Up", subtitle: "Copy folders and the Playbook to private GitHub repos", symbol: "arrow.up.doc", run: { review = nil; askSession = nil; panel = .folders(.backup) }),
+            PaletteItem(id: "tidy", title: "Tidy Up", subtitle: "Old copies, worktrees and folders to clear out", symbol: "sparkles", run: { review = nil; askSession = nil; panel = .folders(.tidy) }),
+            PaletteItem(id: "usage", title: "Usage", subtitle: "Limits, calls and cost of your AI tools", symbol: "gauge.with.dots.needle.50percent", run: { review = nil; askSession = nil; panel = .usage }),
             PaletteItem(id: "insights", title: "Insights", subtitle: "What AI tools asked, what found nothing, jobs with no pick", symbol: "chart.bar.xaxis", run: { review = nil; askSession = nil; panel = .insights }),
             PaletteItem(id: "map", title: "Map a Folder…", subtitle: "Open the map of another folder, or make one", symbol: "folder.badge.plus", run: { isChoosingFolder = true }),
             PaletteItem(id: "playbook", title: "Playbook", subtitle: "Chat, libraries, stack and how you work, for AI tools", symbol: "books.vertical", run: { review = nil; askSession = nil; panel = .playbook }),

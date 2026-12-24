@@ -50,7 +50,8 @@ struct RequestRow: Identifiable {
     let cacheWrite: Int
     /// Cache reads and writes.
     let cache: Int
-    let cost: Double
+    /// Nil when its price isn't known.
+    let cost: Double?
     /// "" when it succeeded; the API error code when it failed.
     let status: String
     let thinking: Int
@@ -81,7 +82,7 @@ struct RequestRow: Identifiable {
         cacheRead = sample.cacheRead
         cacheWrite = sample.cacheWrite
         cache = sample.cacheRead + sample.cacheWrite
-        cost = sample.cost ?? 0
+        cost = sample.cost
         status = sample.error ?? ""
         thinking = sample.thinking
         context = sample.context
@@ -115,6 +116,7 @@ struct SplitGroup: Identifiable {
     let name: String
     var tokens = 0
     var cost: Double = 0
+    var unpriced = 0
     var requests = 0
     var failed = 0
     var output = 0
@@ -144,6 +146,7 @@ struct HeatCell {
     var tokens = 0
     var requests = 0
     var cost: Double = 0
+    var unpriced = 0
 }
 
 /// The filtered requests and everything drawn from them, computed once
@@ -223,6 +226,7 @@ struct RequestsDerived {
             var group = groups[key] ?? SplitGroup(id: key, name: name)
             group.tokens += sample.tokens
             group.cost += sample.cost ?? 0
+            if sample.isUnpriced { group.unpriced += 1 }
             group.requests += 1
             if sample.failed { group.failed += 1 }
             if let ms = sample.durationMs, ms > 0, sample.output > 0 {
@@ -247,7 +251,7 @@ struct RequestsDerived {
             let rest = ranked[7...]
             var other = SplitGroup(id: "__other", name: "Other (\(rest.count))")
             for group in rest {
-                other.tokens += group.tokens; other.cost += group.cost; other.requests += group.requests
+                other.tokens += group.tokens; other.cost += group.cost; other.unpriced += group.unpriced; other.requests += group.requests
                 other.failed += group.failed; other.output += group.output; other.ms += group.ms
                 other.cacheRead += group.cacheRead; other.prompt += group.prompt; other.share += group.share
                 chartKey[group.id] = other.id
@@ -293,6 +297,7 @@ struct RequestsDerived {
             cell.tokens += sample.tokens
             cell.requests += 1
             cell.cost += sample.cost ?? 0
+            if sample.isUnpriced { cell.unpriced += 1 }
             out.heat[day] = cell
         }
 
@@ -307,7 +312,7 @@ struct RequestsDerived {
             case .input: return a.input < b.input
             case .output: return a.output < b.output
             case .cache: return a.cache < b.cache
-            case .cost: return a.cost < b.cost
+            case .cost: return (a.cost ?? -1) < (b.cost ?? -1)
             case .duration: return (a.durationMs ?? -1) < (b.durationMs ?? -1)
             case .speed: return (a.speed ?? -1) < (b.speed ?? -1)
             case .status: return a.status < b.status
@@ -545,7 +550,7 @@ struct RequestsView: View {
     private func legendValue(_ group: SplitGroup) -> String {
         switch metric {
         case .tokens: return group.tokens.formatted()
-        case .cost: return costText(group.cost)
+        case .cost: return costText(group.cost, unpriced: group.unpriced)
         case .requests: return group.requests.formatted()
         case .speed: return group.speed.map { "\(Int($0.rounded())) tok/s" } ?? "—"
         }
@@ -582,7 +587,7 @@ struct RequestsView: View {
     }
 
     private func legendCaption(_ group: SplitGroup) -> String {
-        var parts = ["\(group.requests.formatted()) request\(group.requests == 1 ? "" : "s")", costText(group.cost)]
+        var parts = ["\(group.requests.formatted()) request\(group.requests == 1 ? "" : "s")", costText(group.cost, unpriced: group.unpriced)]
         if let speed = group.speed { parts.append("\(Int(speed.rounded())) tok/s") }
         parts.append("hit rate \(Int(group.hitRate.rounded()))%")
         parts.append("\(Int(group.share.rounded()))%")
@@ -609,11 +614,11 @@ struct RequestsView: View {
                 case .requests: return Double(cell.requests)
                 case .cost: return cell.cost
                 }
-            }, describe: { value in
+            }, describe: { day, value in
                 switch heatMetric {
                 case .tokens: return "\(compactTokens(Int(value))) tokens"
                 case .requests: return "\(Int(value)) requests"
-                case .cost: return costText(value)
+                case .cost: return costText(value, unpriced: d.heat[day]?.unpriced ?? 0)
                 }
             })
             HStack { Spacer(); HeatLegend() }
@@ -737,7 +742,7 @@ struct RequestsView: View {
                 field(row.status.isEmpty ? "ok" : row.status),
                 String(row.input), String(row.output), String(row.cacheRead), String(row.cacheWrite),
                 String(row.thinking), String(row.context), row.durationMs.map(String.init) ?? "",
-                String(format: "%.4f", row.cost), row.sessionID,
+                row.cost.map { String(format: "%.4f", $0) } ?? "", row.sessionID,
                 field(titles[row.sessionID] ?? ""),
             ].joined(separator: ","))
         }
@@ -779,8 +784,9 @@ struct LedgerRow: View {
             cell(5) { number(row.output) }
             cell(6) { number(row.cache) }
             cell(7) {
-                Text(row.cost > 0 ? costText(row.cost) : "–")
-                    .foregroundStyle(row.cost > 0 ? Color.costGreen : Color.secondary)
+                let cost = row.cost ?? 0
+                Text(cost > 0 ? costText(cost) : "–")
+                    .foregroundStyle(cost > 0 ? Color.costGreen : Color.secondary)
             }
             cell(8) { Text(row.durationMs.map(durationText) ?? "—").foregroundStyle(.secondary) }
             cell(9) { Text(row.speed.map { "\(Int($0.rounded())) tok/s" } ?? "—").foregroundStyle(.secondary) }

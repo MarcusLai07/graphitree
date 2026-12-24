@@ -15,6 +15,8 @@ struct CommandPalette: View {
     let actions: [PaletteItem]
     let projects: [PaletteItem]
     let searchNodes: (String) async -> [PaletteItem]
+    /// The project a question is asked in, or nil for all of them.
+    let askedIn: String?
     let ask: (String) -> Void
     let close: () -> Void
 
@@ -31,14 +33,16 @@ struct CommandPalette: View {
         let question = trimmed
         let askItem = PaletteItem(
             id: "ask",
-            title: "Ask your projects “\(question)”",
-            subtitle: "Finds it by name in every project",
+            title: "Ask \(askedIn ?? "your projects") “\(question)”",
+            subtitle: "Finds it by name in \(askedIn ?? "every project")",
             symbol: "sparkles",
             run: { ask(question) }
         )
         return [
             ("Best Matches", Array(ranked(actions + projects).prefix(8))),
             ("Ask", [askItem]),
+            // After Ask, so Return still asks when nothing has the name.
+            ("By What They Do", Array(described.prefix(4))),
             ("Items", nodes),
         ].filter { !$0.items.isEmpty }
     }
@@ -50,6 +54,11 @@ struct CommandPalette: View {
             .compactMap { item in FuzzyMatch.score(trimmed, in: item.title).map { (item, $0) } }
             .sorted { $0.1 > $1.1 }
             .map(\.0)
+    }
+
+    /// Commands found by what they do rather than by name.
+    private var described: [PaletteItem] {
+        actions.filter { FuzzyMatch.score(trimmed, in: $0.title) == nil && FuzzyMatch.isAbout(trimmed, $0.subtitle ?? "") }
     }
 
     var body: some View {

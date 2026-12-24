@@ -1163,6 +1163,7 @@ check(keptInSupport.allSatisfy { $0.path.hasPrefix(supportFolder) }, "everything
 
 try group("arrange") { try arrangeChecks() }
 try group("backupContents") { try backupContentsChecks() }
+try group("backupTarget") { try backupTargetChecks() }
 try group("keptPlaces") { try keptPlacesChecks() }
 try group("owner") { try ownerChecks() }
 try group("programs") { try programsChecks() }
@@ -1192,6 +1193,8 @@ try group("workflowFile") { try workflowFileChecks() }
 try group("connection") { try connectionChecks() }
 try group("usage") { try usageChecks() }
 group("usageWeeklyPeriod") { usageWeeklyPeriodChecks() }
+try group("usageHistory") { try usageHistoryChecks() }
+group("usageCost") { usageCostChecks() }
 try group("usageSummary") { try usageSummaryChecks() }
 try group("codex") { try codexChecks() }
 try group("openCode") { try openCodeChecks() }

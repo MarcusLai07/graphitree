@@ -42,6 +42,8 @@ struct TokenSample: Identifiable {
     let cost: Double?
 
     var failed: Bool { error != nil }
+    /// A call that cost something nobody here knows. A failed one cost nothing.
+    var isUnpriced: Bool { cost == nil && !failed }
 
     /// The same call filed under another folder.
     func with(project: String?) -> TokenSample {

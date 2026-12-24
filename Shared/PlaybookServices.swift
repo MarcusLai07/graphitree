@@ -348,18 +348,21 @@ enum PlaybookBackup {
     /// When the remote has a playbook this Mac hasn't seen, from another Mac or another graph, it
     /// stops with that copy in the error, unless `replacing` says to back up over it.
     @discardableResult
-    static func backUp(from directory: URL, to mirror: URL? = nil, remote: String, account: String?, identity: GitIdentity? = nil, replacing: Bool = false, now: Date = .now) throws -> Bool {
+    static func backUp(from directory: URL, to mirror: URL? = nil, remote: String, account: String?, identity: GitIdentity? = nil, replacing: Bool = false, look: BackupRemote.Look? = nil, now: Date = .now) throws -> Bool {
         if PlaybookFile.isUnreadable(in: directory) {
             throw PlaybookError(message: "\(PlaybookFile.jsonName) can't be read, so nothing was backed up. The copy on GitHub is unchanged.")
         }
         let mine = PlaybookFile.load(from: directory)
+        guard try BackupRemote.isThereAndPrivate(remote, as: account ?? "", look: look) else {
+            throw PlaybookError(message: "\(account ?? "This account") can't see \(remote) on GitHub, so nothing was pushed.")
+        }
         let mirror = mirror ?? Self.mirror(for: remote)
-        let existed = FileManager.default.fileExists(atPath: mirror.appendingPathComponent(".git").path)
         let git = try GitMirror(directory: mirror, remote: remote, login: account)
-        try git.prepare()
+        let existed = try !git.prepare()
         let synced = syncedCommit(in: mirror, existed: existed, git: git)
         // Takes in anything pushed from another Mac first. History is never rewritten.
         try git.catchUp()
+        try git.stopAtOthersFiles(madeNow: !existed) { others($0, at: $1, git: git) }
         if !replacing, let theirs = try unseenCopy(git: git, synced: synced), !sameContent(theirs, mine) {
             throw PlaybookError(message: "The repo has a playbook this Mac hasn't seen: \(summary(of: theirs)). Nothing was pushed.", remoteCopy: theirs)
         }
@@ -371,27 +374,23 @@ enum PlaybookBackup {
         for name in files {
             if let data = try? Data(contentsOf: directory.appendingPathComponent(name)) { contents[name] = data }
         }
-        // Only the playbook's files: anything else that crept into the copy goes.
         try git.replaceContents(with: contents)
         let stamp = ISO8601DateFormatter.string(from: now, timeZone: .current, formatOptions: [.withFullDate, .withTime, .withColonSeparatorInTime])
         let commit = try git.commit(message: "Playbook backup \(stamp)", identity: identity)
-        if try git.unpushed() > 0 { try git.push() }
+        let isBehind = try git.unpushed() > 0
+        if isBehind { try git.push() }
         if let head = git.commitID("HEAD") { markSynced(head, in: mirror) }
-        return commit != nil
+        return commit != nil || isBehind
     }
 
     /// The remote's latest playbook and the commit it's from, with the mirror moved to match.
     /// The caller saves it as this Mac's playbook, then calls `markSynced`.
     static func takeRemoteCopy(remote: String, account: String?, mirror: URL? = nil) throws -> (playbook: Playbook, commit: String) {
         let mirror = mirror ?? Self.mirror(for: remote)
-        let existed = FileManager.default.fileExists(atPath: mirror.appendingPathComponent(".git").path)
         let git = try GitMirror(directory: mirror, remote: remote, login: account)
-        try git.prepare()
+        let existed = try !git.prepare()
         _ = syncedCommit(in: mirror, existed: existed, git: git)
-        let fetch = try git.git(["fetch", "--quiet", "origin"], timeout: 600, allowFailure: true)
-        guard fetch.status == 0 else {
-            throw PlaybookError(message: "Couldn't fetch \(remote): \((fetch.errors + fetch.output).trimmingCharacters(in: .whitespacesAndNewlines))")
-        }
+        try git.fetch(remote)
         guard let head = git.commitID("refs/remotes/origin/main"), let theirs = playbook(at: "refs/remotes/origin/main", git: git), !theirs.isEmpty else {
             throw PlaybookError(message: "The repo has no playbook in it yet.")
         }
@@ -439,15 +438,25 @@ enum PlaybookBackup {
     private static func unseenCopy(git: GitMirror, synced: String?) throws -> Playbook? {
         guard let head = git.commitID("refs/remotes/origin/main") else { return nil }
         if let synced, head == synced || git.isAncestor(head, of: synced) { return nil }
-        guard let theirs = playbook(at: "refs/remotes/origin/main", git: git), !theirs.isEmpty else { return nil }
-        return theirs
+        guard let theirs = playbook(at: "refs/remotes/origin/main", git: git) else {
+            guard git.text(of: PlaybookFile.jsonName, at: head) != nil else { return nil }
+            throw PlaybookError(message: "The \(PlaybookFile.jsonName) in the repo can't be read, perhaps because a newer Graphitree wrote it. Nothing was pushed.")
+        }
+        return theirs.isEmpty ? nil : theirs
+    }
+
+    /// Which of a commit's files a playbook's backup didn't write: all of them when it isn't one.
+    /// One from before the mark still reads as a playbook.
+    private static func others(_ names: [String], at commit: String, git: GitMirror) -> [String] {
+        let isBackup = git.text(of: PlaybookFile.markdownName, at: commit)?.contains(PlaybookFile.mark) == true || playbook(at: commit, git: git)?.isEmpty == false
+        return isBackup ? names.filter { !files.contains($0) } : names
     }
 
     private static func playbook(at revision: String, git: GitMirror) -> Playbook? {
-        guard let shown = try? git.git(["show", "\(revision):\(PlaybookFile.jsonName)"], allowFailure: true), shown.status == 0 else { return nil }
+        guard let text = git.text(of: PlaybookFile.jsonName, at: revision) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(Playbook.self, from: Data(shown.output.utf8))
+        return try? decoder.decode(Playbook.self, from: Data(text.utf8))
     }
 
     /// The same playbook, whenever it was saved.

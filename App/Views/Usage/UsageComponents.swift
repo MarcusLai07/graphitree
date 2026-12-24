@@ -14,14 +14,6 @@ func compactTokens(_ count: Int) -> String {
     count.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
 }
 
-/// "≈$4,112", "≈$0.128": dollars at API list prices, more precision when small.
-func costText(_ usd: Double, approximate: Bool = true) -> String {
-    let prefix = approximate ? "≈$" : "$"
-    if usd >= 100 { return prefix + Int(usd.rounded()).formatted() }
-    if usd >= 1 { return prefix + String(format: "%.2f", usd) }
-    return prefix + String(format: "%.3f", usd)
-}
-
 /// "Nov 12 15:20" (the system's month-day-hour format adds "at").
 func shortDateTime(_ date: Date) -> String {
     "\(date.formatted(.dateTime.month(.abbreviated).day())) \(date.formatted(.dateTime.hour().minute()))"

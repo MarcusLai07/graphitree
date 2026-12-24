@@ -60,6 +60,7 @@ struct SessionStat: Identifiable {
     var cacheRead = 0
     var prompt = 0
     var cost: Double = 0
+    var unpriced = 0
     /// Time between consecutive requests, gaps over 10 minutes left out.
     var active: TimeInterval = 0
     /// In + out, as Magpie's Sessions page counts a session's tokens.
@@ -96,6 +97,7 @@ struct SessionsDerived {
     var cacheRead = 0
     var prompt = 0
     var cost: Double = 0
+    var unpriced = 0
     var active: TimeInterval = 0
     var activeDays = 0
     var median = 0
@@ -148,6 +150,7 @@ struct SessionsDerived {
             stat.cacheRead += sample.cacheRead
             stat.prompt += sample.context
             stat.cost += sample.cost ?? 0
+            if sample.isUnpriced { stat.unpriced += 1 }
             stat.last = max(stat.last, sample.ts)
             var gap: TimeInterval = 0
             if let previous = lastSeen[sample.sessionID] {
@@ -180,6 +183,7 @@ struct SessionsDerived {
                 entry.row.input += sample.input
                 entry.row.output += sample.output
                 entry.row.cost += sample.cost ?? 0
+                if sample.isUnpriced { entry.row.unpriced += 1 }
                 entry.row.requests += 1
                 if sample.failed { entry.row.failed += 1 }
                 entry.sessions.insert(sample.sessionID)
@@ -195,6 +199,7 @@ struct SessionsDerived {
             out.cacheRead += sample.cacheRead
             out.prompt += sample.context
             out.cost += sample.cost ?? 0
+            if sample.isUnpriced { out.unpriced += 1 }
             out.active += gap
         }
 
@@ -357,7 +362,8 @@ struct SessionsView: View {
             StatTile(label: "Tokens", value: compactTokens(d.input + d.output),
                      caption: "\(compactTokens(d.input)) in · \(compactTokens(d.output)) out")
             TileDivider()
-            StatTile(label: "Cost", value: costText(d.cost), caption: "at API list prices", valueColor: .costGreen)
+            StatTile(label: "Cost", value: costText(d.cost, unpriced: d.unpriced),
+                     caption: d.unpriced > 0 ? "\(d.unpriced.formatted()) calls unpriced" : "at API list prices", valueColor: .costGreen)
             TileDivider()
             StatTile(label: "Cache read", value: compactTokens(d.cacheRead),
                      caption: "hit rate \(Int(hitRate.rounded()))%")
@@ -403,7 +409,7 @@ struct SessionsView: View {
                 SectionLabel("By day")
                 PillTabs(options: SessionDayMetric.allCases.map { ($0, $0.title) }, selection: $dayMetric, size: 11.5)
                 Spacer()
-                if let peak = d.days.map(dayValue).max() {
+                if let peak = d.days.map(dayValue).max(), peak > 0 {
                     Text(dayFormat(peak)).font(.system(size: 11)).foregroundStyle(.tertiary)
                 }
             }
@@ -512,7 +518,7 @@ struct SessionsView: View {
     private func topText(_ session: SessionStat) -> String {
         switch topMetric {
         case .tokens: return compactTokens(session.tokens)
-        case .cost: return costText(session.cost)
+        case .cost: return costText(session.cost, unpriced: session.unpriced)
         case .active: return activeText(session.active)
         }
     }
@@ -596,7 +602,7 @@ struct SessionRow: View {
                     Spacer(minLength: 12)
                     Text(compactTokens(session.tokens))
                         .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                    Text(costText(session.cost))
+                    Text(costText(session.cost, unpriced: session.unpriced))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Color.costGreen)
                     Image(systemName: "chevron.right")

@@ -10,13 +10,18 @@ enum AskState: Equatable {
 struct AskSession: Equatable {
     let id = UUID()
     let question: String
+    /// The one project it's asked in, or nil for all of them.
+    var project: String?
     var answer: AskState = .running
+    /// Whether the projects are still being brought up to date, which can change the answer.
+    var isCatchingUp = true
 }
 
 /// The right-hand panel for an answer: what a search finds, and which of it is noise.
 struct AnswerPanel: View {
     @Binding var session: AskSession
     let open: (String) -> Void
+    let askEverywhere: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -26,6 +31,15 @@ struct AnswerPanel: View {
                     .font(.headline)
                     .lineLimit(3)
                     .textSelection(.enabled)
+                if let project = session.project {
+                    HStack(spacing: 8) {
+                        Text("Only in \(project)").font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Button("All Projects", action: askEverywhere)
+                            .buttonStyle(SoftButtonStyle())
+                            .help("Ask the same in every project")
+                    }
+                }
                 summary
             }
             .padding(14)
@@ -54,6 +68,12 @@ struct AnswerPanel: View {
                     Label(note, systemImage: "clock").font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
                 }
                 noiseChips(outcome)
+                if session.isCatchingUp {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("Checking for newer code…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }
