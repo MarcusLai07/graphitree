@@ -19,6 +19,69 @@ func abWrite(_ text: String, _ url: URL) throws {
     try text.write(to: url, atomically: true, encoding: .utf8)
 }
 
+/// What Tidy Up must notice before it calls a repo or a worktree safe to remove.
+private func tidyLossChecks(in folder: URL) throws {
+    let repo = folder.appendingPathComponent("till"), remote = folder.appendingPathComponent("till.git")
+    try abGit(["init", "-q", "--bare", "-b", "main", remote.path], in: folder)
+    try abWrite(".env\n*.db\nnotes/\nnode_modules/\n.DS_Store\n", repo.appendingPathComponent(".gitignore"))
+    try abGit(["init", "-q", "-b", "main"], in: repo)
+    func commit(_ message: String, in place: URL) throws { try abGit(["commit", "-q", "--allow-empty", "-m", message], in: place) }
+    try abGit(["add", "."], in: repo)
+    try commit("first", in: repo)
+    try abGit(["remote", "add", "origin", remote.path], in: repo)
+    try abGit(["push", "-q", "origin", "main"], in: repo)
+    try abWrite("made again", repo.appendingPathComponent("node_modules/a/index.js"))
+    try abWrite("made again", repo.appendingPathComponent("packages/cart/node_modules/a/index.js"))
+    try abWrite("finder", repo.appendingPathComponent(".DS_Store"))
+    expectEqual(RepoCheck.run(repo.path).losses, [], "installed packages and Finder's own files are no loss")
+    // As codegraph makes it, and as a served repo's skills are linked.
+    try abWrite("*", repo.appendingPathComponent(".graphitree/.gitignore"))
+    try abWrite("index", repo.appendingPathComponent(".graphitree/codegraph.db"))
+    try abWrite(".claude/skills/tdd\n", repo.appendingPathComponent(".git/info/exclude"))
+    try FileManager.default.createDirectory(at: repo.appendingPathComponent(".claude/skills"), withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: repo.appendingPathComponent(".claude/skills/tdd"), withDestinationURL: folder)
+    expectEqual(RepoCheck.run(repo.path).losses, [], "nor are a project's index and a link to something kept elsewhere")
+
+    try abGit(["checkout", "-q", "-b", "idea"], in: repo)
+    try commit("idea", in: repo)
+    try abGit(["checkout", "-q", "main"], in: repo)
+    expectEqual(RepoCheck.run(repo.path).losses, ["1 commit not pushed"], "a commit on a branch that isn't checked out counts")
+    try abGit(["push", "-q", "origin", "idea"], in: repo)
+    expectEqual(RepoCheck.run(repo.path).losses, [], "until it's pushed")
+    try abGit(["checkout", "-q", "--detach"], in: repo)
+    try commit("tagged", in: repo)
+    try abGit(["tag", "v1"], in: repo)
+    try abGit(["checkout", "-q", "main"], in: repo)
+    expectEqual(RepoCheck.run(repo.path).losses, ["1 commit only a tag holds, which may not be pushed"], "so does one only a tag holds")
+    try abGit(["tag", "-d", "v1"], in: repo)
+
+    try abWrite("KEY=1", repo.appendingPathComponent(".env"))
+    expectEqual(RepoCheck.run(repo.path).losses, ["1 file git ignores: .env"], "a file git ignores is named, because no remote has it")
+    try abWrite("rows", repo.appendingPathComponent("data/shop ü.db"))
+    try abWrite("mine", repo.appendingPathComponent("notes/plan.md"))
+    try abWrite("rows", repo.appendingPathComponent("z.db"))
+    expectEqual(RepoCheck.run(repo.path).losses, ["4 files git ignores: .env, data/shop ü.db, notes/ and 1 more"], "and several are counted")
+
+    let tree = folder.appendingPathComponent("till-fix")
+    try abGit(["worktree", "add", "-q", "-b", "fix", tree.path], in: repo)
+    try commit("fix", in: tree)
+    expectEqual(RepoCheck.run(tree.path, isWorktree: true).losses, [], "a worktree's branch keeps its commits when it goes")
+    try abGit(["checkout", "-q", "--detach"], in: tree)
+    try commit("on no branch", in: tree)
+    expectEqual(RepoCheck.run(tree.path, isWorktree: true).losses, ["1 commit on no branch"], "but a commit on no branch goes with it")
+    try abGit(["branch", "kept"], in: tree)
+    expectEqual(RepoCheck.run(tree.path, isWorktree: true).losses, [], "until a branch has it")
+    try abWrite("KEY=2", tree.appendingPathComponent(".env"))
+    expectEqual(RepoCheck.run(tree.path, isWorktree: true).losses, ["1 file git ignores: .env"], "and so does a file git ignores")
+    let broken = folder.appendingPathComponent("broken")
+    try abWrite("gitdir: /nowhere", broken.appendingPathComponent(".git"))
+    for isWorktree in [true, false] { check(!RepoCheck.run(broken.path, isWorktree: isWorktree).canDelete, "a folder git can't read is never offered") }
+    let bareNew = folder.appendingPathComponent("new")
+    try abGit(["init", "-q", "-b", "main", bareNew.path], in: folder)
+    try abGit(["remote", "add", "origin", remote.path], in: bareNew)
+    expectEqual(RepoCheck.run(bareNew.path).losses, [], "a repo with nothing in it has nothing to lose")
+}
+
 /// A small graph of two projects, with links between them and a library.
 let abGraphJSON = #"{"nodes":[{"id":"a1","label":"A one","source_file":"personal/a/one.ts"}],"links":[]}"#
 
@@ -122,6 +185,7 @@ func arrangeChecks() throws {
     expectEqual(RepoCheck.run(lonely.path).uncommitted, 1, "git: a changed file counts as uncommitted")
     try abGit(["commit", "-q", "-am", "second"], in: lonely)
     expectEqual(RepoCheck.run(lonely.path).unpushed, 1, "git: a commit not pushed counts")
+    try tidyLossChecks(in: tidyFolder)
     try? FileManager.default.removeItem(at: tidyFolder)
 
     // MARK: Arrangement defaults and changes

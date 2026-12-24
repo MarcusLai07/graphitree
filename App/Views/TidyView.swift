@@ -110,7 +110,8 @@ struct TidyView: View {
             Button("Remove Worktree", role: .destructive) { remove(worktree) }
             Button("Cancel", role: .cancel) {}
         } message: { worktree in
-            Text("git removes the folder \(worktree.path). Its branch\(worktree.branch.map { " \($0)" } ?? "") and every commit stay in \(worktree.main), so nothing is lost.")
+            // On no branch, git calls the branch HEAD.
+            Text("git removes the folder \(worktree.path). \(worktree.branch.flatMap { $0 == "HEAD" ? nil : "Its branch \($0) and every commit stay" } ?? "Every commit stays") in \(worktree.main), so nothing is lost.")
         }
     }
 
@@ -269,7 +270,7 @@ struct TidyView: View {
         } else if let check {
             kind = check.canDelete ? .remove : .decide
             detail = why + " " + (check.canDelete
-                ? (check.isWorktree ? "Nothing uncommitted, so removing it loses nothing." : "Everything is committed and pushed, so deleting it loses nothing.")
+                ? (check.isWorktree ? "Everything in it is committed and on a branch, so removing it loses nothing." : "Every branch is committed and pushed, so deleting it loses nothing.")
                 : "Not safe to delete: \(check.losses.joined(separator: ", ")).")
         } else {
             kind = .checking
@@ -296,7 +297,7 @@ struct TidyView: View {
                     } else {
                         Button("Move to Trash") {
                             let remote = repos[path]?.remote.map { " It can be cloned again from \($0)." } ?? ""
-                            trashing = Trashing(paths: [path], note: "Everything in it is committed and pushed.\(remote)")
+                            trashing = Trashing(paths: [path], note: "Every branch in it is committed and pushed.\(remote)")
                         }
                         .buttonStyle(GoldButtonStyle())
                     }
@@ -463,10 +464,17 @@ struct TidyView: View {
     }
 
     private func remove(_ worktree: Worktree) {
+        // Asked again, because this is for good and someone can have worked in it since.
+        let check = RepoCheck.run(absolute(worktree.path), isWorktree: true)
+        guard check.canDelete else {
+            message = "Kept \(worktree.path): it now has \(check.losses.joined(separator: ", "))."
+            Task { await load() }
+            return
+        }
         let main = worktree.main.hasPrefix("/") ? worktree.main : absolute(worktree.main)
         let result = try? ProcessRunner.run("/usr/bin/git", ["-C", main, "worktree", "remove", absolute(worktree.path)], timeout: 60)
         if result?.status == 0 {
-            message = "Removed the worktree \(worktree.path). Its branch stays in \(worktree.main)."
+            message = "Removed the worktree \(worktree.path). Its commits stay in \(worktree.main)."
         } else {
             message = "git couldn't remove \(worktree.path): \(result?.errors.trimmingCharacters(in: .whitespacesAndNewlines) ?? "it didn't run")"
         }
