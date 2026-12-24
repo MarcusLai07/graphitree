@@ -97,7 +97,7 @@ struct TidyView: View {
             isPresented: Binding(get: { trashing != nil }, set: { if !$0 { trashing = nil } }),
             presenting: trashing
         ) { item in
-            Button("Move to Trash", role: .destructive) { trash(item.paths) }
+            Button("Move to Trash", role: .destructive) { Task { await trash(item.paths) } }
             Button("Cancel", role: .cancel) {}
         } message: { item in
             Text(item.paths.joined(separator: "\n") + "\n\n" + item.note + " You can put it back from the Trash, or with Put Back here.")
@@ -107,7 +107,7 @@ struct TidyView: View {
             isPresented: Binding(get: { removingWorktree != nil }, set: { if !$0 { removingWorktree = nil } }),
             presenting: removingWorktree
         ) { worktree in
-            Button("Remove Worktree", role: .destructive) { remove(worktree) }
+            Button("Remove Worktree", role: .destructive) { Task { await remove(worktree) } }
             Button("Cancel", role: .cancel) {}
         } message: { worktree in
             // On no branch, git calls the branch HEAD.
@@ -427,7 +427,25 @@ struct TidyView: View {
         }
     }
 
-    private func trash(_ paths: [String]) {
+    /// Why a repo has to stay after all, or nil when it can still go. Asked again right before it
+    /// goes, because someone can have worked in it since the page was opened.
+    private func whyKept(_ path: String, isWorktree: Bool = false) async -> String? {
+        let place = absolute(path)
+        message = "Checking \(path) once more…"
+        let check = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: RepoCheck.run(place, isWorktree: isWorktree)) }
+        }
+        message = nil
+        return check.canDelete ? nil : "Kept \(path). Not safe to delete: \(check.losses.joined(separator: ", "))."
+    }
+
+    private func trash(_ paths: [String]) async {
+        for path in paths where repos[path] != nil {
+            if let kept = await whyKept(path) {
+                message = kept
+                return await load()
+            }
+        }
         var moved: [(original: URL, inTrash: URL)] = []
         for path in paths {
             let url = URL(fileURLWithPath: absolute(path))
@@ -463,13 +481,10 @@ struct TidyView: View {
         Task { await load() }
     }
 
-    private func remove(_ worktree: Worktree) {
-        // Asked again, because this is for good and someone can have worked in it since.
-        let check = RepoCheck.run(absolute(worktree.path), isWorktree: true)
-        guard check.canDelete else {
-            message = "Kept \(worktree.path): it now has \(check.losses.joined(separator: ", "))."
-            Task { await load() }
-            return
+    private func remove(_ worktree: Worktree) async {
+        if let kept = await whyKept(worktree.path, isWorktree: true) {
+            message = kept
+            return await load()
         }
         let main = worktree.main.hasPrefix("/") ? worktree.main : absolute(worktree.main)
         let result = try? ProcessRunner.run("/usr/bin/git", ["-C", main, "worktree", "remove", absolute(worktree.path)], timeout: 60)
@@ -522,23 +537,25 @@ struct TidyView: View {
             }
         }
         let worktrees = Set(repoPaths.filter { known[$0]?.worktreeOf != nil })
-        let found: ([String: RepoCheck], [String: TidyAdvice.CopyVerdict]) = await withCheckedContinuation { continuation in
+        copies = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                // Side by side, because each waits for its remote to answer.
-                let paths = repoPaths.sorted(), lock = NSLock()
-                var checks: [String: RepoCheck] = [:]
-                DispatchQueue.concurrentPerform(iterations: paths.count) { index in
-                    let check = RepoCheck.run((root as NSString).appendingPathComponent(paths[index]), isWorktree: worktrees.contains(paths[index]))
-                    lock.withLock { checks[paths[index]] = check }
-                }
                 var verdicts: [String: TidyAdvice.CopyVerdict] = [:]
                 for (file, copy) in copyPairs {
                     verdicts[file] = TidyAdvice.compare(loose: (root as NSString).appendingPathComponent(file), copy: (root as NSString).appendingPathComponent(copy))
                 }
-                continuation.resume(returning: (checks, verdicts))
+                continuation.resume(returning: verdicts)
             }
         }
-        checks = found.0
-        copies = found.1
+        // Side by side, and each shown once it's known, because each waits for its remote to answer.
+        let paths = repoPaths.sorted()
+        let answers = AsyncStream<(String, RepoCheck)> { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                DispatchQueue.concurrentPerform(iterations: paths.count) { index in
+                    continuation.yield((paths[index], RepoCheck.run((root as NSString).appendingPathComponent(paths[index]), isWorktree: worktrees.contains(paths[index]))))
+                }
+                continuation.finish()
+            }
+        }
+        for await (path, check) in answers { checks[path] = check }
     }
 }

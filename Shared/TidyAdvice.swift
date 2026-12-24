@@ -68,17 +68,21 @@ struct RepoCheck: Equatable, Sendable {
 
     /// Ignored files a tool or Finder makes again.
     private static let madeAgain: Set<String> = StackScan.skippedFolders.union([
-        ".DS_Store", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".swc", ".eslintcache", "next-env.d.ts", "xcuserdata", ".swiftpm", ".gradle",
+        ".DS_Store", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".coverage", "htmlcov", ".ipynb_checkpoints",
+        ".swc", ".eslintcache", "next-env.d.ts", ".svelte-kit", ".astro", ".expo", "test-results", "npm-debug.log",
+        "xcuserdata", ".swiftpm", ".gradle", ".dart_tool", "obj",
     ])
+    private static let madeAgainEndings = [".tsbuildinfo", ".pyc", ".egg-info"]
 
     /// The same for a project's index, whose files git lists one by one. A link holds nothing itself.
     private static func isNoLoss(_ file: String, in repo: String) -> Bool {
-        if madeAgain.contains((file as NSString).lastPathComponent) || file.hasSuffix(".tsbuildinfo") || file.split(separator: "/").contains(Substring(ProjectDatabase.folderName)) { return true }
+        let name = (file as NSString).lastPathComponent
+        if madeAgain.contains(name) || madeAgainEndings.contains(where: name.hasSuffix) || file.split(separator: "/").contains(Substring(ProjectDatabase.folderName)) { return true }
         return (try? FileManager.default.destinationOfSymbolicLink(atPath: repo + "/" + file)) != nil
     }
 
     /// Keeps git from asking for a password, in a terminal or a window: no answer will do.
-    private static let neverAsk = ["GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never", "GCM_INTERACTIVE": "never"]
+    private static let neverAsk = ["GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS_REQUIRE": "never", "GCM_INTERACTIVE": "never"]
 
     /// Asks git about a repo, and its remotes what they have. One git can't answer for is never
     /// offered for deletion.
@@ -117,33 +121,39 @@ struct RepoCheck: Equatable, Sendable {
             check.inSubmodules += run(path + "/" + inner).losses.map { "in \(inner): \($0)" }
         }
 
-        // What the remotes have at this moment. A worktree's commits stay in its main repo.
+        // What the remotes have at this moment, which the last fetch can't say: a branch can be gone,
+        // or have been pushed over. A worktree's commits stay in its main repo.
         check.hasRemote = !remotes.isEmpty
         func tips(_ start: String) -> [String] { refs.filter { $0[0].hasPrefix(start) }.map { $0[1] } }
-        var there = Set<String>(), pushed = Set(isWorktree ? tips("refs/remotes/") : [])
+        let branches = tips("refs/heads/"), tags = tips("refs/tags/")
+        let names = Set(refs.map { $0[0] }), here = Set(refs.map { $0[1] } + head)
+        var pushed = Set(isWorktree ? tips("refs/remotes/") : []), changed: [String: [String: String]] = [:]
         for remote in isWorktree ? [] : lines(remotes) {
             guard let listed = git(["ls-remote", "--heads", "--tags", remote], timeout: 15) else { continue }
             check.isRemoteThere = true
-            var names = Set<String>()
             for line in lines(listed) {
                 let parts = line.split(separator: "\t").map(String.init)
                 guard parts.count == 2 else { continue }
-                there.insert(parts[0])
-                if parts[1].hasPrefix("refs/heads/") { names.insert("refs/remotes/\(remote)/" + parts[1].dropFirst("refs/heads/".count)) }
+                if here.contains(parts[0]) {
+                    pushed.insert(parts[0])
+                } else if parts[1].hasPrefix("refs/heads/"), names.contains("refs/remotes/\(remote)/" + parts[1].dropFirst("refs/heads/".count)) {
+                    changed[remote, default: [:]][parts[1]] = parts[0]
+                }
             }
-            // A branch that changed there since the last fetch can have a whole new history, so the
-            // remote is asked whether it has the commit fetched back then. Nothing is downloaded.
-            let fetched = Set(refs.filter { names.contains($0[0]) }.map { $0[1] }), moved = fetched.subtracting(there)
-            let still = moved.isEmpty ? nil : git(["fetch", "--negotiate-only"] + moved.sorted().map { "--negotiation-tip=\($0)" } + [remote], timeout: 15)
-            pushed.formUnion(fetched.subtracting(moved).union(moved.intersection(lines(still ?? ""))))
         }
         /// How many commits only the first ones hold, less what's at a remote.
         func commits(_ from: [String], notIn others: [String] = []) -> Int? {
-            let only = Set(from).subtracting(there)
-            guard !only.isEmpty else { return 0 }
-            return git(["rev-list", "--count"] + only.sorted() + ["--not"] + (others + pushed)).flatMap(Int.init)
+            guard !from.isEmpty else { return 0 }
+            return git(["rev-list", "--count"] + Set(from).sorted() + ["--not"] + pushed.union(others).sorted()).flatMap(Int.init)
         }
-        let branches = tips("refs/heads/"), tags = tips("refs/tags/")
+        // Only what's in the branches that changed can tell whether they still have the rest. It's
+        // fetched for that, and no branch or remote branch in this repo moves.
+        if !changed.isEmpty, commits(head + branches + tags) != 0 {
+            for (remote, tips) in changed {
+                let quietly = ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap="]
+                if git(quietly + [remote] + tips.keys.sorted(), timeout: 60) != nil { pushed.formUnion(tips.values) } else { check.isRemoteThere = false }
+            }
+        }
         guard let unpushed = commits(head + branches), let onlyTagged = commits(tags, notIn: head + branches), let onNoBranch = commits(head, notIn: branches + tags)
         else {
             check.isUnread = true
