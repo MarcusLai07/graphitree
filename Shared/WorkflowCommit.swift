@@ -300,8 +300,16 @@ enum WorkflowCommit {
         }.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         guard let start = lines.firstIndex(where: { $0.range(of: #"^["']?on["']?\s*:"#, options: .regularExpression) != nil }) else { return false }
         func hasPush(_ text: String) -> Bool { text.range(of: #"(^|[\s\[,{"'-])push($|[\s\],}:"'])"#, options: .regularExpression) != nil }
-        let inline = String(lines[start].drop { $0 != ":" }.dropFirst())
-        if !inline.trimmingCharacters(in: .whitespaces).isEmpty { return hasPush(inline) }
+        // Brackets may start on the next line, and go on over several.
+        func isOpen(_ text: String) -> Bool { text.filter { "[{".contains($0) }.count > text.filter { "]}".contains($0) }.count }
+        var rest = lines[(start + 1)...]
+        var inline = lines[start].drop { $0 != ":" }.dropFirst().trimmingCharacters(in: .whitespaces)
+        if inline.isEmpty, let next = rest.first?.trimmingCharacters(in: .whitespaces), next.hasPrefix("[") || next.hasPrefix("{") {
+            inline = next
+            rest = rest.dropFirst()
+        }
+        while isOpen(inline), let next = rest.popFirst() { inline += " " + next }
+        if !inline.isEmpty { return isOpen(inline) || hasPush(inline) }
         // A list's dashes may sit at the same depth as `on:`.
         let block = lines[(start + 1)...].prefix { indent($0) > 0 || $0.hasPrefix("- ") }
         guard let push = block.firstIndex(where: hasPush), let depth = block.first.map(indent), indent(block[push]) == depth else { return false }
@@ -359,9 +367,10 @@ enum WorkflowCommit {
         }
     }
 
+    /// Told by the host alone: a repo or a folder can have another place in its name.
     static func place(_ url: String) -> String {
-        let url = url.lowercased()
-        return [("github", "GitHub"), ("gitlab", "GitLab"), ("bitbucket", "Bitbucket")].first { url.contains($0.0) && !url.hasPrefix("/") }?.1 ?? "its remote"
+        let host = GitHosts.host(ofRemote: url) ?? ""
+        return [("github", "GitHub"), ("gitlab", "GitLab"), ("bitbucket", "Bitbucket")].first { host.contains($0.0) }?.1 ?? "its remote"
     }
 
     /// Git's own reason, in a line or two, without anything secret a remote's address may hold.

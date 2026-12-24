@@ -331,6 +331,10 @@ func workflowCommitChecks() throws {
         ("on:\n  push:\n    branches: [trunk]\n  pull_request:\n", false, "another branch"), ("on:\n  push:\n    tags: ['v*']\n", false, "tags only"),
         ("on:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: boolean\n", false, "an input called push"), ("on: pull_request # not push\n", false, "a comment"),
         ("name: push\non:\n  schedule:\n    - cron: '0 0 * * *'\n", false, "a name"),
+        ("on: [\n  pull_request,\n  push,\n]\njobs: {}\n", true, "a list in brackets over several lines"), ("on: [pull_request, # both\n     push]\n", true, "a list that goes on to the next line"),
+        ("on: {\n  pull_request: {},\n  push: {}\n}\n", true, "braces over several lines"), ("on: [\n  pull_request\n]\njobs:\n  push:\n    steps: []\n", false, "a job called push after the list"),
+        ("on:\n  [pull_request,\n   push]\n", true, "a list that starts on the next line"), ("on:\n  push:\n    branches:\n      [trunk]\n", false, "another branch, in a list of its own"),
+        ("on: [\n  pull_request,\n", true, "a list that never closes, so it can't tell"),
     ]
     for (yaml, expected, name) in runs { expectEqual(WorkflowCommit.runsOnPush(yaml, branch: "main"), expected, "GitHub Actions on a push to main: \(name)") }
     let studio = try makeRepo("studio", files: [".github/workflows/ci.yml": "on: push\n", "vercel.json": "{}\n"])
@@ -338,6 +342,8 @@ func workflowCommitChecks() throws {
     check(step.pushes && step.isWarning && step.text.hasSuffix("The push may start its GitHub Actions and deploy it to Vercel"), "a push that starts something says so first: \(step.text)")
 
     expectEqual(["git@github.com:a/b.git", "git@github-mine:a/b.git", "https://gitlab.com/a/b", bare("kiln")].map(WorkflowCommit.place), ["GitHub", "GitHub", "GitLab", "its remote"], "where it pushes, in words")
+    expectEqual(["git@gitlab.com:studio/github-tools.git", "https://github-bot:s3cret@bitbucket.org/a/b.git", "ssh://git@github.com:22/gitlab/b.git", "../github-copy.git", "file:///Volumes/github/b.git"].map(WorkflowCommit.place),
+                ["GitLab", "Bitbucket", "GitHub", "its remote", "its remote"], "the host names the place, not a folder, a repo or a sign-in")
     expectEqual(WorkflowCommit.reason(ProcessOutput(status: 1, output: "", errors: "remote: error: GH006\nhint: no\nfatal: no access to https://me:s3cret@host/x\n", timedOut: false)),
                 "GH006 no access to https://host/x", "git's reason is passed on without its hints, or a password in an address")
 }
