@@ -468,7 +468,7 @@ enum OpenCodeUsage {
         request.setValue("Bearer \(signIn.token)", forHTTPHeaderField: "Authorization")
         request.setValue(signIn.workspace, forHTTPHeaderField: "x-opencode-org-id")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await URLSession.uncached.data(for: request)
             if let problem = goProblem(status: (response as? HTTPURLResponse)?.statusCode ?? 0) { return .failure(problem) }
             guard let reading = goReading(data, fetchedAt: Date()) else { return .failure(.unreadable) }
             return .success(reading)

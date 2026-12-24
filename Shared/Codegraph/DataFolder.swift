@@ -66,7 +66,7 @@ enum DataFolder {
     /// it's where one would be made.
     static func opened(saved: (String) -> String?, home: String) -> URL {
         // In the top folder of the disk, so that where the app was started from never counts.
-        GraphLocator.outDirectory(cwd: "/", home: home, saved: saved)
+        GraphLocator.find(cwd: "/", home: home, saved: saved, mapped: { [] }).folder
             ?? URL(fileURLWithPath: home + "/Documents/GitHub", isDirectory: true).appendingPathComponent(name, isDirectory: true)
     }
 

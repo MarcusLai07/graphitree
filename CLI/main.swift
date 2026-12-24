@@ -76,6 +76,13 @@ let text = words.dropFirst().joined(separator: " ")
 
 let noFolder = "couldn't find Graphitree's folder. Open a map in Graphitree, run this inside a folder it maps, or pass --graph <folder>."
 
+/// Graphitree's folder for this command. One that was passed over is told beside the answer, not in it.
+func findFolder() -> URL? {
+    let found = GraphLocator.find(explicit: options["--graph"])
+    if let passedOver = found.passedOver { FileHandle.standardError.write(Data("graphitree: \(GraphLocator.passedOverNote(passedOver))\n".utf8)) }
+    return found.folder
+}
+
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("graphitree: \(message)\n".utf8))
     exit(1)
@@ -92,7 +99,7 @@ func runBackup() -> Never {
         // The background job's log only notes runs that did something.
         guard !lines.isEmpty else { exit(0) }
     } else {
-        guard let out = GraphLocator.outDirectory(explicit: options["--graph"]) else {
+        guard let out = findFolder() else {
             fail(noFolder)
         }
         let jobOptions = BackupJob.Options(only: text.isEmpty ? nil : text, ifDue: flags.contains("--if-due"), dryRun: flags.contains("--dry-run"))
@@ -127,7 +134,7 @@ func runBackground() -> Never {
 /// `graphitree index`: refreshes every project, or the one that's named, as Graphitree does when its
 /// window opens.
 func runIndex() -> Never {
-    guard let out = GraphLocator.outDirectory(explicit: options["--graph"]) else { fail(noFolder) }
+    guard let out = findFolder() else { fail(noFolder) }
     guard let program = CodegraphSetup.installed() else { fail(CodegraphSetup.notInstalled) }
     var round = RefreshRound(source: GraphSource(outDirectory: out), program: program, cacheDirectory: AppSupport.indexes, locks: AppSupport.locks)
     var hasFailed = false
@@ -179,7 +186,7 @@ if command == "background" { runBackground() }
 if command == "index" { runIndex() }
 if command == "uninstall" { runUninstall() }
 
-guard let out = GraphLocator.outDirectory(explicit: options["--graph"]) else {
+guard let out = findFolder() else {
     fail(noFolder)
 }
 let source = GraphSource(outDirectory: out)

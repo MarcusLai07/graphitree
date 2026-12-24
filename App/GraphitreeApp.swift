@@ -11,6 +11,8 @@ struct GraphitreeApp: App {
     init() {
         _model = State(initialValue: AppModel())
         launchBehavior = MenuBarSettings.startsInMenuBar ? .suppressed : .automatic
+        // Up to 0.14.1, answers about usage could be kept in a file, with the sign-in that asked for them.
+        URLCache.shared.removeAllCachedResponses()
         // Starts the daily update check.
         _ = Updates.shared
     }

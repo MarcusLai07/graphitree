@@ -347,31 +347,50 @@ enum SessionDigest {
         let installs: [(name: String, projects: Int)] = projectsByPackage.map { (name: $0.key, projects: $0.value.count) }
         let ranked = installs.sorted { a, b in a.projects == b.projects ? a.name < b.name : a.projects > b.projects }.prefix(30)
         if !ranked.isEmpty {
-            digest += "\n\nPackages installed in those sessions (name: projects): " + ranked.map { "\($0.name): \($0.projects)" }.joined(separator: ", ")
+            // One can be installed from an address with a sign-in in it.
+            digest += "\n\nPackages installed in those sessions (name: projects): " + ranked.map { "\(redacted($0.name)): \($0.projects)" }.joined(separator: ", ")
         }
         return digest
     }
 
     /// Shapes of keys, tokens and passwords people paste into a session. The digest can go to a
     /// different provider than the session did, so these never leave the Mac.
-    private static let secretPatterns: [(pattern: String, keep: String)] = [
-        (#"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)"#, ""),
-        (#"\b(sk|rk|pk)-[A-Za-z0-9_-]{16,}"#, ""),
-        (#"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"#, ""),
-        (#"\b(AKIA|ASIA)[0-9A-Z]{16}\b"#, ""),
-        (#"\bxox[abprs]-[A-Za-z0-9-]{10,}"#, ""),
-        (#"\bAIza[0-9A-Za-z_-]{30,}"#, ""),
-        (#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, ""),
-        (#"(?i)\b((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*[:=]\s*)\S+"#, "$1"),
-        // Any other long run of letters and digits, such as a token from a service not named above.
-        (#"\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}"#, ""),
-    ]
+    private static let secretPatterns: [(pattern: String, keep: String)] = {
+        // `password`, and names with it in them: `DB_PASSWORD`, `clientSecret`, `aws_secret_access_key`.
+        // How much of what's around it is looked at is limited, so that a long text without spaces stays quick.
+        let name = #"[A-Za-z0-9_.-]{0,40}(?:password|passwd|passphrase|passcode|pwd|secret|token|credential|(?:api|access|private|account)[_-]?key)[A-Za-z0-9_-]{0,40}"#
+        // In quotes it can have spaces, and the quotes can be escaped, as in JSON inside a string.
+        let value = #"(?:\\"(?:(?!\\").)*\\"|"(?:\\.|[^"\\])*"|'[^']*'|`[^`]*`|\S+)"#
+        return [
+            (#"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)"#, ""),
+            (#"\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}"#, ""),
+            (#"\b(?:(?:sk|rk|pk)_(?:live|test)|whsec)_[A-Za-z0-9]{8,}"#, ""),
+            (#"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"#, ""),
+            (#"\b(?:glpat-|npm_|hf_|shpat_|dop_v1_|ya29\.|SG\.)[A-Za-z0-9_.-]{16,}"#, ""),
+            (#"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#, ""),
+            (#"\bx(?:ox[abeprs]|app)-[A-Za-z0-9-]{10,}"#, ""),
+            (#"hooks\.slack\.com/services/\S+"#, ""),
+            (#"\bAIza[0-9A-Za-z_-]{30,}"#, ""),
+            (#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, ""),
+            // In an address: `postgres://ann:hunter2@host`, up to the last @, and a token in the name's place.
+            (#"(://[^\s/:@]*:)\S+@"#, "$1[redacted]@"),
+            (#"(://)[^\s/:@]{16,}@"#, "$1[redacted]@"),
+            (#"(?i)\b(bearer|basic)\s+(?=\S*[0-9=])[A-Za-z0-9._~+/=-]{6,}"#, "$1 [redacted]"),
+            // After a name, however it's set: `=`, `:`, `:=`, `=>`, with the name in quotes or not.
+            (#"(?i)("# + name + #"[\\"'`\]]{0,3}\s*(?::=|=>|[:=])\s*)"# + value, "$1[redacted]"),
+            (#"(?i)(?<![A-Za-z0-9_.-])(--?"# + name + #"\s+)(?!\[redacted\])"# + value, "$1[redacted]"),
+            (#"((?:^|\s)(?:-u|--user)\s+[^\s:]+:)\S+"#, "$1[redacted]"),
+            (#"(?i)\b((?:password|passphrase|passcode|pwd)\s+(?:is|was|to)\s+)(?!\[redacted\])"# + value, "$1[redacted]"),
+            // Any other long run of letters and digits, such as a token from a service not named above.
+            (#"\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}"#, ""),
+        ].map { ($0.0, $0.1.isEmpty ? "[redacted]" : $0.1) }
+    }()
 
     /// The text with anything that looks like a secret replaced by [redacted].
     static func redacted(_ text: String) -> String {
         var result = text
         for (pattern, keep) in secretPatterns {
-            result = result.replacingOccurrences(of: pattern, with: keep + "[redacted]", options: .regularExpression)
+            result = result.replacingOccurrences(of: pattern, with: keep, options: .regularExpression)
         }
         return result
     }

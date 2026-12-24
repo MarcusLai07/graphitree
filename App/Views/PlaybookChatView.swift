@@ -12,7 +12,7 @@ struct PlaybookChatView: View {
 
     @State private var draft = ""
     @FocusState private var isTyping: Bool
-    @State private var learning: (digest: String, messages: Int, sessions: Int)?
+    @State private var learning: (digest: String, sessions: Int)?
     @State private var isPreparingLearning = false
 
     private static let suggestions = [
@@ -61,17 +61,12 @@ struct PlaybookChatView: View {
                 Task { await prepareLearning() }
             }
         }
-        .alert(
-            learning.map { "Learn from \($0.sessions) session file\($0.sessions == 1 ? "" : "s")?" } ?? "",
-            isPresented: Binding(get: { learning != nil }, set: { if !$0 { learning = nil } })
-        ) {
-            Button("Learn") {
-                if let learning { model.learnFromSessions(digest: learning.digest, playbook: playbook, scan: scan) }
-                learning = nil
+        .sheet(isPresented: Binding(get: { learning != nil }, set: { if !$0 { learning = nil } })) {
+            if let learning {
+                LearnSheet(text: learning.digest, sessions: learning.sessions, engineName: engineName, tokens: learningTokens(learning.digest)) {
+                    model.learnFromSessions(digest: learning.digest, playbook: playbook, scan: scan)
+                }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(learningMessage)
         }
     }
 
@@ -136,18 +131,17 @@ struct PlaybookChatView: View {
         isPreparingLearning = true
         let found = await model.sessionDigest()
         isPreparingLearning = false
-        learning = found.messages == 0 ? nil : (digest: found.text, messages: found.messages, sessions: found.sessions)
+        learning = found.messages == 0 ? nil : (digest: found.text, sessions: found.sessions)
         if found.messages == 0 {
             model.sendChat("Learn how I work from my recent sessions.", playbook: playbook, scan: scan, extraContext: "There are no Claude Code session messages from the last \(AppModel.insightDays) days on this Mac. Say so, and offer to ask a few questions instead.")
         }
     }
 
-    private var learningMessage: String {
-        guard let learning else { return "" }
+    /// Roughly what it costs to read, with what the model is told besides.
+    private func learningTokens(_ digest: String) -> Int {
         let overhead: Int
         if case .success(let engine) = model.chatEngine(), case .claudeCode = engine.backend { overhead = 45_000 } else { overhead = 3_000 }
-        let tokens = learning.digest.count / 4 + overhead
-        return "Sends \(learning.messages.formatted()) of your own messages from the last \(AppModel.insightDays) days to \(engineName): about \(TokenCount.short(tokens)) tokens. Tool output and pasted files aren't included, and anything that looks like a key, token or password is taken out first. It suggests notes and picks without private details, and nothing is saved until you apply them."
+        return digest.count / 4 + overhead
     }
 
     // MARK: - Conversation
@@ -382,5 +376,53 @@ enum TokenCount {
     /// Such as `120k`.
     static func short(_ count: Int) -> String {
         count >= 1_000_000 ? String(format: "%.1fM", Double(count) / 1_000_000) : count >= 1_000 ? "\(count / 1_000)k" : "\(count)"
+    }
+}
+
+/// What Learn From My Sessions sends, word for word, to read before it goes: secrets are taken out by
+/// their looks, and one that looks like an ordinary word can only be seen by the person.
+struct LearnSheet: View {
+    let text: String
+    let sessions: Int
+    let engineName: String
+    let tokens: Int
+    let learn: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Learn from \(sessions) session file\(sessions == 1 ? "" : "s")?").font(.title3.weight(.semibold))
+                Text("This is all that goes from your sessions to \(engineName): your own messages from the last \(AppModel.insightDays) days, newest first, as many as fit. It's about \(TokenCount.short(tokens)) tokens with your Playbook. Tool output and pasted files aren't in it.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ScrollView {
+                Text(text)
+                    .font(.caption)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+            .frame(height: 300)
+            .cardSurface()
+            Text("What looks like a key, token or password is already [redacted]. Look for any that isn't before you send it. Nothing it suggests is saved until you apply it.")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(SoftButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                Button("Learn") {
+                    learn()
+                    dismiss()
+                }
+                .buttonStyle(GoldButtonStyle())
+            }
+        }
+        .padding(20)
+        .frame(width: 620)
     }
 }
