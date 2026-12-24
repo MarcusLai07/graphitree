@@ -244,8 +244,8 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--sessions" {
 
 var failures = 0
 
-func check(_ condition: @autoclosure () -> Bool, _ name: String) {
-    let holds = condition()
+func check(_ condition: @autoclosure () throws -> Bool, _ name: String) rethrows {
+    let holds = try condition()
     guard selection.reports else { return }
     if holds {
         print("ok    \(name)")
@@ -1194,6 +1194,8 @@ try group("rulesBlock") { try rulesBlockChecks() }
 try group("notesPlaces") { try notesPlacesChecks() }
 try group("notesMove") { try notesMoveChecks() }
 try group("notesPage") { try notesPageChecks() }
+try group("notesRead") { try notesReadChecks() }
+try group("notesSave") { try notesSaveChecks() }
 try group("connection") { try connectionChecks() }
 try group("usage") { try usageChecks() }
 group("usageWeeklyPeriod") { usageWeeklyPeriodChecks() }

@@ -14,6 +14,19 @@ func rulesBlockChecks() throws {
     check(block.contains("Before you add a library, run `graphitree pick <job>`."), "rules: library rules are pointed to, not repeated")
     check(!RulesBlock.text(book, command: nil)!.contains("`"), "rules: without the command, nothing says to run it")
 
+    // Tools other than Claude Code are told about the notes, which it loads by itself.
+    let twoLines = "When you start in a repo, run `graphitree notes` and open what fits the task.\nWhen you learn something the code doesn't show, or I correct you, save it with `graphitree notes save`.\n" + RulesBlock.endMarker
+    check(RulesBlock.text(book, command: "graphitree", usesNotes: true)!.hasSuffix("\n\n" + twoLines) && !block.contains("notes"), "rules: a tool that needs it is told where the notes are, and Claude isn't")
+    let alone = RulesBlock.text(Playbook(), command: "graphitree", usesNotes: true)
+    check(alone?.hasSuffix(twoLines) == true && alone?.contains("Never") == false && alone?.contains("Playbook") == false, "rules: also when there are no rules")
+    expectEqual(RulesBlock.text(Playbook(), command: nil, usesNotes: true), nil, "rules: but not when the command can't be run")
+
+    let tools = AICatalog.codingTools.map { $0.instructionsFile(home: "/h") } + ["/h/mine.md"]
+    let texts = RulesBlock.texts(for: tools, book, command: "graphitree", hasNotes: true, home: "/h")
+    check(texts["/h/.claude/CLAUDE.md"] == block && texts["/h/.codex/AGENTS.md"]?.hasSuffix(twoLines) == true && texts["/h/mine.md"]?.hasSuffix(twoLines) == true && texts.count == tools.count, "rules: every tool's file but Claude's has the notes")
+    check(RulesBlock.texts(for: tools, book, command: "graphitree", hasNotes: false, home: "/h").values.allSatisfy { $0 == block }, "rules: and none does before any are kept here")
+    expectEqual(RulesBlock.texts(for: tools, Playbook(), command: "graphitree", hasNotes: true, home: "/h").count, tools.count - 1, "rules: with no rules, Claude's has nothing to say")
+
     let mine = "# Mine\n\n" + AgentSetup.block(guidePath: "/g.md", root: "/r") + "\n"
     let both = RulesBlock.applying(block, to: mine)
     check(RulesBlock.isIn(both) && AgentSetup.isConnected(both) && !RulesBlock.isIn(mine), "rules: found beside Graphitree's other block, and neither is taken for the other")
@@ -27,6 +40,7 @@ func rulesBlockChecks() throws {
     book.habits["never"] = (1...80).map { "Rule \($0) has six words here." }.joined(separator: "\n")
     let long = RulesBlock.text(book, command: "graphitree")!
     check(long.split(whereSeparator: \.isWhitespace).count <= RulesBlock.wordLimit && long.contains("more: run `graphitree how`"), "rules: kept to 300 words, and it says how many are left")
+    check(RulesBlock.text(book, command: "graphitree", usesNotes: true)!.split(whereSeparator: \.isWhitespace).count <= RulesBlock.wordLimit, "rules: with the notes too")
     check(long.contains("Always:\n- Keep reports short."), "rules: a long Never list doesn't push the Always lines out")
 
     // Saving the Playbook keeps the block current where it is, and only there.
@@ -44,19 +58,19 @@ func rulesBlockChecks() throws {
     expectEqual(files.map { RulesBlock.state(in: $0, block: block) }, [.current, .none, .none], "rules: the screen can say which tools have them")
     book.habits["never"] = "Don't guess."
     expectEqual(RulesBlock.state(in: claude, block: RulesBlock.text(book, command: "graphitree")), .old, "rules: and which have an old version")
-    let first = RulesBlock.refresh(files: files, playbook: book, command: "graphitree")
+    let first = RulesBlock.refresh(files: files) { _ in RulesBlock.text(book, command: "graphitree") }
     expectEqual(first.updated, [claude], "rules: a file that has them is brought up to date")
     check(text(claude)?.contains("- Don't guess.\n") == true && text(claude)?.hasPrefix("# Mine\n") == true, "rules: with the new line, and the rest as it was")
     let beside = try FileManager.default.contentsOfDirectory(atPath: folder.path)
     check(beside.contains { $0.hasPrefix("CLAUDE.md.graphitree-backup-") }, "rules: a copy from before is beside it")
     expectEqual(text(other), "# Other\n", "rules: a file without them is left alone")
     check(!FileManager.default.fileExists(atPath: files[2]), "rules: and none is made")
-    expectEqual(RulesBlock.refresh(files: files, playbook: book, command: "graphitree").updated, [], "rules: nothing is written when nothing changed")
-    expectEqual(RulesBlock.refresh(files: files, playbook: Playbook(), command: "graphitree").updated, [claude], "rules: with the last rule gone, the block goes too")
+    expectEqual((RulesBlock.refresh(files: files) { _ in RulesBlock.text(book, command: "graphitree") }).updated, [], "rules: nothing is written when nothing changed")
+    expectEqual((RulesBlock.refresh(files: files) { _ in nil }).updated, [claude], "rules: with the last rule gone, the block goes too")
     expectEqual(text(claude), "# Mine\n", "rules: leaving what was there")
     let damaged = folder.appendingPathComponent("damaged.md").path
     FileManager.default.createFile(atPath: damaged, contents: Data(block.utf8) + Data([0xff, 0xfe]))
-let unread = FileManager.default.contents(atPath: damaged)
-    expectEqual(RulesBlock.refresh(files: [damaged], playbook: book, command: nil).problems.count, 1, "rules: one that has them and can't be read as text is said to be out of date")
+    let unread = FileManager.default.contents(atPath: damaged)
+    expectEqual((RulesBlock.refresh(files: [damaged]) { _ in RulesBlock.text(book, command: nil) }).problems.count, 1, "rules: one that has them and can't be read as text is said to be out of date")
     expectEqual(FileManager.default.contents(atPath: damaged), unread, "rules: and it isn't touched")
 }

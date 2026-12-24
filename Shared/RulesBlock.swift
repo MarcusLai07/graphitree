@@ -11,15 +11,26 @@ enum RulesBlock {
     private static let marked = MarkedBlock(markers: [(startMarker, endMarker)])
 
     /// The block, or nil when there's nothing to say. `command` runs Graphitree from a shell.
-    static func text(_ playbook: Playbook, command: String?) -> String? {
-        let (never, always) = (lines("never", in: playbook), lines("always", in: playbook))
-        guard !never.isEmpty || !always.isEmpty else { return nil }
-        let fitting = fitting(never: never, always: always, command: command)
-        return block(never: fitting.never, always: fitting.always, left: never.count + always.count - fitting.never.count - fitting.always.count, command: command)
+    /// `usesNotes` is for a tool that has to be told about the notes. Claude Code loads them by itself.
+    static func text(_ playbook: Playbook, command: String?, usesNotes: Bool = false) -> String? {
+        let (never, always) = (lines("never", in: playbook), lines("always", in: playbook)), notes = usesNotes ? command : nil
+        guard !never.isEmpty || !always.isEmpty || notes != nil else { return nil }
+        let fitting = fitting(never: never, always: always, command: command, notes: notes)
+        return block(never: fitting.never, always: fitting.always, left: never.count + always.count - fitting.never.count - fitting.always.count, command: command, notes: notes)
     }
 
-    private static func block(never: [String], always: [String], left: Int, command: String?) -> String {
-        var parts = ["## How I work\nFrom my Playbook in Graphitree. A repo's own instructions win over these."]
+    /// The block for each tool's file, less the ones with nothing to say. Once some notes are kept in
+    /// Graphitree, every tool but Claude Code is told about them.
+    static func texts(for files: [String], _ playbook: Playbook, command: String?, hasNotes: Bool, home: String) -> [String: String] {
+        let claude = AICatalog.codingTools.first { $0.id == "claude-code" }?.instructionsFile(home: home)
+        return Dictionary(files.compactMap { file in
+            text(playbook, command: command, usesNotes: hasNotes && file != claude).map { (file, $0) }
+        }) { first, _ in first }
+    }
+
+    private static func block(never: [String], always: [String], left: Int, command: String?, notes: String?) -> String {
+        let hasRules = !never.isEmpty || !always.isEmpty
+        var parts = ["## How I work" + (hasRules ? "\nFrom my Playbook in Graphitree. A repo's own instructions win over these." : "")]
         func add(_ title: String, _ lines: [String]) {
             if !lines.isEmpty { parts.append(title + ":\n" + lines.map { "- " + $0 }.joined(separator: "\n")) }
         }
@@ -27,14 +38,17 @@ enum RulesBlock {
         add("Always", always)
         if left > 0 { parts.append("\(left) more: " + (command.map { "run `\($0) how`." } ?? "they're in the Playbook.")) }
         if let command { parts.append("Before you add a library, run `\(command) pick <job>`.") }
+        if let notes {
+            parts.append("When you start in a repo, run `\(notes) notes` and open what fits the task.\nWhen you learn something the code doesn't show, or I correct you, save it with `\(notes) notes save`.")
+        }
         return startMarker + "\n" + parts.joined(separator: "\n\n") + "\n" + endMarker
     }
 
     /// The first of each that fit, taken in turns so that a long list doesn't push the other one out.
-    private static func fitting(never: [String], always: [String], command: String?) -> (never: [String], always: [String]) {
+    private static func fitting(never: [String], always: [String], command: String?, notes: String?) -> (never: [String], always: [String]) {
         func words(_ text: String) -> Int { text.split(whereSeparator: \.isWhitespace).count }
         // What's left once everything around the lines is there, with a dash before each line.
-        var room = wordLimit - words(block(never: ["x"], always: ["x"], left: 1, command: command)) + 4
+        var room = wordLimit - words(block(never: ["x"], always: ["x"], left: 1, command: command, notes: notes)) + 4
         func takes(_ line: String) -> Bool {
             guard room >= words(line) + 1 else { return false }
             room -= words(line) + 1
@@ -76,16 +90,16 @@ enum RulesBlock {
         return there == block ? .current : .old
     }
 
-    /// Brings the block up to date in the files that have it. Nothing is added to the others.
-    static func refresh(files: [String], playbook: Playbook, command: String?) -> (updated: [String], problems: [String]) {
-        let block = text(playbook, command: command)
+    /// Brings the block up to date in the files that have it, by what each should have. Nothing is
+    /// added to the others.
+    static func refresh(files: [String], block: (String) -> String?) -> (updated: [String], problems: [String]) {
         var updated: [String] = [], problems: [String] = []
         for file in files {
             guard let data = FileManager.default.contents(atPath: file), data.range(of: Data(startMarker.utf8)) != nil else { continue }
             do {
                 let old = try AgentSetup.text(at: file) ?? ""
                 guard isIn(old) else { continue }
-                let new = block.map { applying($0, to: old) } ?? removing(from: old)
+                let new = block(file).map { applying($0, to: old) } ?? removing(from: old)
                 guard new != old else { continue }
                 try AgentSetup.backUp(file)
                 try AgentSetup.write(new, to: file)

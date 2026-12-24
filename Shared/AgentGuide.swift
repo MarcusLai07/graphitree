@@ -53,6 +53,8 @@ enum AgentGuide {
         var folders: [GuideFolder] = []
         /// The owner's separate graphs, when there's more than one.
         var graphs: [GuideGraph] = []
+        /// Whether the owner keeps notes on their projects in Graphitree.
+        var hasNotes = false
         /// How to run Graphitree's command from a shell, or nil when it can't be.
         var command: String?
     }
@@ -86,6 +88,18 @@ enum AgentGuide {
         }
         lines.append("\(inputs.command == nil ? "Use" : "Without a shell, use") Graphitree's MCP tools if they're connected: `ask_graph` with the task and `what_depends_on` with a name. Add `\"project\"` when you aren't working inside the project, or `\"everywhere\": true` to look across projects. `find_pick`, `get_stack` and `how_owner_works` answer from the owner's playbook.")
         lines.append("")
+        if inputs.hasNotes {
+            lines.append("## Notes on each project")
+            lines.append("")
+            lines.append("What the owner and their AI tools have learned that the code doesn't show. Claude Code loads the list for a project by itself. Any other tool should read it when it starts there.")
+            lines.append("")
+            if let command = inputs.command {
+                lines.append("- `\(command) notes` lists them, and `\(command) notes <words>` shows the ones that fit in full. With `--all` it also names those of projects that go with this one.")
+                lines.append("- `\(command) notes save --name <name> --about <line> --kind <kind> --by <your name>` saves one, with its text on standard input. The kind is project, feedback (the owner corrected you), reference or user. Save what a later session needs and can't see in the code, and never a key or password.")
+            }
+            lines.append("- The MCP tool `get_notes` reads them. It can't save.")
+            lines.append("")
+        }
         if let playbook = inputs.playbookPath {
             lines.append("## Before you build something new")
             lines.append("")

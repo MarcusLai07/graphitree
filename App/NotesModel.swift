@@ -56,7 +56,9 @@ final class NotesModel {
         guard run == runs else { return }
         self.isWorking = false
         guard data == model.outDirectory else { return }
+        let hadSome = !self.look.notes.isEmpty, isSame = readFrom == data
         (self.problems, self.look, readFrom) = (problems, look, data)
+        if isSame, hadSome == look.notes.isEmpty { model.notesCameOrWent() }
     }
 }
 

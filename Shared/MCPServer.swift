@@ -19,10 +19,12 @@ struct GraphitreeTools {
     /// question would end the run with its task undone. Its docs don't name this, so if it ever goes
     /// away, as in other tools, every session counts as attended.
     var isAttended = ProcessInfo.processInfo.environment["CLAUDE_CODE_SESSION_ATTENDED"] != "0"
+    /// What changes the notes kept in a folder of Graphitree's.
+    var mover: (URL) -> NotesMover = { .live($0) }
 
     var playbook: Playbook { PlaybookFile.load(from: source.outDirectory) }
 
-    private func log(_ tool: String, _ query: String, found: Int) {
+    func log(_ tool: String, _ query: String, found: Int) {
         guard let usageLog else { return }
         UsageLog.record(UsageEvent(date: .now, via: via, tool: tool, query: query, found: found, cwd: cwd), to: usageLog)
     }
@@ -113,7 +115,7 @@ struct GraphitreeTools {
     func ask(_ question: String, _ options: AskOptions) throws -> String {
         let answer = try answers.ask(question, options)
         log("ask", question, found: answer.found)
-        return answer.text
+        return answer.text + notesThatMayHelp(question, options)
     }
 
     func affected(_ name: String, _ options: AskOptions) throws -> String {
@@ -167,6 +169,9 @@ final class MCPServer {
               "everywhere": ("boolean", "Optional: true to look in every project in the same separate graph. Each is its own answer: nothing is followed from one to another."),
               "graph": ("string", "Optional: one of the owner's separate graphs by name.")], required: ["name"]),
         tool("list_folders", "What each main folder is for, in the owner's words, the projects in it, and what's left out.", [:], required: []),
+        tool("get_notes", "What the owner and their AI tools have learned about the project you're in: why something is the way it is, what went wrong before, and how the owner wants things done here. Without words it lists the notes. With words it gives the best three in full.",
+             ["words": ("string", "Optional: what the task is about, such as \"deploy crash\"."),
+              "everywhere": ("boolean", "Optional: true to also name notes on other projects that go with this one.")], required: []),
     ]
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: (String, String)], required: [String]) -> [String: Any] {
@@ -249,6 +254,7 @@ final class MCPServer {
             case "read_playbook": return (tools.playbookText(), false)
             case "get_workflow": return (arguments["setup"] as? Bool == true ? tools.workflowSetup() : tools.workflow(), false)
             case "list_folders": return (tools.folders(), false)
+            case "get_notes": return (try tools.notes(text("words"), all: arguments["everywhere"] as? Bool == true), false)
             case "ask_graph":
                 guard let question = text("question") else { return ("Ask a question.", true) }
                 return (try tools.ask(question, options()), false)

@@ -627,8 +627,25 @@ final class AppModel {
         let custom = (UserDefaults.standard.string(forKey: "customAgentFiles") ?? "").split(separator: "\n").map(String.init)
         return AICatalog.codingTools.map { $0.instructionsFile(home: agentHome) } + custom
     }
-    /// What went wrong the last time a saved Playbook brought the tools' copies of your rules up to date.
+    /// What went wrong the last time the tools' copies of your rules were brought up to date.
     private(set) var rulesProblems: [String] = []
+
+    /// Your rules as each tool's file should have them.
+    func rulesTexts(_ playbook: Playbook) -> [String: String] {
+        RulesBlock.texts(for: instructionFiles, playbook, command: CommandLineTool.shellCommand(home: agentHome), hasNotes: NotesPlaces.hasSome(in: outDirectory), home: agentHome)
+    }
+
+    /// Brings the tools' copies of your rules up to date, in the files that have them.
+    func refreshRules(_ playbook: Playbook) {
+        let texts = rulesTexts(playbook)
+        rulesProblems = RulesBlock.refresh(files: instructionFiles) { texts[$0] }.problems
+    }
+
+    /// The first notes were moved here, or the last ones went back to Claude.
+    func notesCameOrWent() {
+        refreshAgentGuideIfPresent()
+        refreshRules(loadPlaybook())
+    }
 
     /// Keeps an existing guide in step with the graph. A guide nobody asked for is never created.
     func refreshAgentGuideIfPresent() {
@@ -791,7 +808,7 @@ final class AppModel {
         WorkflowServing.refreshStore(outDirectory: directory)
         if directory.standardizedFileURL == playbookDirectory.standardizedFileURL {
             refreshAgentGuideIfPresent()
-            rulesProblems = RulesBlock.refresh(files: instructionFiles, playbook: playbook, command: CommandLineTool.shellCommand(home: agentHome)).problems
+            refreshRules(playbook)
         }
         return nil
     }

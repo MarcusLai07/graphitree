@@ -16,7 +16,8 @@ struct AgentsView: View {
     @State private var chatStates: [String: ChatState] = [:]
     @State private var customConnected: [String: Bool] = [:]
     /// Your Always and Never lines as each tool would get them, or nil when the Playbook has none.
-    @State private var rulesText: String?
+    /// What each tool's file should have, by its path.
+    @State private var rulesTexts: [String: String] = [:]
     @State private var rulesStates: [String: RulesBlock.State] = [:]
     @State private var configured: [String: Bool] = [:]
     @State private var savedModels: [String: String] = [:]
@@ -287,7 +288,7 @@ struct AgentsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .modifier(RowCard())
             }
-            if rulesText == nil {
+            if rulesTexts.isEmpty {
                 Text("Write what AI tools should always and never do in Playbook › How You Work, and you can add it to each tool here.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -935,7 +936,7 @@ struct AgentsView: View {
     /// doesn't need the tool to be connected, because the lines don't lead to the guide.
     @ViewBuilder
     private func rulesLine(file: String, name: String) -> some View {
-        let state = rulesStates[file] ?? .none
+        let state = rulesStates[file] ?? .none, rulesText = rulesTexts[file]
         if rulesText != nil || state != .none {
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
@@ -1009,7 +1010,7 @@ struct AgentsView: View {
         pending = nil
         do {
             let existing = try AgentSetup.text(at: file) ?? ""
-            let updated = add ? rulesText.map { RulesBlock.applying($0, to: existing) } ?? existing : RulesBlock.removing(from: existing)
+            let updated = add ? rulesTexts[file].map { RulesBlock.applying($0, to: existing) } ?? existing : RulesBlock.removing(from: existing)
             try AgentSetup.backUp(file)
             try AgentSetup.write(updated, to: file)
             message = add ? "\(name) has your rules from its next session." : "Your rules were removed from \(name)."
@@ -1095,9 +1096,9 @@ struct AgentsView: View {
         }
         customConnected = custom
 
-        let rules = RulesBlock.text(model.loadPlaybook(), command: CommandLineTool.shellCommand(home: home))
-        rulesText = rules
-        rulesStates = Dictionary(model.instructionFiles.map { ($0, RulesBlock.state(in: $0, block: rules)) }) { first, _ in first }
+        let rules = model.rulesTexts(model.loadPlaybook())
+        rulesTexts = rules
+        rulesStates = Dictionary(model.instructionFiles.map { ($0, RulesBlock.state(in: $0, block: rules[$0])) }) { first, _ in first }
 
         let store = AIProviderStore.standard
         var isSetUp: [String: Bool] = [:]

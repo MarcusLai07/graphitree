@@ -30,7 +30,7 @@ struct ProjectPlaces: Sendable {
     private let map: FolderMap?
     /// Every folder that is a project or a worktree, left out or not.
     private let folders: [String]
-    private let arrangement: Arrangement
+    let arrangement: Arrangement
 
     init(source: GraphSource, leftOut: LeftOut) {
         self.source = source
@@ -72,7 +72,7 @@ struct ProjectPlaces: Sendable {
         return found.count > 1 ? found : []
     }
 
-    private func isLeftOut(_ project: String) -> Bool {
+    func isLeftOut(_ project: String) -> Bool {
         Self.isLeftOut(project, map: map, leftOut: leftOut) || map?.placement[project]?.isLeftOut == true
     }
 
@@ -225,6 +225,9 @@ extension ProjectPlaces {
     }
 
     // MARK: By where it's asked
+
+    /// The project a path is in, or that a worktree there is of.
+    func project(around path: String) -> String? { place(at: path)?.project }
 
     private func place(at path: String) -> Place? {
         // First, because a worktree can be inside its main checkout.

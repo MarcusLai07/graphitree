@@ -58,6 +58,9 @@ struct NotesPlaces: Codable, Equatable, Sendable {
         (try? read(Data(contentsOf: url(data)))) ?? NotesPlaces()
     }
 
+    /// Whether any notes are kept in a folder of Graphitree's.
+    static func hasSome(in data: URL) -> Bool { !load(from: data).places.isEmpty }
+
     private static func read(_ data: Data) throws -> NotesPlaces {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
