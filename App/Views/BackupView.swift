@@ -507,7 +507,8 @@ struct BackupView: View {
                         .buttonStyle(GoldButtonStyle())
                         .disabled(active.isEmpty || !ready || !model.backingUp.isEmpty || active.contains { bundles[$0.id] == nil })
                 } else {
-                    Text(active.isEmpty ? "Nothing is set to be backed up." : "\(active.count) of \(arrangement.graphs.count) graph\(arrangement.graphs.count == 1 ? "" : "s") will be saved.")
+                    let stopped = active.filter { bundleErrors[$0.id] != nil }.map(\.name)
+                    Text(!stopped.isEmpty ? "\(stopped.joined(separator: " and ")) can't be backed up yet." : active.isEmpty ? "Nothing is set to be backed up." : "\(active.count) of \(arrangement.graphs.count) graph\(arrangement.graphs.count == 1 ? "" : "s") will be saved.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()

@@ -145,7 +145,7 @@ func notesPlacesChecks() throws {
     // The record.
     var places = NotesPlaces()
     expectEqual(places.newFolder(for: "work/shop"), "shop", "notes: a folder has its repo's name")
-    places.places["shop"] = .init(project: "work/shop", cameFrom: ["-a"], movedAt: Date(timeIntervalSince1970: 1_700_000_000), seenAt: Date(timeIntervalSince1970: 1_700_000_000))
+    places.places["shop"] = .init(project: "work/shop", cameFrom: ["-a": Date(timeIntervalSince1970: 1_700_000_000)], movedAt: Date(timeIntervalSince1970: 1_700_000_000), seenAt: Date(timeIntervalSince1970: 1_700_000_000))
     expectEqual(places.newFolder(for: "personal/Shop"), "Shop-personal", "notes: a second one adds its main folder, however it's written")
     places.places["Shop-personal"] = .init(project: "personal/Shop")
     places.places["shop-home"] = .init(project: "home/other")

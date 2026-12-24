@@ -1193,6 +1193,7 @@ try group("workflowFile") { try workflowFileChecks() }
 try group("rulesBlock") { try rulesBlockChecks() }
 try group("notesPlaces") { try notesPlacesChecks() }
 try group("notesMove") { try notesMoveChecks() }
+try group("notesWhose") { try notesOwnerChecks() }
 try group("notesPage") { try notesPageChecks() }
 try group("notesRead") { try notesReadChecks() }
 try group("notesSave") { try notesSaveChecks() }

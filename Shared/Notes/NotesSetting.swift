@@ -19,15 +19,14 @@ enum NotesSetting {
         return (try? JSONSerialization.jsonObject(with: data)) as? NSDictionary
     }
 
-    /// `folder` is a project's, the projects folder or the home folder.
-    static func notesFolder(in folder: String) -> String? { settings(read(folder))?[key] as? String }
+    /// `folder` is a project's, the projects folder or the home folder. Claude takes a path from `~` too.
+    static func notesFolder(in folder: String) -> String? { (settings(read(folder))?[key] as? NSString)?.expandingTildeInPath }
 
     /// Whether a path written in the file means this folder, however it's spelled.
-    static func isSame(_ path: String, _ folder: URL) -> Bool {
-        func plain(_ path: String) -> String {
-            FolderMoves.realPath(URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.path).lowercased()
-        }
-        return plain(path) == plain(folder.path)
+    static func isSame(_ path: String, _ folder: URL) -> Bool { plain(path) == plain(folder.path) }
+
+    static func plain(_ path: String) -> String {
+        FolderMoves.realPath(URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.path).lowercased()
     }
 
     static func problem(in folder: String, for notes: URL) -> String? {

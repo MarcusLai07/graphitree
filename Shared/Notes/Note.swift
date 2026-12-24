@@ -128,30 +128,57 @@ struct NotesIndex: Equatable, Sendable {
     mutating func remove(_ file: String) { lines.removeAll { Self.note(on: $0) == file } }
 
     /// Adds another index's lines, for notes that join these. `renamed` is by the name each file had.
-    /// Any other line stays under its heading, because that can be what it means, and isn't added again
-    /// when it's there.
+    /// Any other line stays under its headings, because those can be what it means, and isn't added
+    /// again when it's there.
     mutating func join(_ other: NotesIndex, renamed: [String: String]) {
-        var heading: String?
-        for line in other.lines where !line.isEmpty {
-            if line.hasPrefix("#") {
-                heading = line
-            } else if let file = Self.note(on: line) {
-                let now = renamed[file] ?? file
-                if !notes.contains(now) { lines.append(line.replacingOccurrences(of: "](\(file))", with: "](\(now))").replacingOccurrences(of: "](./\(file))", with: "](\(now))")) }
-            } else {
-                add(line, under: heading)
+        for part in other.parts {
+            var own: [String] = [], inCode = false
+            for line in other.lines[part.lines] {
+                if Self.isFence(line) { inCode.toggle() }
+                if !inCode, let file = Self.note(on: line) {
+                    let now = renamed[file] ?? file
+                    if !notes.contains(now) { lines.append(line.replacingOccurrences(of: "](\(file))", with: "](\(now))").replacingOccurrences(of: "](./\(file))", with: "](\(now))")) }
+                } else {
+                    own.append(line)
+                }
             }
+            add(own, under: part.headings)
         }
     }
 
-    private mutating func add(_ line: String, under heading: String?) {
-        func next(_ start: Int) -> Int { lines[start...].firstIndex { $0.hasPrefix("#") } ?? lines.count }
-        if let heading, !lines.contains(heading) {
-            lines += (lines.isEmpty || lines.last == "" ? [] : [""]) + [heading, line]
-            return
+    private static func isFence(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespaces).hasPrefix("```") }
+
+    /// The lines that aren't under a heading, then each heading's, with the ones it's under itself. A
+    /// title over the whole list isn't one of those. A `#` in code is no heading.
+    private var parts: [(headings: [String], lines: Range<Int>)] {
+        func level(_ heading: String) -> Int { heading.prefix { $0 == "#" }.count }
+        var parts: [(headings: [String], lines: Range<Int>)] = [([], 0..<0)], inCode = false
+        for (index, line) in lines.enumerated() {
+            if Self.isFence(line) { inCode.toggle() }
+            if !inCode, line.hasPrefix("#") {
+                parts.append((parts.last!.headings.filter { (2..<level(line)).contains(level($0)) } + [line], index + 1..<index + 1))
+            } else {
+                parts[parts.count - 1].lines = parts.last!.lines.lowerBound..<index + 1
+            }
         }
-        let start = heading.flatMap(lines.firstIndex).map { $0 + 1 } ?? 0, end = next(start)
-        guard !lines[start..<end].contains(line) else { return }
-        lines.insert(line, at: lines[start..<end].lastIndex { !$0.isEmpty }.map { $0 + 1 } ?? start)
+        return parts
+    }
+
+    private mutating func add(_ new: [String], under headings: [String]) {
+        let said = new.filter { !$0.isEmpty }, parts = parts
+        guard !said.isEmpty else { return }
+        // Code, or a list with a line twice, only makes sense whole.
+        let isWhole = said.contains(where: Self.isFence) || Set(said).count < said.count
+        let whole = Array(new.drop(while: \.isEmpty).reversed().drop(while: \.isEmpty).reversed())
+        if let part = parts.first(where: { $0.headings == headings }) {
+            let here = Array(lines[part.lines]), isHere = here.filter { !$0.isEmpty && Self.note(on: $0) == nil }.contains(said)
+            let missing = isWhole ? (isHere ? [] : whole) : said.filter { !here.contains($0) }
+            lines.insert(contentsOf: missing, at: part.lines.lowerBound + (here.lastIndex { !$0.isEmpty }.map { $0 + 1 } ?? 0))
+        } else {
+            // After everything under the lowest of its headings that's here.
+            let known = headings.indices.reversed().first { count in parts.contains { $0.headings.starts(with: headings.prefix(count)) } } ?? 0
+            let end = parts.last { $0.headings.starts(with: headings.prefix(known)) }!.lines.upperBound
+            lines.insert(contentsOf: (end == 0 || lines[end - 1].isEmpty ? [] : [""]) + headings.dropFirst(known) + (isWhole ? whole : said), at: end)
+        }
     }
 }

@@ -20,7 +20,10 @@ extension NotesMover {
     /// refused unless it's being replaced, and then the old note goes to the Trash.
     func save(_ draft: NoteDraft, for project: String, replacing: Bool) throws -> URL {
         try locked {
-            guard let place = try record().folder(of: project) else { throw PlaybookError(message: GraphitreeTools.notKept(project)) }
+            let places = try record()
+            guard let place = places.folder(of: project) else {
+                throw PlaybookError(message: GraphitreeTools.notKept(project, isWaiting: places.isWaiting(for: project, root: root, data: data)))
+            }
             let folder = NotesPlaces.folder(place, in: data), name = draft.name + ".md"
             let old = ClaudeNotes.files(in: folder).first { $0.lowercased() == name.lowercased() }.map { folder.appendingPathComponent($0) }
             if let old, !replacing { throw PlaybookError(message: "There's already a note called \(draft.name). Pick another name, or add --replace to put this one in its place. It says:\n\n\(Note.read(old).text)") }

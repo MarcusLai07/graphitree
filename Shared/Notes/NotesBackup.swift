@@ -17,7 +17,7 @@ enum NotesBackup {
     /// that's ticked and has none now shows too, so that it can be taken off.
     static func folders(for graph: GraphPlan, owners: DecisionOwners, data: URL) -> [Row] {
         var counts: [String: Int] = [:]
-        for (name, place) in NotesPlaces.load(from: data).places {
+        for (name, place) in places(in: data) {
             guard let tick = tick(for: place.project, in: graph.id, owners) else { continue }
             counts[tick, default: 0] += ClaudeNotes.files(in: NotesPlaces.folder(name, in: data)).filter(Note.isNote).count
         }
@@ -49,7 +49,7 @@ enum NotesBackup {
 
     /// The files for a graph's backup by their path in it, and what was left out of the ticked folders, in words.
     static func files(for graph: GraphPlan, owners: DecisionOwners, data: URL) throws -> (files: [String: Data], leftOut: [String]) {
-        let ticked = Set(graph.backup.notesFrom), places = NotesPlaces.load(from: data).places
+        let ticked = Set(graph.backup.notesFrom), places = places(in: data)
         // No tick is offered for these, so they're named whatever is ticked.
         let strays = places.values.map(\.project).sorted().compactMap { project -> String? in
             guard let place = owners.notesPlace(of: project, in: graph.id), place.isStray else { return nil }
@@ -57,13 +57,17 @@ enum NotesBackup {
             return "\(project): \(owners.isLabelled(main) ? "it's in \(main)" : "\(main) has no label"), so its notes stay on this Mac, though you put it in \(owners.folderName(place.folder))"
         }
         guard !ticked.isEmpty else { return ([:], strays) }
+        let unclaimed = places.sorted { $0.key < $1.key }.compactMap { name, place -> String? in
+            guard let was = place.was, let tick = tick(for: was, in: graph.id, owners), ticked.contains(tick) else { return nil }
+            return "\(name): they were \(was)'s, and it isn't clear whose they are now, so they stay on this Mac until you say on the Notes page"
+        }
         // What can't be read or isn't there never counts as empty, because that would go over a good backup.
         try NotesPlaces.stopIfUnreadable(in: data)
-        if !manager.fileExists(atPath: NotesPlaces.url(data).path), !ClaudeNotes.files(in: NotesPlaces.folder(in: data)).isEmpty {
+        if !NotesPlaces.isThere(in: data) {
             throw PlaybookError(message: "\(NotesPlaces.folderName)/\(NotesPlaces.fileName) isn't there, so nobody can tell whose notes are whose, and nothing was backed up. The last backup stays as it is.")
         }
-        let others = owners.namesOfOthers(than: graph.id, also: places.values.map(\.project))
-        var files: [String: Data] = [:], leftOut = strays, own = NotesPlaces()
+        let others = owners.namesOfOthers(than: graph.id, also: places.values.map(\.lastProject))
+        var files: [String: Data] = [:], leftOut = strays + unclaimed, own = NotesPlaces()
 
         for (name, place) in places.sorted(by: { $0.key < $1.key }) {
             guard let tick = tick(for: place.project, in: graph.id, owners), ticked.contains(tick) else { continue }
@@ -144,6 +148,10 @@ enum NotesBackup {
 
     private static var manager: FileManager { .default }
 
+    private static func places(in data: URL) -> [String: NotesPlaces.Place] {
+        NotesPlaces.current(in: data, root: GraphSource(outDirectory: data).rootPath).places
+    }
+
     /// Whether something is there and is a file or folder itself, not a link to one.
     private static func isPlain(_ url: URL, _ type: FileAttributeType) -> Bool { (try? manager.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType == type }
 
@@ -152,9 +160,11 @@ enum NotesBackup {
         return isNaming(text, others) ? "it names a project from another graph" : nil
     }
 
+    /// Names are written with their accents and without.
+    static func withoutAccents(_ text: String) -> String { text.folding(options: .diacriticInsensitive, locale: nil) }
+
     private static func isNaming(_ text: String, _ others: NSRegularExpression?) -> Bool {
-        // An accent can be a letter of its own in one and not in the other.
-        let text = text.precomposedStringWithCanonicalMapping
+        let text = withoutAccents(text)
         return others?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
@@ -164,9 +174,12 @@ enum NotesBackup {
     private static func kept(of index: NotesIndex, notes: Set<String>, held: [String], _ others: NSRegularExpression?) -> NotesIndex {
         var index = index
         let isClean = !SessionDigest.hasSecret(index.text)
-        let links = held.flatMap { [$0, "[[\(($0 as NSString).deletingPathExtension)]]"] }
+        // From the start of its name: `garden-deploy.md` isn't `deploy.md`.
+        let links = held.flatMap { file in
+            ["(?<![\\w-]|\\w/)" + NSRegularExpression.escapedPattern(for: file), NSRegularExpression.escapedPattern(for: "[[\((file as NSString).deletingPathExtension)]]")]
+        }
         index.lines = index.lines.filter { line in
-            guard problem(line, others) == nil, !links.contains(where: { line.localizedCaseInsensitiveContains($0) }) else { return false }
+            guard problem(line, others) == nil, !links.contains(where: { line.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }) else { return false }
             return NotesIndex.note(on: line).map(notes.contains) ?? isClean
         }
         return index

@@ -26,7 +26,7 @@ struct NotesReading {
         // Without what the owner said, nobody can tell whose notes these are.
         try GraphPlans.stopIfUnreadable(in: data)
         try FolderFile.stopIfUnreadable(in: data)
-        record = NotesPlaces.load(from: data)
+        record = NotesPlaces.current(in: data, root: root)
         projects = ProjectPlaces(source: source, leftOut: try LeftOut.now(for: source))
         let saved = FolderFile.load(from: data)
         map = saved ?? FolderMap()

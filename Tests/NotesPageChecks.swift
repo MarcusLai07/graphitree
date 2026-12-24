@@ -25,7 +25,7 @@ func notesPageChecks() throws {
     let kept = NotesPlaces.folder("till", in: made.data)
     try made.write("---\nname: rounding\ndescription: Round once\ntype: project\n---\nText", to: kept.appendingPathComponent("rounding.md"))
     try made.write("- [rounding](rounding.md) — Round once\n", to: kept.appendingPathComponent("MEMORY.md"))
-    places.places["till"] = .init(project: "personal/till", cameFrom: [ClaudeNotes.folderName(for: made.root + "/old/till")], seenAt: .now.addingTimeInterval(-60))
+    places.places["till"] = .init(project: "personal/till", cameFrom: [ClaudeNotes.folderName(for: made.root + "/old/till"): .now.addingTimeInterval(60)], seenAt: .now.addingTimeInterval(-60))
     let after = rows()
     expectEqual(after.map(\.title), ["personal/till", "work/shop", "General", "~/elsewhere"], "notes page: notes that moved aren't listed where they came from")
     check(after[0].state == .kept("till") && after[0].count == 1 && after[0].indexLines == 1 && after[0].new == 1 && after[0].sources.isEmpty, "notes page: a kept one says how long its index is and what's new")

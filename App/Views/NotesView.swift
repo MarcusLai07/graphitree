@@ -27,8 +27,10 @@ struct NotesView: View {
         /// The project is the row's own, or the one picked for notes from a folder that moved.
         var move: (NotesRow, _ project: String) -> Void
         var moveAll: () -> Void
-        /// Says that a place's notes are the project's that has their line now.
+        /// Says whose a place's notes are that were nobody's.
         var give: (_ place: String, _ project: String) -> Void
+        /// Takes the line out of a copy of a project's repo.
+        var takeLine: (_ project: String, _ place: String) -> Void
         var putBack: (_ place: String) -> Void
         var removeOldCopies: (_ place: String) -> Void
         var delete: (Note, _ place: String) -> Void
@@ -47,7 +49,7 @@ struct NotesView: View {
 
     /// The button that's waiting for a yes.
     private enum Question: Equatable {
-        case move(String), moveAll, putBack, removeCopies, delete(URL)
+        case move(String), moveAll, putBack(String), takeLine(String), removeCopies, delete(URL)
     }
 
     private struct Adding {
@@ -254,14 +256,21 @@ struct NotesView: View {
                     .padding(.leading, 34)
                     .padding([.trailing, .bottom], 12)
             }
-            if let place, let project = row.movedTo {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(NotesPage.movedTo(project)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    if canChange { Button(NotesPage.give(project)) { actions.give(place, project) }.buttonStyle(SoftButtonStyle()) }
+            if let place {
+                ForEach(row.holders, id: \.self) { copy in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(NotesPage.copy(copy)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            if canChange { Button("Take Line Out…") { question = .takeLine(copy) }.buttonStyle(SoftButtonStyle()) }
+                        }
+                        if question == .takeLine(copy) {
+                            confirmation(NotesPage.askTakeLine(copy), confirm: "Take Line Out") { actions.takeLine(copy, place) }
+                        }
+                    }
+                    .padding(.leading, 34)
+                    .padding([.trailing, .bottom], 12)
                 }
-                .padding(.leading, 34)
-                .padding([.trailing, .bottom], 12)
             }
             if question == .move(row.id), let project = NotesPage.project(of: row) {
                 confirmation(NotesPage.askMove(row, to: project), confirm: "Move") { actions.move(row, project) }
@@ -301,10 +310,10 @@ struct NotesView: View {
                     if row.hasOldCopies {
                         Button("Remove Old Copies…") { question = .removeCopies }.buttonStyle(SoftButtonStyle())
                     }
-                    Button("Put Back…") { question = .putBack }.buttonStyle(SoftButtonStyle())
+                    Button("Put Back…") { question = .putBack(place) }.buttonStyle(SoftButtonStyle())
                 }
             }
-            if question == .putBack {
+            if question == .putBack(place) {
                 confirmation(NotesPage.askPutBack(row), confirm: "Put Back") { actions.putBack(place) }
             }
             if question == .removeCopies {
@@ -407,6 +416,8 @@ struct NotesView: View {
 
     private func movedRow(_ row: NotesRow) -> some View {
         let project = NotesPage.project(of: row, picked: picks[row.id])
+        // Kept here already, so only whose they are is missing.
+        let place: String? = if case .unclaimed(let place, _) = row.state { place } else { nil }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -427,13 +438,28 @@ struct NotesView: View {
                     Text(NotesPage.goesTo(project))
                 }
                 .fixedSize()
-                Button("Move") { question = .move(row.id) }
+                Button(place == nil ? "Move" : "Give") { question = .move(row.id) }
                     .buttonStyle(SoftButtonStyle())
-                    .disabled(project == nil || !canChange || !NotesPage.canMove(row))
-                    .accessibilityLabel("Move the notes from \(row.title)")
+                    .disabled(project == nil || !canChange || (place == nil && !NotesPage.canMove(row)))
+                    .accessibilityLabel(place == nil ? "Move the notes from \(row.title)" : "Give the notes of \(row.title) to that project")
+            }
+            if let place {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(NotesPage.whyUnclaimed(row)).font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Show in Finder") { actions.showInFinder(place) }.buttonStyle(SoftButtonStyle())
+                    if canChange { Button("Put Back…") { question = .putBack(place) }.buttonStyle(SoftButtonStyle()) }
+                }
+                if question == .putBack(place) {
+                    confirmation(NotesPage.askPutBack(row), confirm: "Put Back") { actions.putBack(place) }
+                }
             }
             if question == .move(row.id), let project {
-                confirmation(NotesPage.askMove(row, to: project), confirm: "Move") { actions.move(row, project) }
+                if let place {
+                    confirmation(NotesPage.askGive(row, to: project), confirm: "Give") { actions.give(place, project) }
+                } else {
+                    confirmation(NotesPage.askMove(row, to: project), confirm: "Move") { actions.move(row, project) }
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -498,7 +524,7 @@ struct NotesView: View {
         switch defaults.string(forKey: "notesAsk") {
         case "move": question = status.rows.first(where: NotesPage.canMove).map { .move($0.id) }
         case "moveAll": question = .moveAll
-        case "putBack": question = .putBack
+        case "putBack": question = .putBack(place ?? "")
         case "delete": question = notes.first.map { .delete($0.file) }
         default: break
         }

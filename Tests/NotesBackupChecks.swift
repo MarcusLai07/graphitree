@@ -74,7 +74,10 @@ func notesBackupChecks() throws {
     check(!whole(careful).contains(key) && !whole(careful).contains("work/shop") && !left.joined().contains(key), "notes backup: nothing of those is anywhere in it")
     try made.write("1. [key](key.md) the title of it\n| [other](other.md) | its title |\n- [plain](plain.md), and see [bare](bare.md)\n- [roses](roses.md) after [[other]]\n- [garden-deploy](garden-deploy.md)\n", to: garden.appendingPathComponent(NotesIndex.fileName))
     expectEqual(text(try bundle("h"), "notes/garden/MEMORY.md"), "- [garden-deploy](garden-deploy.md)\n", "notes backup: no line that leads to one left out goes in, whatever its shape")
-    for file in ["key.md", "other.md", "bare.md", "link.md", "photo.png"] { try FileManager.default.removeItem(at: garden.appendingPathComponent(file)) }
+    try made.write("---\nname: deploy\ndescription: the key\n---\nUse \(key).", to: garden.appendingPathComponent("deploy.md"))
+    try made.write("- [deploy](./deploy.md)\n- [garden-deploy](garden-deploy.md), not deploy.md\n- [garden-deploy](garden-deploy.md)\n", to: garden.appendingPathComponent(NotesIndex.fileName))
+    expectEqual(text(try bundle("h"), "notes/garden/MEMORY.md"), "- [garden-deploy](garden-deploy.md)\n", "notes backup: a note whose name only ends like one left out keeps its line")
+    for file in ["deploy.md", "key.md", "other.md", "bare.md", "link.md", "photo.png"] { try FileManager.default.removeItem(at: garden.appendingPathComponent(file)) }
 
     // MARK: Whose
 
@@ -120,6 +123,10 @@ func notesBackupChecks() throws {
     try FileManager.default.moveItem(at: record, to: parked)
     check((try? bundle("h")) == nil && (try? bundle("w")) != nil, "notes backup: and so does a record that has")
     try FileManager.default.moveItem(at: parked, to: record)
+    let all = NotesPlaces.folder(in: made.data), parkedAll = made.base.appendingPathComponent("all-notes")
+    try FileManager.default.moveItem(at: all, to: parkedAll)
+    check((try? bundle("h")) == nil && (try? bundle("w")) != nil, "notes backup: and all of them")
+    try FileManager.default.moveItem(at: parkedAll, to: all)
 
     // A record that can't be read stops a backup that should have notes, and no other.
     try FileManager.default.moveItem(at: record, to: parked)
@@ -296,11 +303,11 @@ private func notesBackupRandomChecks() throws {
 /// only the project's name.
 private func notesNameChecks() throws {
     let kept = try KeptNotes(), made = kept.made
-    for project in ["work/stock-api", "work/OrderKit", "work/site-kit", "home/site-kit", "jobs/blue-door", "jobs/Café-Noir", "jobs/PineTree", "northwind/portal"] { try made.project(project) }
-    try kept.label([("work", .work), ("jobs", .client), ("home", .personal), ("northwind", .client)])
+    for project in ["work/stock-api", "work/OrderKit", "work/site-kit", "home/site-kit", "jobs/blue-door", "jobs/Café-Noir", "jobs/PineTree", "northwind/portal", "jobs/app", "jobs/2024", "work/2023", "Brightlane/desk"] { try made.project(project) }
+    try kept.label([("work", .work), ("jobs", .client), ("home", .personal), ("northwind", .client), ("Brightlane", .work)])
     // One that isn't on this Mac any more, and is only known by its notes.
     try kept.keep("work/old-till", [("gone", "A repo that's gone", "Its own words.")])
-    try GraphPlans.save([GraphPlan(id: "h", name: "Home", areaIDs: ["home"], backup: BackupPlan(destination: .local, notesFrom: ["home"]), isHome: true), GraphPlan(id: "w", name: "Work", areaIDs: ["work", "jobs", "northwind"])], to: made.data)
+    try GraphPlans.save([GraphPlan(id: "h", name: "Home", areaIDs: ["home"], backup: BackupPlan(destination: .local, notesFrom: ["home"]), isHome: true), GraphPlan(id: "w", name: "Work", areaIDs: ["work", "jobs", "northwind", "Brightlane"])], to: made.data)
     let texts: [(text: String, isIn: Bool)] = [
         ("Go to the shop, then the till, and home.", true), ("The site-kit here is mine.", true), ("Runs on Node 22, see src/work/queue.ts and app/jobs/mail.rb.", true),
         ("A shopkeeper and a tillage.", true), ("Look in ~/Code/home/garden.", true),
@@ -310,6 +317,8 @@ private func notesNameChecks() throws {
         ("Copied from stock-api.", false), ("git@github.com:someone/stock-api.git", false), ("OrderKit has it.", false), ("As old-till had.", false),
         ("Acme wants it on Friday.", false), ("The Blue Door's logo.", false), ("Branch acme-checkout.", false), ("https://acme-staging.example.com", false), ("select * from acme_orders", false),
         ("AcmeCorp pays late.", false), ("orders_acme", false), ("toAcmeOrder()", false), ("Northwind wants a report.", false), ("Caf\u{E9} Noir's menu.", false), ("Cafe\u{301}-Noir", false), ("The pine-tree logo.", false),
+        ("The app calls an API.", true), ("Shipped in 2024, begun in 2023.", true), ("jobs/app is theirs.", false), ("Brightlane's handbook says so.", false),
+        ("Cafe Noir's menu.", false), ("The Blue\nDoor signs.", false), ("Blue - Door", false),
         ("The pacme and the acmes.", true), ("Two cron jobs.", true), ("work/site-kit has the other one.", false),
     ]
     let folder = kept.folder("home/garden")
@@ -347,6 +356,12 @@ private func notesRestoreChecks() throws {
     func place(_ made: MadeUpNotes, _ project: String) -> URL? { NotesPlaces.load(from: made.data).folder(of: project).map { NotesPlaces.folder($0, in: made.data) } }
 
     // MARK: On a new Mac
+
+    let bare = try MadeUpNotes()
+    try bare.project("home/garden")
+    _ = try restore([fetched(Dictionary(uniqueKeysWithValues: bundle.files.keys.filter { $0.hasPrefix("notes/") }.map { ($0, nil) }))], bare)
+    check(GraphPlans.load(from: bare.data)?.first { $0.id == "h" }?.backup.notesFrom.isEmpty == false
+          && (try? BackupContents.build(graphID: "h", arrangement: BackupJob.arrangement(outDirectory: bare.data), outDirectory: bare.data)) != nil, "notes restore: a backup with a tick and no notes doesn't stop the next one")
 
     let mac = try MadeUpNotes()
     try mac.project("home/garden")

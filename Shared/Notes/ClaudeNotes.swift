@@ -21,17 +21,16 @@ enum ClaudeNotes {
         /// Where the notes are.
         let folder: URL
         let place: Place
+        /// Whether the path is still there. When it isn't, the project is only where it went.
+        var isHere = false
         /// Every file in it, by its path from there, the index included.
-        let files: [String]
+        var files: [String]
 
         /// The notes among them.
         var notes: [String] { files.filter(Note.isNote) }
 
-        /// Whether a project other than this one is where its sessions ran, so that its notes are that one's.
-        func isAnothers(than project: String) -> Bool {
-            if case .project(let there) = place { return there != project }
-            return false
-        }
+        /// Whether sessions in this project save here now. An empty one is the general notes.
+        func isNow(_ project: String) -> Bool { isHere && place == (project.isEmpty ? .general : .project(project)) }
     }
 
     static func projectsFolder(home: String) -> URL { URL(fileURLWithPath: home).appendingPathComponent(".claude/projects", isDirectory: true) }
@@ -56,18 +55,19 @@ enum ClaudeNotes {
             let files = files(in: folder)
             // An index can hold words of its own, without any notes.
             guard !files.isEmpty, files != [NotesIndex.fileName] || !NotesIndex.read(in: folder).text.allSatisfy(\.isWhitespace) else { return nil }
-            func found(_ place: Place) -> Folder { Folder(name: name, folder: folder, place: place, files: files) }
-            if rootNames.contains(name) || homeNames.contains(name) { return found(.general) }
+            func found(_ place: Place, isHere: Bool = false) -> Folder { Folder(name: name, folder: folder, place: place, isHere: isHere, files: files) }
+            if rootNames.contains(name) || homeNames.contains(name) { return found(.general, isHere: true) }
             guard let rest = after(rootNames, in: name) else {
                 return found(.outside(after(homeNames, in: name).map { "~/" + $0 } ?? name))
             }
-            guard let path = resolve(rest, under: root) ?? following(rest, through: moves).flatMap({ resolve($0, under: root) }) else {
+            let now = resolve(rest, under: root)
+            guard let path = now ?? following(rest, through: moves).flatMap({ resolve($0, under: root) }) else {
                 let known = projects ?? ProjectPlaces.every(root: root, map: map).filter { WorkflowServing.mainCheckout(of: root + "/" + $0) == nil }
                 projects = known
                 return found(.moved(from: rest, suggestion: suggestion(for: rest, among: known)))
             }
             let project = project(of: path, root: root, groups: groups)
-            return found(groups.contains(project) ? .outside(project) : .project(project))
+            return found(groups.contains(project) ? .outside(project) : .project(project), isHere: now != nil)
         }
     }
 
@@ -79,6 +79,10 @@ enum ClaudeNotes {
             let isThere = FileManager.default.fileExists(atPath: base + "/" + path, isDirectory: &isFolder)
             return (path as NSString).lastPathComponent != ".DS_Store" && !(isThere && isFolder.boolValue)
         }.sorted()
+    }
+
+    static func isLater(_ file: URL, than date: Date) -> Bool {
+        ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date).map { $0 > date } ?? false
     }
 
     /// Claude goes by the true path, and the one saved here can lead through a link.

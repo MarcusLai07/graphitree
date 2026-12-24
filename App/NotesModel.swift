@@ -103,6 +103,7 @@ struct NotesPanel: View {
                 }
             },
             give: { place, project in change { try $0.give(place, to: project) } },
+            takeLine: { project, place in change { try $0.takeLine(outOf: project, to: place) } },
             putBack: { place in change { try $0.putBack(place) } },
             removeOldCopies: { place in change { try $0.removeOldCopies(place) } },
             delete: { note, place in change { try $0.delete(note.file, from: place) } },

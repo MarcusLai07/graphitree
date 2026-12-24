@@ -319,11 +319,11 @@ enum FolderMoves {
     /// Moves or renames a folder under the root, then fixes what pointed at the old path. Never
     /// replaces anything. `arrangement` is the saved one; nil leaves `folders.json` alone.
     @discardableResult
-    static func perform(_ request: MoveRequest, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String? = nil, now: Date = .now) throws -> FolderMove {
+    static func perform(_ request: MoveRequest, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String? = nil, notes: NotesMover? = nil, now: Date = .now) throws -> FolderMove {
         let found = blockers(request, root: root, labels: arrangement?.labels ?? [])
         guard found.isEmpty else { throw PlaybookError(message: found.joined(separator: " ")) }
         guard !request.changesNothing else { throw PlaybookError(message: "That's where it already is.") }
-        let fixups = try relocate(from: request.item, to: request.target, root: root, outDirectory: outDirectory, arrangement: arrangement, remote: newRemote, restoring: nil, now: now)
+        let fixups = try relocate(from: request.item, to: request.target, root: root, outDirectory: outDirectory, arrangement: arrangement, remote: newRemote, restoring: nil, notes: notes, now: now)
         let move = FolderMove(from: request.item, to: request.target, at: now, fixups: fixups)
         try save(load(from: outDirectory) + [move], to: outDirectory)
         return move
@@ -355,7 +355,7 @@ enum FolderMoves {
 
     /// Puts the last move back, if nothing has taken its old place, and undoes its fix-ups.
     @discardableResult
-    static func undoLast(root: String, log outDirectory: URL, arrangement: Arrangement? = nil, now: Date = .now) throws -> FolderMove? {
+    static func undoLast(root: String, log outDirectory: URL, arrangement: Arrangement? = nil, notes: NotesMover? = nil, now: Date = .now) throws -> FolderMove? {
         var moves = load(from: outDirectory)
         guard let last = moves.popLast() else { return nil }
         let fileManager = FileManager.default
@@ -369,14 +369,14 @@ enum FolderMoves {
         if let before = last.fixups?.remoteBefore, let after = last.fixups?.remoteAfter, originURL(repo: absolute(last.to, root: root)) == after {
             remote = before
         }
-        _ = try relocate(from: last.to, to: last.from, root: root, outDirectory: outDirectory, arrangement: last.fixups == nil ? nil : arrangement, remote: remote, restoring: last.fixups, now: now)
+        _ = try relocate(from: last.to, to: last.from, root: root, outDirectory: outDirectory, arrangement: last.fixups == nil ? nil : arrangement, remote: remote, restoring: last.fixups, notes: notes, now: now)
         try save(moves, to: outDirectory)
         return last
     }
 
     /// The move itself and every fix-up. Fix-ups that fail are noted, not thrown: the folder has
     /// already moved by then, and the note says what to do by hand.
-    private static func relocate(from old: String, to new: String, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String?, restoring: MoveFixups?, now: Date) throws -> MoveFixups {
+    private static func relocate(from old: String, to new: String, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String?, restoring: MoveFixups?, notes: NotesMover?, now: Date) throws -> MoveFixups {
         // Read before anything moves, so that a file that can't be read stops it.
         let leftOut = try LeftOut.now(for: GraphSource(outDirectory: outDirectory))
         try FolderFile.stopIfUnreadable(in: outDirectory)
@@ -391,6 +391,8 @@ enum FolderMoves {
         let realSource = realPath(source)
         var fixups = MoveFixups()
 
+        // While Claude's folder for the old place is still this project's.
+        _ = notes?.bringLateNotes()
         guard Darwin.rename(source, destination) == 0 else {
             let reason = String(cString: strerror(errno))
             throw PlaybookError(message: "Couldn't move \(old): \(reason).")
@@ -495,7 +497,7 @@ enum FolderMoves {
         }
 
         do {
-            let followed = try NotesPlaces.followMove(from: old, to: new, in: outDirectory)
+            let followed = try notes?.followMove(from: old, to: new) ?? NotesPlaces.followMove(from: old, to: new, root: root, in: outDirectory)
             if followed > 0 { fixups.notes = followed }
         } catch {
             fixups.problems.append("Notes still lists its notes under the old path: \(error.localizedDescription)")

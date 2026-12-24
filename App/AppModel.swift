@@ -1209,11 +1209,11 @@ final class AppModel {
         if let busy = moveBusyReason { return busy }
         let root = graphRoot
         let out = outDirectory
-        let arrangement = await loadArrangement()
+        let arrangement = await loadArrangement(), notes = NotesMover.live(out, home: agentHome)
         let failure: String? = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    try FolderMoves.undoLast(root: root, log: out, arrangement: arrangement)
+                    try FolderMoves.undoLast(root: root, log: out, arrangement: arrangement, notes: notes)
                     continuation.resume(returning: nil)
                 } catch {
                     continuation.resume(returning: error.localizedDescription)
@@ -1250,11 +1250,11 @@ final class AppModel {
         let arrangement = await loadArrangement()
         if let busy = moveBusyReason { return .failure(PlaybookError(message: busy)) }
         let root = graphRoot
-        let out = outDirectory
+        let out = outDirectory, notes = NotesMover.live(out, home: agentHome)
         let result: Result<FolderMove, PlaybookError> = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    continuation.resume(returning: .success(try FolderMoves.perform(request, root: root, outDirectory: out, arrangement: arrangement, remote: remote)))
+                    continuation.resume(returning: .success(try FolderMoves.perform(request, root: root, outDirectory: out, arrangement: arrangement, remote: remote, notes: notes)))
                 } catch let error as PlaybookError {
                     continuation.resume(returning: .failure(error))
                 } catch {

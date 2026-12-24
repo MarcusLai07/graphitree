@@ -644,19 +644,23 @@ struct DecisionOwners {
         let root = (projectsRoot as NSString).lastPathComponent
         func isClients(_ folder: String?) -> Bool { folder.flatMap(purpose).map { $0.isShared && $0.id != FolderPurpose.work.id } ?? false }
         var parts: [String] = [], clients: [String] = []
+        func words(_ name: String) -> [Substring] {
+            name.replacingOccurrences(of: "(?<=[a-z0-9])(?=[A-Z])", with: "-", options: .regularExpression).split { "-_. ".contains($0) }
+        }
+        /// Whether a name says nothing by itself, such as `app`, `my-work` or `2024`.
+        func isGeneral(_ name: String) -> Bool { words(name).allSatisfy { Self.generalWords.contains($0.lowercased()) || $0.allSatisfy(\.isNumber) } }
         /// A client's name counts in every way it's written, also at the start of a longer one: `acme_orders`, `AcmeCorp`.
         func addClient(_ name: String) {
-            let words = name.replacingOccurrences(of: "(?<=[a-z0-9])(?=[A-Z])", with: "-", options: .regularExpression).split { "-_. ".contains($0) }
-            clients.append(words.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[-_. ]?"))
+            clients.append(words(name).map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[-_.\\s]*"))
         }
-        for name in known.subtracting(own).map(\.precomposedStringWithCanonicalMapping).sorted() {
+        for name in known.subtracting(own).map(NotesBackup.withoutAccents).sorted() {
             let plain = NSRegularExpression.escapedPattern(for: name), isMain = !name.contains("/")
             if isMain {
                 // An ordinary word until a slash follows it, or the projects folder comes before it.
                 parts.append("(?<![/.-])\(plain)/")
                 if !root.isEmpty { parts.append("\(NSRegularExpression.escapedPattern(for: root))/\(plain)(?![\\w-])") }
-                // It can be the client itself.
-                if isClients(name), !Self.wordsForClients.contains(name.lowercased()) { addClient(name) }
+                // It can be the client itself, or the company you work for.
+                if purpose(of: name)?.isShared == true, !isGeneral(name) { addClient(name) }
             } else {
                 // Also as Claude Code writes a path in its own folder's name.
                 parts += ["\(plain)(?![\\w-])", "\(NSRegularExpression.escapedPattern(for: ClaudeNotes.folderName(for: name)))(?!\\w)"]
@@ -664,9 +668,9 @@ struct DecisionOwners {
             let word = last(name)
             guard !groups.contains(name), !ownNames.contains(word.lowercased()) else { continue }
             // `shop` is a word like any other. `shop-portal` isn't, and any name can be a client's.
-            if isClients(ProjectPlaces.mainFolder(of: name)) || isClients(map?.placement[name]?.areaID) {
+            if !isGeneral(word), isClients(ProjectPlaces.mainFolder(of: name)) || isClients(map?.placement[name]?.areaID) {
                 addClient(word)
-            } else if word.contains(where: { !$0.isLetter }) || word.dropFirst().contains(where: \.isUppercase) {
+            } else if word.contains(where: \.isLetter), word.contains(where: { !$0.isLetter }) || word.dropFirst().contains(where: \.isUppercase) {
                 parts.append(NSRegularExpression.escapedPattern(for: word) + "(?![\\w-])")
             }
         }
@@ -676,8 +680,14 @@ struct DecisionOwners {
         return patterns.isEmpty ? nil : try? NSRegularExpression(pattern: patterns.joined(separator: "|"), options: .caseInsensitive)
     }
 
-    /// What a main folder for clients is called when it isn't one client's name.
-    private static let wordsForClients: Set<String> = ["client", "clients", "customer", "customers", "job", "jobs", "gigs", "work", "project", "projects", "contract", "contracts", "freelance", "freelancing", "consulting", "agency", "external", "shared", "team", "other"]
+    /// What folders are called that aren't named after a client, a company or a product.
+    private static let generalWords: Set<String> = [
+        "client", "clients", "customer", "customers", "job", "jobs", "gig", "gigs", "work", "project", "projects", "contract", "contracts", "freelance", "freelancing", "consulting", "agency",
+        "external", "shared", "team", "teams", "other", "office", "company", "business", "employer", "corp", "day", "my", "our", "the", "old", "new", "archive", "archived", "misc", "repos", "code", "dev",
+        "app", "apps", "api", "apis", "web", "website", "websites", "site", "sites", "landing", "page", "pages", "docs", "documentation", "server", "servers", "backend", "frontend", "admin", "dashboard",
+        "infra", "infrastructure", "deploy", "ops", "scripts", "script", "design", "mobile", "ios", "android", "desktop", "data", "database", "tools", "tool", "test", "tests", "demo", "prototype",
+        "common", "core", "ui", "lib", "libs", "service", "services",
+    ]
 
     /// Whether a note names a project or a main folder of another graph, as "Duplicate of work/shop" does.
     private func givesAway(_ note: String, from graph: String) -> Bool {

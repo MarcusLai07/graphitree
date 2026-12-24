@@ -517,6 +517,9 @@ enum BackupRestore {
                 (added.notes, added.waiting) = (notes.added, notes.waiting)
                 added.lost += notes.problems
             } catch { added.lost.append("The notes: \(error.localizedDescription)") }
+        } else if added.graphs == .taken, !NotesPlaces.isThere(in: folder), backups.allSatisfy(\.lost.isEmpty) {
+            // With a tick and no notes there were none, so the next backup misses nothing.
+            try NotesPlaces().save(to: folder)
         }
 
         let known = Set(RuleSet(entries: log.entries).active.compactMap { CurationAction($0)?.meaning })

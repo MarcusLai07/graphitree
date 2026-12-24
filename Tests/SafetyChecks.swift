@@ -303,15 +303,19 @@ func secretsChecks() {
     ] { expectEqual(SessionDigest.redacted(ordinary), ordinary, "ordinary words stay") }
 
     // A note has long names and numbers of its own, and still no key.
-    for ordinary in ["Design tokens: colours live in one file", "max_tokens: 4096", "commit 4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a", "notes/2026-12-24-phase2-step3-of-the-ipv6-and-sha256-work-v2.md", "originSessionId: 1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "See 2026-12-24-notes-in-the-data-folder-design-v2.md", "/var/folders/xq/T/made-up-notes-1B9D6BCD-BBFD-4B2D-9B5D-AB8DFBBD4BED/a.ts", "Fixed in f863fde", "internationalizationconfigurationloader"] {
+    for ordinary in ["Design tokens: colours live in one file", "max_tokens: 4096", "commit 4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a", "notes/2026-12-24-phase2-step3-of-the-ipv6-and-sha256-work-v2.md", "originSessionId: 1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "See 2026-12-24-notes-in-the-data-folder-design-v2.md", "/var/folders/xq/T/made-up-notes-1B9D6BCD-BBFD-4B2D-9B5D-AB8DFBBD4BED/a.ts", "Fixed in f863fde", "internationalizationconfigurationloader",
+                     "Call getPresignedS3UploadUrl", "createEC2InstanceProfile", "handleOAuth2RedirectCallback", "Output tokens: 35k of 1.2M", "input_tokens=4,096", "Design tokens = `--accent`"] {
         check(!SessionDigest.hasSecret(ordinary), "a note can have this: \(ordinary)")
     }
-    for secret in ["HOSTING_API_KEY=01234567-89ab-cdef-0123-456789abcdef", "password: 01234567-89ab-cdef-0123-456789abcdef", "A3-ASWWYB-798JRY-LJVD4-23DC2-86TVM-H43EB", "ABC12-DEF34-GHJ56-KLM78-NPQ90-RST12", "DB_PASSWORD=hunter2", "Bearer abc123def456", "sk-ant-api03-hunter2AbCdEf0123456789", "Use 4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c", "-----BEGIN PRIVATE KEY-----\nabc", "it is aB3xY9kL2mN8pQ4rS7tV1wZ6"] {
+    for secret in ["HOSTING_API_KEY=01234567-89ab-cdef-0123-456789abcdef", "password: 01234567-89ab-cdef-0123-456789abcdef", "A3-ASWWYB-798JRY-LJVD4-23DC2-86TVM-H43EB", "ABC12-DEF34-GHJ56-KLM78-NPQ90-RST12", "DB_PASSWORD=hunter2", "Bearer abc123def456", "sk-ant-api03-hunter2AbCdEf0123456789", "Use 4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c", "-----BEGIN PRIVATE KEY-----\nabc", "it is aB3xY9kL2mN8pQ4rS7tV1wZ6",
+                   "access_tokens=4f9a8b7c6d5e", "Auth tokens: 4f9a8b7c6d5e", "The password `hunter2x` works"] {
         check(SessionDigest.hasSecret(secret), "a note can't have this: \(secret.prefix(12))…")
     }
     // Made-up tokens of the kind that can go in a link, which have dashes in them.
     var throwing = Dice(state: 7)
     let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+    let missedKeys = (0..<5000).filter { _ in !SessionDigest.hasSecret("It's a1" + String((0..<20).map { _ in throwing.pick(Array(letters.dropLast(2))) }) + " now") }.count
+    check(missedKeys < 25, "a note can't have a key of 22 letters and digits, \(missedKeys) of 5000 got through")
     for length in [32, 40, 43] {
         let missed = (0..<2000).filter { _ in !SessionDigest.hasSecret("It's " + String((0..<length).map { _ in throwing.pick(letters) }) + " now") }.count
         check(missed < 100, "a note can't have a token of \(length), \(missed) of 2000 got through")

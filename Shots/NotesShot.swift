@@ -24,11 +24,13 @@ func notesShot() -> some View {
         shop,
         row("personal/till", .kept("till"), 12, 1),
         row("General", .withClaude(""), 47, 9, sources: 47),
+        row("work/stock", .unclaimed("stock", suggestion: "personal/stock"), 6, 2),
         row("work-old-shop", .moved(suggestion: "work/shop"), 5, 40, sources: 5),
         row("menubar", .moved(suggestion: ""), 14, 400, sources: 14),
         row("~/Downloads/try-out", .outside, 2, 60, sources: 2),
         row("work", .outside, 1, 90, sources: 1),
     ]
+    rows[rows.count - 5].holders = ["personal/stock"]
     let notes = [
         note("invoice-rounding", "Round once, on the total, never on each line.", savedBy: "Codex"),
         note("explain-in-plain-words", "Explain changes in plain words, with what you didn't check.", "feedback"),
@@ -37,7 +39,7 @@ func notesShot() -> some View {
         note("test-database", "The checks start their own database on port 54330.", "reference"),
     ]
     var status = NotesView.Status(
-        rows: [], notes: { $0 == "shop" ? notes : [] }, projects: ["personal/till", "work/menu", "work/shop"], brokenLines: [],
+        rows: [], notes: { $0 == "shop" ? notes : [] }, projects: ["personal/stock", "personal/till", "work/menu", "work/shop"], brokenLines: [],
         unavailable: nil, problems: [], isWorking: false,
         parts: [("always", "Always do"), ("never", "Never do"), ("design", "Design taste"), ("workflow", "Working with AI"), ("other", "Anything else")],
         isInPlaybook: { $0.name == "ask-before-migrations" })
@@ -49,7 +51,7 @@ func notesShot() -> some View {
         rows[1] = withSources(rows[1], waiting(3))
         rows[0].problem = "git tracks ~/Code/work/menu/.claude/settings.local.json, so it wasn't changed."
         if let kept = rows.lastIndex(where: { if case .kept = $0.state { true } else { false } }) {
-            (rows[kept].problem, rows[kept].movedTo) = ("~/Code/\(rows[kept].title) isn't there.", "personal/moved-here")
+            rows[kept].holders = ["personal/till-copy"]
         }
         status.rows = rows
         status.brokenLines = ["work/shop", "personal/till"]
@@ -60,7 +62,7 @@ func notesShot() -> some View {
         status.unavailable = "Notes can't be kept here until Graphitree's files have moved out of graphify's folder."
     default: status.rows = rows
     }
-    let nothing = NotesView.Actions(move: { _, _ in }, moveAll: {}, give: { _, _ in }, putBack: { _ in }, removeOldCopies: { _ in }, delete: { _, _ in }, open: { _ in },
+    let nothing = NotesView.Actions(move: { _, _ in }, moveAll: {}, give: { _, _ in }, takeLine: { _, _ in }, putBack: { _ in }, removeOldCopies: { _ in }, delete: { _, _ in }, open: { _ in },
                                     showInFinder: { _ in }, fixLines: {}, addMissingLines: { _ in }, addToPlaybook: { _, _ in nil }, opened: { _ in })
     return NotesView(status: status, actions: nothing).background(Palette.panel)
 }

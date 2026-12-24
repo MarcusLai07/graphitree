@@ -16,7 +16,7 @@ extension GraphitreeTools {
             count = found?.count ?? reading.notes(in: mine).count
             parts.append(text(found, words, whose: own, in: mine, reading))
         } else {
-            parts.append(Self.notKept(own))
+            parts.append(Self.notKept(own, isWaiting: reading.record.isWaiting(for: own, root: source.rootPath, data: source.outDirectory)))
         }
         if let words, !others.isEmpty {
             let found = reading.find(words, in: others)
@@ -45,8 +45,9 @@ extension GraphitreeTools {
         "Notes are kept for each project, and this folder isn't one. Run this inside a project, or in \(AgentGuide.abbreviate(source.rootPath)) for the general notes."
     }
 
-    static func notKept(_ project: String) -> String {
-        "\(project.isEmpty ? "The general notes" : "The notes on \(project)") aren't kept in Graphitree. The owner can move them there on its Notes page."
+    static func notKept(_ project: String, isWaiting: Bool) -> String {
+        isWaiting ? "The notes that \(project)'s settings lead to were another project's. The owner can say whose they are on Graphitree's Notes page."
+            : "\(project.isEmpty ? "The general notes" : "The notes on \(project)") aren't kept in Graphitree. The owner can move them there on its Notes page."
     }
 
     private func text(_ found: [NotesReading.Found]?, _ words: String?, whose own: String, in place: String, _ reading: NotesReading) -> String {

@@ -37,7 +37,7 @@ struct NotesMover {
             }
 
             let partial = NotesPlaces.folder(name + NotesPlaces.partial, in: data)
-            let old = aside(name)
+            let old = aside(name), had = ClaudeNotes.files(in: target)
             // Left over from one that was stopped.
             if manager.fileExists(atPath: old.path) { try trash(old) }
             var undo: [() throws -> Void] = []
@@ -47,7 +47,7 @@ struct NotesMover {
                 if known != nil { try manager.copyItem(at: target, to: partial) } else { try manager.createDirectory(at: partial, withIntermediateDirectories: false) }
                 undo.append { if manager.fileExists(atPath: partial.path) { try trash(partial) } }
                 var moved = 0
-                for folder in folders { moved += try join(folder.folder, into: partial) }
+                for folder in folders { moved += try join(new(in: folder, places), of: folder.folder, into: partial) }
 
                 if known != nil {
                     try manager.moveItem(at: target, to: old)
@@ -55,9 +55,10 @@ struct NotesMover {
                 }
                 try manager.moveItem(at: partial, to: target)
                 undo.append { try trash(target) }
+                if known != nil { try catchUp(target, with: old, had: had) }
 
                 let record = NotesPlaces.url(data), before = manager.contents(atPath: record.path)
-                place.cameFrom += folders.map(\.name).filter { !place.cameFrom.contains($0) }
+                for folder in folders { place.cameFrom[folder.name] = time }
                 place.movedAt = time
                 // What was new in a place that was here still is.
                 if known == nil { place.seenAt = time }
@@ -66,9 +67,9 @@ struct NotesMover {
                 undo.append { if let before { try before.write(to: record, options: .atomic) } else { try trash(record) } }
 
                 for folder in place.settingsFolders {
-                    let settings = path(place, folder), had = NotesSetting.notesFolder(in: settings) != nil
+                    let settings = path(place, folder), hadLine = NotesSetting.notesFolder(in: settings) != nil
                     let added = try NotesSetting.add(target, to: settings, copies: copies, now: now())
-                    if !had { undo.append { try NotesSetting.remove(from: settings, madeFile: added.madeFile, excluded: added.excluded, copies: copies, now: now()) } }
+                    if !hadLine { undo.append { try NotesSetting.remove(from: settings, madeFile: added.madeFile, excluded: added.excluded, copies: copies, now: now()) } }
                     note(added, for: folder, in: &place)
                 }
                 places.places[name] = place
@@ -85,13 +86,13 @@ struct NotesMover {
     /// Starts a place for a project that has no notes anywhere, once some are kept here, and says
     /// whether it did. Claude's own folder is known, for a session that's running now.
     func startEmpty(_ project: String) throws -> Bool {
-        let places = NotesPlaces.load(from: data)
-        guard !places.places.isEmpty, places.folder(of: project) == nil else { return false }
+        let places = NotesPlaces.current(in: data, root: root), own = root + "/" + project
+        // A line that's there leads to notes that are kept already, whoever's they are.
+        guard !places.places.isEmpty, places.folder(of: project) == nil, NotesSetting.notesFolder(in: own) == nil else { return false }
         let folders = ClaudeNotes.folders(root: root, home: home, map: FolderFile.load(from: data), moves: FolderMoves.load(from: data))
         guard !folders.contains(where: { $0.place == .project(project) }) else { return false }
-        let own = root + "/" + project
         let names = Set([FolderMoves.realPath(own), own].map(ClaudeNotes.folderName)).sorted()
-        _ = try move(names.map { ClaudeNotes.Folder(name: $0, folder: claude($0), place: .project(project), files: []) }, to: project)
+        _ = try move(names.map { ClaudeNotes.Folder(name: $0, folder: claude($0), place: .project(project), isHere: true, files: []) }, to: project)
         return true
     }
 
@@ -108,10 +109,10 @@ struct NotesMover {
                     added += try fill(name, with: notes, isNew: known == nil)
                     guard known == nil else { continue }
                     var place = NotesPlaces.Place(project: notes.project, seenAt: now(), waitsForRepo: true)
-                    place.cameFrom = Set(place.settingsFolders.map { path(place, $0) }.flatMap { [FolderMoves.realPath($0), $0] }.map(ClaudeNotes.folderName)).sorted()
+                    // Nothing came from there yet, so all of it is late, until the repo has its line.
+                    place.cameFrom = Dictionary(uniqueKeysWithValues: ownFolders(of: place).map { ($0, place.movedAt) })
                     places.places[name] = place
                     try places.save(to: data)
-                    // Nothing came from there yet, so all of it is late, until the repo has its line.
                     _ = try bring(name, &places)
                     if try !addLines(name, &places) { waiting += 1 }
                 } catch {
@@ -207,7 +208,11 @@ struct NotesMover {
         try locked {
             var places = try record()
             _ = try bring(place, &places)
-            for old in places.places[place].map(sources) ?? [] { try trash(old) }
+            guard let kept = places.places[place] else { return }
+            for name in kept.cameFrom.keys.sorted() where manager.fileExists(atPath: claude(name).path) {
+                let old = ClaudeNotes.Folder(name: name, folder: claude(name), place: .general, files: ClaudeNotes.files(in: claude(name)))
+                if places.isOldCopy(old, of: kept) { try trash(old.folder) }
+            }
         }
     }
 
@@ -219,23 +224,39 @@ struct NotesMover {
             // Deleted by hand, there's nothing to put back, and the line still has to go.
             if isHere { _ = try bring(name, &places) }
             guard var place = places.places[name] else { return }
-            // Claude looks where the repo is now, whoever's the notes are.
-            place.project = elsewhere(places)[name] ?? place.project
+            let holders = places.holders(in: data, root: root)[name] ?? []
+            if let was = place.was {
+                // Claude looks where the repo is now, whoever's the notes are.
+                guard holders.count == 1 || !manager.fileExists(atPath: root + "/" + was) else {
+                    throw PlaybookError(message: "\(was) had the notes in \(AgentGuide.abbreviate(kept.path)), and another repo is in its place now. Choose whose they are on the Notes page first.")
+                }
+                place.project = holders.count == 1 ? holders[0] : was
+            }
 
             for folder in place.settingsFolders where isHere {
                 // Claude goes by the true path. A folder the notes came from may spell it the other way.
                 let settings = path(place, folder), real = ClaudeNotes.folderName(for: FolderMoves.realPath(settings))
-                let there = claude(place.cameFrom.first { $0 == real || $0 == ClaudeNotes.folderName(for: settings) } ?? real)
+                let spelled = ClaudeNotes.folderName(for: settings), claudes = place.cameFrom[real] == nil && place.cameFrom[spelled] != nil ? spelled : real
+                let there = claude(claudes)
                 let partial = there.appendingPathExtension("partial")
                 if manager.fileExists(atPath: partial.path) { try trash(partial) }
                 try manager.createDirectory(at: partial, withIntermediateDirectories: true)
                 for file in ClaudeNotes.files(in: kept) { try copy(kept.appendingPathComponent(file), to: partial.appendingPathComponent(file)) }
+                // Some can be there that never came here, as when the repo moved to a place Claude knew.
+                _ = try join(new(in: .init(name: claudes, folder: there, place: .general, files: []), places), of: there, into: partial)
                 if manager.fileExists(atPath: there.path) { try trash(there) }
                 try manager.moveItem(at: partial, to: there)
+                // What's there now isn't what came from it before.
+                for other in places.places.keys { places.places[other]!.cameFrom[claudes] = nil }
             }
 
             var undo: [() throws -> Void] = []
             do {
+                // Also out of a copy of the repo, because the notes go away.
+                for settings in holders.filter({ $0 != place.project }).map({ root + "/" + $0 }) {
+                    try takeLine(out: settings, of: place)
+                    undo.append { _ = try NotesSetting.add(kept, to: settings, copies: copies, now: now()) }
+                }
                 for folder in place.settingsFolders {
                     let settings = path(place, folder), line = NotesSetting.notesFolder(in: settings)
                     // A line that names another folder isn't ours to take out.
@@ -264,7 +285,7 @@ struct NotesMover {
 
     /// The places that are there, with a folder whose settings don't lead to them.
     func brokenLines() -> [String] {
-        let places = NotesPlaces.load(from: data).places
+        let places = NotesPlaces.current(in: data, root: root).places
         return places.keys.sorted().filter { name in
             let target = NotesPlaces.folder(name, in: data)
             return manager.fileExists(atPath: target.path) && places[name]!.settingsFolders.contains { isBroken(path(places[name]!, $0), target) }
@@ -285,7 +306,8 @@ struct NotesMover {
                             // A line that names a folder that's gone, as after Graphitree's folder moved, is
                             // replaced. A session that ran since has made that folder again.
                             if let line = NotesSetting.notesFolder(in: settings), !manager.fileExists(atPath: line) || isLeftBehind(line, name) {
-                                if manager.fileExists(atPath: line) { _ = try join(URL(fileURLWithPath: line), into: target) }
+                                let there = URL(fileURLWithPath: line)
+                                if manager.fileExists(atPath: line) { _ = try join(ClaudeNotes.files(in: there), of: there, into: target) }
                                 try NotesSetting.remove(from: settings, madeFile: false, excluded: false, copies: copies, now: now())
                             }
                             note(try NotesSetting.add(target, to: settings, copies: copies, now: now()), for: folder, in: &place)
@@ -312,42 +334,63 @@ struct NotesMover {
 
     // MARK: Whose
 
-    /// The places whose repo isn't where it was, with the project that has their line now: the repo was
-    /// moved outside Graphitree, or it's gone and that's a copy of it. Another main folder can be someone
-    /// else's, so only the owner can say that the notes are that project's.
-    func elsewhere() -> [String: String] { elsewhere(NotesPlaces.load(from: data)) }
-
-    private func elsewhere(_ places: NotesPlaces) -> [String: String] {
-        let lost = places.places.filter { !manager.fileExists(atPath: path($0.value, NotesPlaces.Place.own)) }.keys
-        guard !lost.isEmpty else { return [:] }
-        let others = ProjectPlaces.every(root: root, map: FolderFile.load(from: data)).filter { project in
-            places.folder(of: project) == nil && WorkflowServing.mainCheckout(of: root + "/" + project) == nil
-        }
-        let lines = others.compactMap { project in NotesSetting.notesFolder(in: root + "/" + project).map { (project: project, line: $0) } }
-        return lost.reduce(into: [:]) { found, name in
-            let here = lines.filter { NotesSetting.isSame($0.line, NotesPlaces.folder(name, in: data)) }
-            if here.count == 1 { found[name] = here[0].project }
-        }
-    }
-
-    /// The owner says that a place's notes are the project's that has their line now.
+    /// The owner says whose the notes are that were nobody's. Nobody else has their line after that.
     func give(_ name: String, to project: String) throws {
         try locked {
             var places = try record()
-            guard elsewhere(places)[name] == project else { throw PlaybookError(message: "\(project) doesn't have the line for these notes, so they weren't given to it.") }
-            places.places[name]!.project = project
+            guard var place = places.places[name], place.was != nil else { throw PlaybookError(message: "These notes are a project's already. Read the page again.") }
+            guard ProjectPlaces.every(root: root, map: FolderFile.load(from: data)).contains(project), WorkflowServing.mainCheckout(of: root + "/" + project) == nil else {
+                throw PlaybookError(message: "\(project) isn't one of your projects.")
+            }
+            guard places.folder(of: project) == nil else { throw PlaybookError(message: "\(project) has notes of its own here already, so these weren't added to them.") }
+            let holders = places.holders(in: data, root: root)[name] ?? [], had = place
+            if !holders.contains(project) {
+                (place.madeSettings, place.excluded) = ([], [])
+                note(try NotesSetting.add(NotesPlaces.folder(name, in: data), to: root + "/" + project, copies: copies, now: now()), for: NotesPlaces.Place.own, in: &place)
+            }
+            place.project = project
+            places.places[name] = place
             try places.save(to: data)
+            for other in holders where other != project { try takeLine(out: root + "/" + other, of: had) }
         }
     }
 
-    /// Claude's folders that a place's notes came from and that are there, less any that's another
-    /// project's now: a new repo can start where one that moved away was.
-    private func sources(of place: NotesPlaces.Place) -> [URL] {
-        let there = place.cameFrom.filter { manager.fileExists(atPath: claude($0).path) }
-        let own = Set(place.settingsFolders.map { path(place, $0) }.flatMap { [FolderMoves.realPath($0), $0] }.map(ClaudeNotes.folderName))
-        guard !own.isSuperset(of: there) else { return there.map(claude) }
-        let folders = ClaudeNotes.folders(root: root, home: home, map: FolderFile.load(from: data), moves: FolderMoves.load(from: data))
-        return there.filter { name in own.contains(name) || !folders.contains { $0.name == name && $0.isAnothers(than: place.project) } }.map(claude)
+    /// The record follows a folder that Graphitree has just moved.
+    func followMove(from old: String, to new: String) throws -> Int { try locked { try NotesPlaces.followMove(from: old, to: new, root: root, in: data) } }
+
+    /// Takes the line out of a copy of a project's repo, so that Claude keeps the copy's notes by itself.
+    func takeLine(outOf project: String, to name: String) throws {
+        try locked {
+            let places = try record()
+            guard let place = places.places[name], place.project != project, places.holders(in: data, root: root)[name]?.contains(project) == true else { return }
+            try takeLine(out: root + "/" + project, of: place)
+        }
+    }
+
+    /// What Graphitree made in a repo is in its copies too.
+    private func takeLine(out settings: String, of place: NotesPlaces.Place) throws {
+        try NotesSetting.remove(from: settings, madeFile: place.madeSettings.contains(NotesPlaces.Place.own), excluded: place.excluded.contains(NotesPlaces.Place.own), copies: copies, now: now())
+    }
+
+    /// The names Claude gives a project's own folder, by its true path and as it's spelled here.
+    private func ownFolders(of place: NotesPlaces.Place) -> Set<String> {
+        Set(place.settingsFolders.map { path(place, $0) }.flatMap { [FolderMoves.realPath($0), $0] }.map(ClaudeNotes.folderName))
+    }
+
+    /// Claude's folders that a place's notes come over from by themselves: the ones that some came from
+    /// and that are still its project's.
+    private func sources(of place: NotesPlaces.Place) -> [String] {
+        let there = place.cameFrom.keys.filter { manager.fileExists(atPath: claude($0).path) }.sorted(), own = ownFolders(of: place)
+        guard !own.isSuperset(of: there) else { return there }
+        let folders = ClaudeNotes.folders(root: root, home: home, map: FolderFile.load(from: data), moves: [])
+        return there.filter { name in own.contains(name) || folders.contains { $0.name == name && $0.isNow(place.project) } }
+    }
+
+    private func new(in folder: ClaudeNotes.Folder, _ places: NotesPlaces) -> [String] {
+        // As it is now. The page read it a while ago.
+        var folder = folder
+        folder.files = ClaudeNotes.files(in: folder.folder)
+        return places.new(in: folder)
     }
 
     // MARK: -
@@ -364,13 +407,9 @@ struct NotesMover {
     /// The notes changed here since they came, with the ones known from before.
     private func changedHere(_ name: String, _ place: NotesPlaces.Place) -> [String]? {
         let kept = NotesPlaces.folder(name, in: data)
-        let changed = ClaudeNotes.files(in: kept).filter { $0 != NotesIndex.fileName && isLater(kept.appendingPathComponent($0), than: place.movedAt) }
+        let changed = ClaudeNotes.files(in: kept).filter { $0 != NotesIndex.fileName && ClaudeNotes.isLater(kept.appendingPathComponent($0), than: place.movedAt) }
         let all = Set(place.edited ?? []).union(changed)
         return all.isEmpty ? nil : all.sorted()
-    }
-
-    private func isLater(_ file: URL, than date: Date) -> Bool {
-        ((try? manager.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date).map { $0 > date } ?? false
     }
 
     func locked<T>(_ work: () throws -> T) throws -> T {
@@ -380,20 +419,13 @@ struct NotesMover {
         return done
     }
 
-    /// The record. A repo that was renamed outside Graphitree is found again by the line it took along,
-    /// unless two have it. In another main folder, or put somewhere else in Arrange, it's asked about.
+    /// The record as the folders are now, saved when that changed whose something is.
     func record() throws -> NotesPlaces {
         try NotesPlaces.stopIfUnreadable(in: data)
-        var places = NotesPlaces.load(from: data)
-        let found = elsewhere(places)
-        guard !found.isEmpty else { return places }
-        let placed = FolderFile.load(from: data)?.placement ?? [:]
-        let same = found.filter { name, project in
-            let old = places.places[name]!.project
-            return ProjectPlaces.mainFolder(of: old) == ProjectPlaces.mainFolder(of: project) && placed[old] == placed[project]
-        }
-        for (name, project) in same { places.places[name]!.project = project }
-        if !same.isEmpty { try places.save(to: data) }
+        // It says where projects are, and what's a rename.
+        try FolderFile.stopIfUnreadable(in: data)
+        let saved = NotesPlaces.load(from: data), places = saved.current(in: data, root: root)
+        if places != saved { try places.save(to: data) }
         return places
     }
 
@@ -430,10 +462,10 @@ struct NotesMover {
         return (2...).lazy.map { "\(name.deletingPathExtension)-\($0)\(end)" }.first { taken[$0.lowercased()] == nil }!
     }
 
-    /// Adds one of Claude's folders to what's being filled, and says how many notes that added.
-    private func join(_ source: URL, into folder: URL) throws -> Int {
+    /// Adds some files of one of Claude's folders to what's being filled, and says how many notes that added.
+    private func join(_ files: [String], of source: URL, into folder: URL) throws -> Int {
         var renamed: [String: String] = [:], added = 0
-        for file in ClaudeNotes.files(in: source) where file != NotesIndex.fileName {
+        for file in files where file != NotesIndex.fileName {
             let taken = names(in: folder)
             let from = source.appendingPathComponent(file).resolvingSymlinksInPath()
             var name = file
@@ -449,16 +481,31 @@ struct NotesMover {
             if Note.isNote(file) { added += 1 }
         }
         let from = source.appendingPathComponent(NotesIndex.fileName), to = folder.appendingPathComponent(NotesIndex.fileName)
-        guard manager.fileExists(atPath: from.path) else { return added }
+        guard !files.isEmpty, manager.fileExists(atPath: from.path) else { return added }
+        let isAll = files.count == ClaudeNotes.files(in: source).count
         // The first index is taken as it is, headings and all.
-        if !manager.fileExists(atPath: to.path) && renamed.allSatisfy({ $0.key == $0.value }) {
+        if isAll && !manager.fileExists(atPath: to.path) && renamed.allSatisfy({ $0.key == $0.value }) {
             try copy(from, to: to)
         } else {
-            var index = NotesIndex.read(in: folder)
-            index.join(NotesIndex.read(in: source), renamed: renamed)
-            try Data(index.text.utf8).write(to: to, options: .atomic)
+            var index = NotesIndex.read(in: folder), theirs = NotesIndex.read(in: source)
+            if !isAll { theirs.lines = theirs.lines.filter { NotesIndex.note(on: $0).map { renamed[$0] != nil } ?? files.contains(NotesIndex.fileName) } }
+            let before = index
+            index.join(theirs, renamed: renamed)
+            if index != before { try Data(index.text.utf8).write(to: to, options: .atomic) }
         }
         return added
+    }
+
+    /// Brings what Claude saved in a folder of notes while others were joining them. Claude waits for no
+    /// lock. `had` is what was in there before.
+    private func catchUp(_ target: URL, with old: URL, had: [String]) throws {
+        let changed = ClaudeNotes.files(in: old).filter { !manager.contentsEqual(atPath: old.appendingPathComponent($0).path, andPath: target.appendingPathComponent($0).path) }
+        for file in changed where file != NotesIndex.fileName && had.contains(file) {
+            let to = target.appendingPathComponent(file)
+            if manager.fileExists(atPath: to.path) { try manager.removeItem(at: to) }
+            try copy(old.appendingPathComponent(file), to: to)
+        }
+        _ = try join(changed.filter { $0 == NotesIndex.fileName || !had.contains($0) }, of: old, into: target)
     }
 
     /// A note is late when it changed after `movedAt` and nothing kept has its bytes. What was
@@ -470,17 +517,18 @@ struct NotesMover {
         guard manager.fileExists(atPath: kept.path) else { throw PlaybookError(message: "The notes in \(AgentGuide.abbreviate(kept.path)) aren't there.") }
         let time = now()
         let since = place.movedAt, edited = changedHere(name, place)
-        func isLate(_ file: URL) -> Bool { isLater(file, than: since) }
         var count = 0, sawLate = false
-        for source in sources(of: place) {
+        for folder in sources(of: place) {
+            let source = claude(folder), last = places.lastCame(from: folder)!
+            func isLate(_ file: URL) -> Bool { ClaudeNotes.isLater(file, than: last) }
             var renamed: [String: String] = [:], replaced: Set<String> = []
             for file in ClaudeNotes.files(in: source) where file != NotesIndex.fileName {
                 let from = source.appendingPathComponent(file).resolvingSymlinksInPath(), taken = names(in: kept)
                 guard isLate(from) else { continue }
-                sawLate = true
+                (sawLate, place.cameFrom[folder]) = (true, time)
                 guard !taken.values.contains(where: { manager.contentsEqual(atPath: from.path, andPath: kept.appendingPathComponent($0).path) }) else { continue }
                 var into = taken[file.lowercased()] ?? file
-                if taken[file.lowercased()] != nil && (edited?.contains(into) == true || isLate(kept.appendingPathComponent(into))) {
+                if taken[file.lowercased()] != nil && (edited?.contains(into) == true || ClaudeNotes.isLater(kept.appendingPathComponent(into), than: since)) {
                     into = free(file, taken)
                 } else if taken[file.lowercased()] != nil {
                     replaced.insert(into)
@@ -495,7 +543,7 @@ struct NotesMover {
             }
 
             let theirs = source.appendingPathComponent(NotesIndex.fileName), isIndexLate = isLate(theirs)
-            sawLate = sawLate || isIndexLate
+            if isIndexLate { (sawLate, place.cameFrom[folder]) = (true, time) }
             guard !renamed.isEmpty || isIndexLate else { continue }
             var index = NotesIndex.read(in: kept)
             var late = NotesIndex.read(in: source)

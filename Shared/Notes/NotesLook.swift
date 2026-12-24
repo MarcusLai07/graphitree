@@ -12,7 +12,7 @@ struct NotesLook: Sendable {
     var unavailable: String?
 
     static func read(_ mover: NotesMover) -> NotesLook {
-        let data = mover.data, root = mover.root, map = FolderFile.load(from: data), places = NotesPlaces.load(from: data)
+        let data = mover.data, root = mover.root, map = FolderFile.load(from: data), places = NotesPlaces.current(in: data, root: root)
         let broken = mover.brokenLines().compactMap { places.places[$0]?.project }
         /// Why a project's settings file can't have the line, or nil. A broken line is said once, with a way to correct it.
         func problem(_ project: String) -> String? {
@@ -22,7 +22,7 @@ struct NotesLook: Sendable {
         }
         let folders = ClaudeNotes.folders(root: root, home: mover.home, map: map, moves: FolderMoves.load(from: data))
         return NotesLook(
-            rows: NotesPage.rows(places: places, folders: folders, data: data, elsewhere: mover.elsewhere(), problem: problem),
+            rows: NotesPage.rows(places: places, folders: folders, data: data, holders: places.holders(in: data, root: root), problem: problem),
             notes: Dictionary(uniqueKeysWithValues: places.places.keys.map { ($0, Note.all(in: NotesPlaces.folder($0, in: data))) }),
             projects: ProjectPlaces.every(root: root, map: map).filter { WorkflowServing.mainCheckout(of: root + "/" + $0) == nil }.sorted(),
             brokenLines: broken,
