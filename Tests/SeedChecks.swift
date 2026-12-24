@@ -208,3 +208,66 @@ func seedChecks() throws {
     check(applied.skills.first?.drafted == true && applied.skills.first?.body == "Run them.", "chat: a drafted skill lands as a draft")
     check(PlaybookChat.schema.contains("\"skills\""), "chat: the schema asks for skills")
 }
+
+/// Which project folders aren't listed, and why: none goes missing without a word.
+func unlistedChecks() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent("graphitree-unlisted-\(UUID().uuidString)").path
+    defer { try? manager.removeItem(atPath: root) }
+    let repos = ["personal/kiln", "personal/attic", "personal/games/chess", "personal/games/cards", "work/depot", "papers/thesis", "vendor", "old/lamp", "studio", "clients/acme", "lab/bench"]
+    for path in repos.map({ $0 + "/.git" }) + ["personal/sketch/src", "personal/scraps", "personal/games/art", "papers/drafts", "loose", "graphitree-data"] {
+        try manager.createDirectory(atPath: root + "/" + path, withIntermediateDirectories: true)
+    }
+    var map = FolderMap()
+    map.folders = [
+        FolderLabel(path: "personal", purpose: .personal, holdsProjects: true), FolderLabel(path: "work", purpose: .work, holdsProjects: true),
+        FolderLabel(path: "papers", purpose: .notes, holdsProjects: true), FolderLabel(path: "vendor", purpose: .reference),
+        FolderLabel(path: "old", purpose: .personal, holdsProjects: true, isIncluded: false), FolderLabel(path: "lab", purpose: .other),
+    ]
+    let leftOut = LeftOut(lines: ["personal/attic", "personal/scraps"].map { LeftOut.Line(project: $0, pattern: "") })
+    let survey = Seeds.survey(root: root, map: map, leftOut: leftOut, book: Seeds.Book(), moves: [])
+
+    expectEqual(survey.unlisted, [
+        Seeds.Unlisted(path: "clients", reason: .noLabel, reposInside: 1),
+        Seeds.Unlisted(path: "lab", reason: .oneProject, reposInside: 1),
+        Seeds.Unlisted(path: "loose", reason: .notRepo),
+        Seeds.Unlisted(path: "old/lamp", reason: .leftOut),
+        Seeds.Unlisted(path: "papers/drafts", reason: .purpose),
+        Seeds.Unlisted(path: "papers/thesis", reason: .purpose),
+        Seeds.Unlisted(path: "personal/attic", reason: .leftOut),
+        Seeds.Unlisted(path: "personal/games", reason: .holdsRepos, reposInside: 2),
+        Seeds.Unlisted(path: "personal/scraps", reason: .leftOut),
+        Seeds.Unlisted(path: "personal/sketch", reason: .notRepo),
+        Seeds.Unlisted(path: "studio", reason: .noLabel),
+        Seeds.Unlisted(path: "vendor", reason: .purpose),
+    ], "not listed: each project folder that isn't says why")
+    expectEqual(survey.repos.map(\.path) + survey.shared.map(\.path), ["personal/kiln", "work/depot"], "not listed: the repos that are listed stay the same")
+    expectEqual(survey.unlabelled, ["studio"], "not listed: only repos count as waiting for a label")
+    expectEqual(Seeds.survey(root: root, map: nil, book: Seeds.Book(), moves: []), Seeds.Survey(), "not listed: nothing is said before folders are labelled")
+
+    // Doing what each reason says (`Reason.fix`) gets the folder listed.
+    let out = URL(fileURLWithPath: root).appendingPathComponent("graphitree-data"), source = GraphSource(outDirectory: out)
+    try FolderFile.save(map, to: out)
+    try LeftOut(lines: leftOut.lines + [LeftOut.whole("old")]).save(to: out)
+    func listed() throws -> [String] {
+        let now = Seeds.survey(root: root, map: FolderFile.load(from: out), leftOut: try LeftOut.now(for: source), book: Seeds.Book(), moves: [])
+        return now.repos.map(\.path) + now.shared.map(\.path)
+    }
+    func arrange(_ change: (inout Arrangement) -> Void) throws {
+        let before = BackupJob.arrangement(outDirectory: out)
+        var after = before
+        change(&after)
+        try after.save(from: before, in: source)
+    }
+    func gets(_ paths: [String], _ what: String, _ change: () throws -> Void) throws {
+        let before = Set(try listed())
+        try change()
+        expectEqual(Set(try listed()).subtracting(before), Set(paths), "not listed: \(what) gets it listed")
+    }
+    try gets(["personal/sketch"], "git init") { try manager.createDirectory(atPath: root + "/personal/sketch/.git", withIntermediateDirectories: true) }
+    try gets(["personal/chess"], "moving a repo up") { try manager.moveItem(atPath: root + "/personal/games/chess", toPath: root + "/personal/chess") }
+    try gets(["studio", "clients/acme"], "a save in Arrange, which keeps the labels it suggests,") { try arrange { $0.setNote("Made up.", forFolder: "work") } }
+    try gets(["lab/bench"], "ticking that each folder inside is a project") { try arrange { $0.setHoldsProjects(true, forFolder: "lab") } }
+    try gets(["papers/thesis", "vendor"], "another area") { try arrange { expectEqual($0.put(["papers/thesis", "vendor"], in: .area("personal")), nil, "not listed: both can be moved") } }
+    try gets(["personal/attic", "old/lamp"], "Put Back in Build") { _ = try LeftOut.change(in: source, removing: ["personal/attic", "old"].map(LeftOut.whole)) }
+}

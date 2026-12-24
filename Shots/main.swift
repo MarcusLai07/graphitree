@@ -28,7 +28,8 @@ import SwiftUI
 //
 // Sheets: `movesheet`, `newfolder`, `labels`, `usagesettings`, `claudesignin`. `commit` is the sheet
 // for committing the notice in the graph's repos and `serverepos` the one for serving several, with
-// `-serveAll YES` to tick them all. `serve` is the sheet for changing the stations of a made-up repo,
+// `-serveAll YES` to tick them all and `-serveEnd YES` to show the end of the list. `serve` is the
+// sheet for changing the stations of a made-up repo,
 // with made-up skills, in a temporary folder that's removed after. `learn` is what Learn From My
 // Sessions would send, with made-up messages. `skillimport` is adding made-up
 // skills from a temporary folder to the Playbook, or with `-importWorkflow YES` a made-up workflow with them.
@@ -268,7 +269,7 @@ func shootSheet(_ kind: String, output: URL) async throws {
         let repos = WorkflowRepos()
         let workflow = PlaybookFile.load(from: model.playbookDirectory).workflow ?? .standard
         await repos.load(model: model) { workflow }
-        view = AnyView(WorkflowServeReposSheet(repos: repos, workflow: workflow, done: {}))
+        view = AnyView(WorkflowServeReposSheet(repos: repos, workflow: workflow, done: {}).defaultScrollAnchor(defaults.bool(forKey: "serveEnd") ? .bottom : .top))
     } else if kind == "setup" {
         // `-setupRepo personal/kiln` picks a served repo, and `-setupPrompt YES` shows the prompt. No session is started.
         let project = defaults.string(forKey: "setupRepo") ?? ""

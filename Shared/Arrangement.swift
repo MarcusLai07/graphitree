@@ -790,7 +790,7 @@ struct Arrangement: Equatable, Sendable {
     private mutating func include(_ path: String) -> String? {
         guard let label = label(of: path), !label.isIncluded else { return nil }
         guard path == label.path, let index = labels.firstIndex(where: { $0.path == label.path }) else {
-            return "\(label.path)/ is left out as a whole. Turn it on in Main Folder Labels first."
+            return "\(label.path)/ is left out as a whole. Press Put Back for it in Build first."
         }
         labels[index].isIncluded = true
         return nil
