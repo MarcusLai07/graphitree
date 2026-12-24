@@ -1169,7 +1169,7 @@ try group("owner") { try ownerChecks() }
 try group("programs") { try programsChecks() }
 try group("backgroundAndRestore") { try backgroundAndRestoreChecks() }
 try group("move") { try moveChecks() }
-try group("seed") { try seedChecks() }
+try group("seed") { try seedChecks(); try unlistedChecks() }
 
 // MARK: - Workflow
 

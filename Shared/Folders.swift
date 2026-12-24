@@ -370,6 +370,11 @@ enum FolderScan {
         FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".git"))
     }
 
+    /// How many repos are right inside a folder.
+    static func reposInside(_ path: String) -> Int {
+        ((try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []).count { !$0.hasPrefix(".") && isRepo((path as NSString).appendingPathComponent($0)) }
+    }
+
     private static let groupCache = NSCache<NSString, NSArray>()
 
     /// Folders that hold repos without being one, like `work/` and `personal/`. Used until the
@@ -382,10 +387,7 @@ enum FolderScan {
             let path = (root as NSString).appendingPathComponent(name)
             var isDirectory: ObjCBool = false
             guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue, !isRepo(path) else { continue }
-            let children = (try? fileManager.contentsOfDirectory(atPath: path)) ?? []
-            if children.contains(where: { !$0.hasPrefix(".") && isRepo((path as NSString).appendingPathComponent($0)) }) {
-                groups.append(name)
-            }
+            if reposInside(path) > 0 { groups.append(name) }
         }
         groupCache.setObject(groups as NSArray, forKey: root as NSString)
         return Set(groups)

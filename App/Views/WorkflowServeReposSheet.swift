@@ -50,6 +50,18 @@ struct WorkflowServeReposSheet: View {
         let words = filter.trimmingCharacters(in: .whitespaces)
         return words.isEmpty ? list : list.filter { $0.path.localizedCaseInsensitiveContains(words) }
     }
+    /// The project folders in neither list, by why. One served earlier is in the list behind this.
+    private var unlisted: [(reason: Seeds.Unlisted.Reason, names: String)] {
+        let served = Set(repos.rows.map(\.path)), words = filter.trimmingCharacters(in: .whitespaces)
+        let left = (repos.survey?.unlisted ?? []).filter { item in
+            !served.contains(WorkflowServing.standard((model.graphRoot as NSString).appendingPathComponent(item.path)))
+                && (words.isEmpty || item.path.localizedCaseInsensitiveContains(words))
+        }
+        return Seeds.Unlisted.Reason.allCases.compactMap { reason in
+            let names = left.filter { $0.reason == reason }.map { $0.reposInside == 0 ? $0.path : "\($0.path) (\($0.reposInside) inside)" }
+            return names.isEmpty ? nil : (reason, names.joined(separator: ", "))
+        }
+    }
     private var picksShared: Bool { shared.contains { picked.contains(path($0)) } }
 
     var body: some View {
@@ -135,6 +147,19 @@ struct WorkflowServeReposSheet: View {
                 list(shown(shared))
                 if picksShared {
                     Toggle("Serve to shared repos anyway", isOn: $confirmsShared)
+                }
+            }
+        }
+        if !unlisted.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Not listed").font(.headline)
+                ForEach(unlisted, id: \.reason) { item in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.reason.title).font(.callout.weight(.medium))
+                        Text(item.names).font(.callout).textSelection(.enabled)
+                        Text(item.reason.fix).font(.callout).foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

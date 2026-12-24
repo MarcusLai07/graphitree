@@ -144,6 +144,43 @@ enum Seeds {
         }
     }
 
+    /// A project folder a starter or the workflow can't go to, and why.
+    struct Unlisted: Identifiable, Equatable, Sendable {
+        /// In the order they're shown.
+        enum Reason: CaseIterable, Sendable {
+            case notRepo, holdsRepos, oneProject, noLabel, purpose, leftOut
+
+            var title: String {
+                switch self {
+                case .notRepo: "Not a git repo"
+                case .holdsRepos: "Holds repos, but isn't one"
+                case .oneProject: "Counts as one project, but holds repos"
+                case .noLabel: "No label yet"
+                case .purpose: "For notes, reference or the archive"
+                case .leftOut: "Left out"
+                }
+            }
+
+            /// What gets one listed.
+            var fix: String {
+                switch self {
+                case .notRepo: "Serving needs git: it commits a notice and keeps its links out of commits. Run git init in a folder to see it here."
+                case .holdsRepos: "Only a project that's a repo itself can be served. Move a repo up into the main folder to see it here."
+                case .oneProject: "In Folders › Arrange, open the folder's note and tick “Each folder inside is a project” to see its repos here."
+                case .noLabel: "Folders › Arrange suggests what the main folder is for. Your next save there keeps it, and then it's listed here."
+                case .purpose: "Nothing is served to these. Move one to another area in Folders › Arrange to see it here."
+                case .leftOut: "Press Put Back for it in Build, under Left out of the index."
+                }
+            }
+        }
+
+        let path: String
+        let reason: Reason
+        /// How many repos are right inside it, when it isn't one itself.
+        var reposInside = 0
+        var id: String { path }
+    }
+
     struct Survey: Equatable, Sendable {
         /// Repos that are only the person's and can get a starter, in path order.
         var repos: [Repo] = []
@@ -153,6 +190,8 @@ enum Seeds {
         var shared: [Repo] = []
         /// Repos whose main folder has no label yet, so it can't be told whether they're shared.
         var unlabelled: [String] = []
+        /// Every other project folder, with why it's in neither list, in path order.
+        var unlisted: [Unlisted] = []
 
         var offers: [Repo] { repos.filter { $0.state == .notSetUp } }
         var sharedOffers: [Repo] { shared.filter { $0.state == .notSetUp } }
@@ -185,21 +224,36 @@ enum Seeds {
     /// projects has any: a single repo's own graph is that repo, and it has no folder labels.
     static let newFor: TimeInterval = 14 * 24 * 3600
 
+    /// Every project folder is listed or, in `unlisted`, says why it isn't.
     /// Each repo's side comes from its purpose and, given `owners`, from its remote: never from a
     /// folder's name.
     static func survey(root: String, map: FolderMap?, leftOut: LeftOut = LeftOut(lines: []), book: Book, moves: [FolderMove], owners: Owners? = nil, now: Date = .now) -> Survey {
         var survey = Survey()
         guard let map else { return survey }
         let projectAreas = map.areasByProject
-        for project in ProjectPlaces.projects(root: root, map: map, leftOut: leftOut) {
+        for project in ProjectPlaces.every(root: root, map: map) {
+            func pass(_ reason: Unlisted.Reason, inside: Int = 0) { survey.unlisted.append(Unlisted(path: project, reason: reason, reposInside: inside)) }
             let full = (root as NSString).appendingPathComponent(project)
-            guard FolderScan.isRepo(full) else { continue }
-            let folder = String(project.split(separator: "/").first ?? "")
-            guard let purpose = projectAreas[project]?.purpose ?? map.label(folder)?.purpose else {
-                survey.unlabelled.append(project)
+            let folder = ProjectPlaces.mainFolder(of: project)
+            let known = projectAreas[project]?.purpose ?? map.label(folder)?.purpose
+            if ProjectPlaces.isLeftOut(project, map: map, leftOut: leftOut) {
+                pass(.leftOut)
                 continue
             }
-            guard canSeed(purpose) else { continue }
+            if let known, !canSeed(known) {
+                pass(.purpose)
+                continue
+            }
+            guard FolderScan.isRepo(full) else {
+                let inside = FolderScan.reposInside(full)
+                pass(inside == 0 ? .notRepo : known == nil ? .noLabel : project == folder ? .oneProject : .holdsRepos, inside: inside)
+                continue
+            }
+            guard let purpose = known else {
+                survey.unlabelled.append(project)
+                pass(.noLabel)
+                continue
+            }
             let state: State
             if let found = record(for: project, in: book, moves: moves) {
                 state = .seeded(found.record)

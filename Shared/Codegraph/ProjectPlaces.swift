@@ -73,7 +73,7 @@ struct ProjectPlaces: Sendable {
     }
 
     private func isLeftOut(_ project: String) -> Bool {
-        leftOut.isLeftOut(project) || map?.label(Self.mainFolder(of: project))?.isIncluded == false || map?.placement[project]?.isLeftOut == true
+        Self.isLeftOut(project, map: map, leftOut: leftOut) || map?.placement[project]?.isLeftOut == true
     }
 
     private func path(_ relative: String) -> String { (source.rootPath as NSString).appendingPathComponent(relative) }
@@ -88,9 +88,17 @@ struct ProjectPlaces: Sendable {
     /// The projects and worktrees under a root, less the ones left out. For starters and skills in
     /// other repos, which go by the labels alone.
     static func projects(root: String, map: FolderMap?, leftOut: LeftOut) -> [String] {
-        list(root: root, groups: map.map(\.groups).flatMap { $0.isEmpty ? nil : $0 } ?? SourcePath.defaultGroups).filter { project in
-            !leftOut.isLeftOut(project) && map?.label(mainFolder(of: project))?.isIncluded != false
-        }
+        every(root: root, map: map).filter { !isLeftOut($0, map: map, leftOut: leftOut) }
+    }
+
+    /// The same with the ones left out.
+    static func every(root: String, map: FolderMap?) -> [String] {
+        list(root: root, groups: map.map(\.groups).flatMap { $0.isEmpty ? nil : $0 } ?? SourcePath.defaultGroups)
+    }
+
+    /// By the labels alone.
+    static func isLeftOut(_ project: String, map: FolderMap?, leftOut: LeftOut) -> Bool {
+        leftOut.isLeftOut(project) || map?.label(mainFolder(of: project))?.isIncluded == false
     }
 
     /// Every folder that is a project or a worktree, left out or not.
