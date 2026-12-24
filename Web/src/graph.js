@@ -1012,6 +1012,9 @@ function render(scene, layoutName, entrance, keepsView) {
   hovered = null;
   selected = null;
   isolatedGroup = null;
+  // Before anything is laid out: a double-click leaves the pointer on a dot, which hides the other
+  // names, and sigma then lays out the new picture without them.
+  renderer.setGraphState({ hasFocus: false });
   activeNodes = new Set();
   activeEdges = new Set();
   forceCache = null;
@@ -1077,7 +1080,6 @@ function render(scene, layoutName, entrance, keepsView) {
   buildOverlayData(nodes);
 
   applyLayout(layoutName || layout, false);
-  renderer.setGraphState({ hasFocus: false });
   if (before) restoreView(before);
   else if (entrance) playEntrance();
   drawOverlays();

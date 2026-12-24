@@ -15,8 +15,30 @@ enum ReviewQueue {
     }
 }
 
+/// What ⌘Z undoes: typing while text is being edited, then the open panel's own changes, such as
+/// Arrange's draft, then the last decision.
+enum UndoTarget: Equatable {
+    case text, panel, decision, nothing
+
+    static func now(isEditingText: Bool, hasPanel: Bool, canUndoDecision: Bool) -> UndoTarget {
+        if isEditingText { return .text }
+        if hasPanel { return .panel }
+        return canUndoDecision ? .decision : .nothing
+    }
+}
+
 /// Ranks commands and names against what was typed, so "rv gen" finds "Review Generated Code".
 enum FuzzyMatch {
+    /// As `score(_:in:)` for the title. Failing that, a command is also found by words that start
+    /// the words of its name and of what it does, below every match by name.
+    static func score(_ query: String, title: String, about: String) -> Int? {
+        if let score = score(query, in: title) { return score }
+        func words(_ text: String) -> [Substring] { text.lowercased().split { !$0.isLetter && !$0.isNumber } }
+        let wanted = words(query), there = words(title + " " + about)
+        let isFound = !wanted.isEmpty && wanted.allSatisfy { word in word.count > 1 && there.contains { $0.hasPrefix(word) } }
+        return isFound ? -there.count : nil
+    }
+
     /// Higher is better. Nil when the typed letters don't all appear in order.
     static func score(_ query: String, in text: String) -> Int? {
         let wanted = Array(query.lowercased().filter { !$0.isWhitespace })

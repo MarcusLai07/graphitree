@@ -7,6 +7,14 @@ enum SceneLevel: Hashable, Sendable {
     case folders(project: String)
     case files(project: String, folder: String)
     case symbols(project: String, folder: String, path: String)
+
+    /// The project it's in, or nil where every project is shown.
+    var project: String? {
+        switch self {
+        case .projects: return nil
+        case .folders(let project), .files(let project, _), .symbols(let project, _, _): return project
+        }
+    }
 }
 
 struct SceneNode: Codable, Equatable, Sendable {

@@ -203,6 +203,16 @@ func graphSceneChecks() throws {
 
     check(FuzzyMatch.score("rv gen", in: "Review Generated Code") != nil, "fuzzy match skips letters")
     expectEqual(FuzzyMatch.score("xyz", in: "Rules"), nil, "fuzzy match needs every letter in order")
+    let about = "Limits, calls and cost for your AI tools"
+    check(FuzzyMatch.score("limits", title: "Usage", about: about) != nil && FuzzyMatch.score("AI cost", title: "Usage", about: about) != nil, "a command is found by the words in what it does")
+    check(FuzzyMatch.score("lim", title: "Usage", about: about) != nil, "from the start of one")
+    for query in ["imits", "limits zebra", "l", ""] where query != "" { expectEqual(FuzzyMatch.score(query, title: "Usage", about: about), nil, "but not by \(query)") }
+    check((FuzzyMatch.score("cost", title: "Usage", about: about) ?? 0) < (FuzzyMatch.score("cost", title: "Undo the Cost Rule of a Very Long Name", about: "") ?? 0), "and one with the word in its name comes first")
+    expectEqual(FuzzyMatch.score("usage", title: "Usage", about: about), FuzzyMatch.score("usage", in: "Usage"), "a name still counts as it did")
+    expectEqual(UndoTarget.now(isEditingText: true, hasPanel: true, canUndoDecision: true), .text, "while text is being edited, undo is for the text and nothing else")
+    expectEqual(UndoTarget.now(isEditingText: false, hasPanel: true, canUndoDecision: true), .panel, "then for the open panel")
+    expectEqual(UndoTarget.now(isEditingText: false, hasPanel: false, canUndoDecision: true), .decision, "then for the last decision")
+    expectEqual(UndoTarget.now(isEditingText: false, hasPanel: false, canUndoDecision: false), .nothing, "or for nothing")
     expectEqual(FuzzyMatch.score("odys", in: "work/rawdata-sync-starter"), nil, "letters scattered across words don't match")
     check((FuzzyMatch.score("odys", in: "personal/odyssey") ?? 0) > (FuzzyMatch.score("odys", in: "Switch to personal/odyssey") ?? 0), "the shorter name wins an equal match")
     check((FuzzyMatch.score("rul", in: "Rules") ?? 0) > (FuzzyMatch.score("rul", in: "Undo Last Rule") ?? 0), "a prefix match ranks first")

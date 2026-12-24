@@ -43,11 +43,17 @@ struct Answers {
         var notes: [String] = []
     }
 
-    /// Looks in every project, for the app's own search. The projects are brought up to date first,
-    /// as for any question.
-    func search(_ question: String) throws -> Search {
+    /// Looks in every project, or in only one, for the app's own search. They're brought up to date
+    /// first, as for any question.
+    func search(_ question: String, in project: String? = nil) throws -> Search {
         let setup = try setup()
-        return try search(question, in: setup.places.projects(), setup)
+        return try search(question, in: setup.places.projects(only: project), setup)
+    }
+
+    /// The same from what the last refresh left, which is there at once.
+    func searchNow(_ question: String, in project: String? = nil) throws -> Search {
+        let places = ProjectPlaces(source: source, leftOut: try LeftOut.now(for: source))
+        return Search(items: try combined().searchItems(question, in: places.projects(only: project)))
     }
 
     private func search(_ question: String, in projects: [String], _ setup: Setup) throws -> Search {

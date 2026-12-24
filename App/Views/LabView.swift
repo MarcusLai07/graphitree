@@ -79,6 +79,9 @@ struct LabWindow: View {
     }
 }
 
+/// The lab's own web view, so ⌘Z there can be told from ⌘Z on the map.
+final class LabPage: WKWebView {}
+
 struct LabWebView: NSViewRepresentable {
     let url: URL
     let route: String
@@ -87,7 +90,7 @@ struct LabWebView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
-        let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let webView = LabPage(frame: .zero, configuration: WKWebViewConfiguration())
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         // The app is dark, so the lab starts dark. Its own toggle still switches to light.
