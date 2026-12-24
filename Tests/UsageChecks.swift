@@ -108,8 +108,6 @@ func usageChecks() throws {
     expectEqual(later.samples.count, 2, "calls before the start of the period are left out")
 }
 
-// Checks for what the Usage page works out from a reading and from calls: windows that have reset,
-// connection failures, the sums and groupings it draws, and the run-out forecast.
 /// The readings behind the charts, which look back a year.
 func usageHistoryChecks() throws {
     let folder = try checkFolder("usage-history"), manager = FileManager.default
@@ -158,6 +156,8 @@ func usageCostChecks() {
     expectEqual(totals.unpriced, 1, "a failed call has no price to know")
 }
 
+// Checks for what the Usage page works out from a reading and from calls: windows that have reset,
+// connection failures, the sums and groupings it draws, and the run-out forecast.
 func usageSummaryChecks() throws {
     let now = utc("2026-11-17T12:00:00Z")
     let hour: TimeInterval = 3600

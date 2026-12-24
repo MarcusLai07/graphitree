@@ -51,7 +51,7 @@ struct GraphitreeApp: App {
             CommandGroup(replacing: .undoRedo) {
                 // Never disabled: a menu can't tell that typing has begun in a text field, and a disabled
                 // item would keep ⌘Z from it.
-                Button(model.panelUndo?.title ?? (model.snapshot?.canUndo == true ? "Undo Last Decision" : "Undo")) { undo() }
+                Button(model.panelUndo?.title ?? "Undo") { undo() }
                     .keyboardShortcut("z")
                 Button("Redo") { KeyCode.sendToText("redo:") }
                     .keyboardShortcut("z", modifiers: [.command, .shift])

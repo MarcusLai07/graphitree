@@ -29,14 +29,11 @@ enum UndoTarget: Equatable {
 
 /// Ranks commands and names against what was typed, so "rv gen" finds "Review Generated Code".
 enum FuzzyMatch {
-    /// As `score(_:in:)` for the title. Failing that, a command is also found by words that start
-    /// the words of its name and of what it does, below every match by name.
-    static func score(_ query: String, title: String, about: String) -> Int? {
-        if let score = score(query, in: title) { return score }
+    /// Whether every word typed starts a word of `text`, such as "limits" for what Usage does.
+    static func isAbout(_ query: String, _ text: String) -> Bool {
         func words(_ text: String) -> [Substring] { text.lowercased().split { !$0.isLetter && !$0.isNumber } }
-        let wanted = words(query), there = words(title + " " + about)
-        let isFound = !wanted.isEmpty && wanted.allSatisfy { word in word.count > 1 && there.contains { $0.hasPrefix(word) } }
-        return isFound ? -there.count : nil
+        let wanted = words(query), there = words(text)
+        return !wanted.isEmpty && wanted.allSatisfy { word in word.count > 1 && there.contains { $0.hasPrefix(word) } }
     }
 
     /// Higher is better. Nil when the typed letters don't all appear in order.

@@ -409,7 +409,7 @@ struct SessionsView: View {
                 SectionLabel("By day")
                 PillTabs(options: SessionDayMetric.allCases.map { ($0, $0.title) }, selection: $dayMetric, size: 11.5)
                 Spacer()
-                if let peak = d.days.map(dayValue).max() {
+                if let peak = d.days.map(dayValue).max(), peak > 0 {
                     Text(dayFormat(peak)).font(.system(size: 11)).foregroundStyle(.tertiary)
                 }
             }

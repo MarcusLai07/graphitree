@@ -8,10 +8,12 @@ enum SceneLevel: Hashable, Sendable {
     case files(project: String, folder: String)
     case symbols(project: String, folder: String, path: String)
 
-    /// The project it's in, or nil where every project is shown.
-    var project: String? {
-        switch self {
-        case .projects: return nil
+    /// The project someone went into, or nil on the whole map. A map with only one project opens
+    /// inside it, which nobody picked, so that's nil too.
+    static func project(openedIn path: [SceneLevel]) -> String? {
+        guard path.first == .projects else { return nil }
+        switch path.last {
+        case nil, .projects: return nil
         case .folders(let project), .files(let project, _), .symbols(let project, _, _): return project
         }
     }

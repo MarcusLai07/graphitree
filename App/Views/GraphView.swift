@@ -809,7 +809,7 @@ struct GraphView: View {
     // MARK: - Ask
 
     /// The project a question is asked in: the open one, until "All Projects" is pressed.
-    private var askedIn: String? { askSession.map(\.project) ?? level?.project }
+    private var askedIn: String? { askSession.map(\.project) ?? SceneLevel.project(openedIn: path) }
 
     /// Looks a question's words up, as an AI tool's search does.
     private func startAsk(_ text: String, everywhere: Bool = false) {
@@ -827,8 +827,14 @@ struct GraphView: View {
                 if askSession?.id == session.id { askSession?.answer = .ready(found) }
             }
             guard askSession?.id == session.id else { return }
-            askSession?.answer = state
             askSession?.isCatchingUp = false
+            if case .failed(let why) = state, case .ready(var shown) = askSession?.answer {
+                // What was found stays, with why it may be behind.
+                shown.notes.append(why)
+                askSession?.answer = .ready(shown)
+            } else {
+                askSession?.answer = state
+            }
         }
     }
 

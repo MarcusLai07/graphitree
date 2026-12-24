@@ -314,7 +314,9 @@ func askChecks() throws {
     expectEqual(Set(try bench.answers(in: "work/shop").searchNow("cart drawer", in: "work/till").items.map(\.project)), ["work/till"], "asked in one project, only that one is looked in")
     expectEqual(Set(try bench.answers(in: "work/shop").search("cart drawer", in: "work/till").items.map(\.project)), ["work/till"], "then too when it's brought up to date first")
     expectEqual(Set(standIn.calls.map(\.project)), [bench.made.at("work/till")], "which leaves the others for later")
-    expectEqual(try bench.answers(in: "work/shop").searchNow("cart", in: "work/gone").items, [], "a project that isn't there has nothing")
+    for search in [{ try bench.answers(in: "work/shop").searchNow("cart", in: "work/gone") }, { try bench.answers(in: "work/shop").search("cart", in: "work/gone") }] {
+        check(problem { try search() }?.contains("work/gone") == true, "a project that isn't there or was left out is said to be, not searched for nothing")
+    }
     standIn.fails[bench.made.at("work/till")] = "disk is full"
     try bench.date("work/till", anOldDate)
     expectEqual(try bench.answers(in: "work/shop").search("drawer").notes, ["Couldn't be refreshed, so these may be behind: work/till."], "it names one that may be behind")

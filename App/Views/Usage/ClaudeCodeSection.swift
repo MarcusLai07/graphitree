@@ -141,7 +141,8 @@ struct ActivityChart: View {
             HStack(alignment: .center) {
                 PillTabs(options: ActivityMetric.allCases.map { ($0, $0.title) }, selection: $metric, size: 12)
                 Spacer()
-                if let peak = peak {
+                // None on Cost when no call has a known price.
+                if let peak, peak.value > 0 {
                     (Text("Peak ") + Text(format(peak.value)).fontWeight(.semibold)
                      + Text(" · \(peakLabel(peak.start))"))
                         .font(.system(size: 11))

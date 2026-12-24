@@ -39,19 +39,26 @@ struct CommandPalette: View {
             run: { ask(question) }
         )
         return [
-            ("Best Matches", Array(ranked.prefix(8))),
+            ("Best Matches", Array(ranked(actions + projects).prefix(8))),
             ("Ask", [askItem]),
+            // After Ask, so Return still asks when nothing has the name.
+            ("By What They Do", Array(described.prefix(4))),
             ("Items", nodes),
         ].filter { !$0.items.isEmpty }
     }
 
     private var flat: [PaletteItem] { sections.flatMap(\.items) }
 
-    /// A command is found by what it does too. What's under a project's name is only its size.
-    private var ranked: [PaletteItem] {
-        let found = actions.compactMap { item in FuzzyMatch.score(trimmed, title: item.title, about: item.subtitle ?? "").map { (item, $0) } }
-            + projects.compactMap { item in FuzzyMatch.score(trimmed, in: item.title).map { (item, $0) } }
-        return found.sorted { $0.1 > $1.1 }.map(\.0)
+    private func ranked(_ items: [PaletteItem]) -> [PaletteItem] {
+        items
+            .compactMap { item in FuzzyMatch.score(trimmed, in: item.title).map { (item, $0) } }
+            .sorted { $0.1 > $1.1 }
+            .map(\.0)
+    }
+
+    /// Commands found by what they do rather than by name.
+    private var described: [PaletteItem] {
+        actions.filter { FuzzyMatch.score(trimmed, in: $0.title) == nil && FuzzyMatch.isAbout(trimmed, $0.subtitle ?? "") }
     }
 
     var body: some View {
