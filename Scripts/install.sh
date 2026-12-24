@@ -52,8 +52,9 @@ fi
 SIGNING=()
 if [[ $SIGN_LOCALLY -eq 1 ]]; then
   # Without a team there's no app group to share with the widget, so no entitlements: the app
-  # works without them, and the widget shows nothing.
-  SIGNING=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS=)
+  # works without them, and the widget shows nothing. No hardened runtime either: with it, macOS only
+  # loads Sparkle when the app's team signed it too, so a copy with no team wouldn't open.
+  SIGNING=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS= ENABLE_HARDENED_RUNTIME=NO)
 elif [[ -n "${DEVELOPMENT_TEAM:-}" ]]; then
   SIGNING=("DEVELOPMENT_TEAM=$DEVELOPMENT_TEAM")
 fi

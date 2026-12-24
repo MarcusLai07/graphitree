@@ -56,7 +56,7 @@ enum WorkflowServing {
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             version = (try? values.decodeIfPresent(Int.self, forKey: .version)) ?? 1
-            repos = (try? values.decodeIfPresent([String: Repo].self, forKey: .repos)) ?? [:]
+            repos = try values.decodeIfPresent([String: Repo].self, forKey: .repos) ?? [:]
         }
 
         /// The served repo `path` is in, if any, with its key.
@@ -71,17 +71,31 @@ enum WorkflowServing {
     }
 
     static func load(from outDirectory: URL) -> Book {
-        guard let data = try? Data(contentsOf: outDirectory.appendingPathComponent(recordName)) else { return Book() }
+        (try? read(Data(contentsOf: outDirectory.appendingPathComponent(recordName)))) ?? Book()
+    }
+
+    private static func read(_ data: Data) throws -> Book {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode(Book.self, from: data)) ?? Book()
+        return try decoder.decode(Book.self, from: data)
+    }
+
+    static func stopIfUnreadable(in outDirectory: URL) throws {
+        try DataFolder.stopIfUnreadable(recordName, in: outDirectory, read: read)
     }
 
     static func save(_ book: Book, to outDirectory: URL) throws {
+        try stopIfUnreadable(in: outDirectory)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
         try encoder.encode(book).write(to: outDirectory.appendingPathComponent(recordName), options: .atomic)
+    }
+
+    /// What to say when the record is there and can't be read, so that it lists no repos.
+    static func unreadable(in outDirectory: URL) -> String? {
+        do { try stopIfUnreadable(in: outDirectory) } catch { return "Graphitree can't tell which repos are served. \(error.localizedDescription)" }
+        return nil
     }
 
     /// The main checkout of the git worktree `path` is in, read from the worktree's `.git` file, or
@@ -147,6 +161,8 @@ enum WorkflowServing {
     /// Writes every servable skill into the store, and takes away the folders of skills that are
     /// no longer served. Only folders inside the store are touched.
     static func writeStore(workflow: Workflow, playbook: Playbook, outDirectory: URL) throws {
+        // Every way of serving starts here, and none can record what it did over a file it can't read.
+        try stopIfUnreadable(in: outDirectory)
         let store = storeURL(outDirectory)
         let manager = FileManager.default
         try manager.createDirectory(at: store, withIntermediateDirectories: true)
@@ -372,7 +388,7 @@ enum WorkflowServing {
         var plan = Plan()
         plan.hidesNotice = isShared
         let byName = Dictionary(playbook.skills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        let ownNames = Set(own.map(\.name))
+        let ownNames = Set(own.map(\.name)), folders = skillsFolders(in: repo)
         var coveredBy: [String: [String]] = [:]
         for (skill, station) in covers where ownNames.contains(skill) && workflow.station(station) != nil {
             coveredBy[station, default: []].append(skill)
@@ -404,12 +420,23 @@ enum WorkflowServing {
                 plan.skipped.append(Skipped(skill: name, reason: reason))
                 continue
             }
-            let target = store.appendingPathComponent(name).path
-            let links: [Link] = skill.claudeOnly
+            let target = store.appendingPathComponent(name).path, toShared = "../../\(Seeds.skillsFolder)/\(name)"
+            var links: [Link] = folders.only.map { [Link(path: "\($0)/\(name)", target: target)] } ?? (skill.claudeOnly
                 ? [Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: target)]
                 : [Link(path: "\(Seeds.skillsFolder)/\(name)", target: target),
-                   Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: "../../\(Seeds.skillsFolder)/\(name)")]
-            if let taken = links.first(where: { !isLink($0, in: repo) && exists((repo as NSString).appendingPathComponent($0.path)) }) {
+                   Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: toShared)])
+            // A folder outside is someone's own, and other repos can share it. Without `.agents/skills` there's
+            // nothing for Claude Code's link to point at. Without Claude Code's, other tools still get theirs.
+            if let outside = folders.outside {
+                links = outside == Seeds.skillsFolder ? [] : links.filter { !$0.path.hasPrefix(outside) }
+                plan.skipped.append(Skipped(skill: name, reason: "\(links.isEmpty ? "" : "Claude Code won't see it: ")\(outside) is a link to a folder outside this repo."))
+                if links.isEmpty { continue }
+            }
+            // Graphitree's own link to a folder that has since been joined with this one is replaced.
+            if let taken = links.first(where: { link in
+                let path = (repo as NSString).appendingPathComponent(link.path)
+                return !isLink(link, in: repo) && exists(path) && (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != toShared
+            }) {
                 plan.skipped.append(Skipped(skill: name, reason: "Something is already at \(taken.path)."))
                 continue
             }
@@ -429,6 +456,26 @@ enum WorkflowServing {
         plan.exclude = plan.links.map(\.path)
         if isShared, case .create(let file) = plan.notice { plan.exclude.append(file) }
         return plan
+    }
+
+    /// How `.agents/skills` and `.claude/skills` are joined by links, if they are. `only` is the one folder
+    /// they both are, relative to the repo: a skill gets one link there, because a second would be in the
+    /// first one's place, and git only knows the folder by its own path. `outside` is one that isn't in the repo.
+    static func skillsFolders(in repo: String) -> (only: String?, outside: String?) {
+        let inside = realPath(repo) + "/", folders = [Seeds.skillsFolder, Seeds.claudeSkillsFolder]
+        let places = folders.map { place((repo as NSString).appendingPathComponent($0)) }
+        if let index = places.firstIndex(where: { !$0.hasPrefix(inside) }) { return (nil, folders[index]) }
+        return (places[0] == places[1] ? String(places[0].dropFirst(inside.count)) : nil, nil)
+    }
+
+    /// Where a folder really is, also through a link to one that isn't there yet, as in a fresh clone.
+    private static func place(_ path: String, through links: Int = 0) -> String {
+        let parent = (path as NSString).deletingLastPathComponent
+        if links < 32, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: path) {
+            return place(target.hasPrefix("/") ? target : (parent as NSString).appendingPathComponent(target), through: links + 1)
+        }
+        if parent == path || FileManager.default.fileExists(atPath: path) { return realPath(path) }
+        return (place(parent, through: links) as NSString).appendingPathComponent((path as NSString).lastPathComponent)
     }
 
     /// Whether the link is already there, pointing where it should.
@@ -623,6 +670,8 @@ enum WorkflowServing {
             text += (text.isEmpty ? "" : "\n") + noticeText + "\n"
             try text.write(to: url, atomically: true, encoding: .utf8)
             outcome.record.notice = file
+        case .create(let file) where exists((repo as NSString).appendingPathComponent(file)):
+            outcome.problems.append("\(file) is a link to a file that isn't there, so the notice wasn't added. Without it, sessions here don't hear of the workflow.")
         case .create(let file):
             try (noticeText + "\n").write(to: URL(fileURLWithPath: repo).appendingPathComponent(file), atomically: true, encoding: .utf8)
             outcome.record.notice = file
@@ -634,6 +683,8 @@ enum WorkflowServing {
             try setExcluded(exclude, previous: previous?.excluded ?? [], repo: repo)
             outcome.record.excluded = exclude
         } catch {
+            // The lines that are there stay on record, so that they can still be taken out.
+            outcome.record.excluded = previous?.excluded ?? []
             outcome.problems.append("Couldn't list the links in .git/info/exclude: \(error.localizedDescription) Keep them out of commits by hand.")
         }
         return outcome
@@ -692,6 +743,8 @@ enum WorkflowServing {
         for path in record.links { removeLink(path, in: repo) }
         for folder in [Seeds.skillsFolder, Seeds.claudeSkillsFolder, ".agents"] {
             let path = (repo as NSString).appendingPathComponent(folder)
+            // One that's a link is the repo's own.
+            guard (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) == nil else { continue }
             if (try? FileManager.default.contentsOfDirectory(atPath: path))?.isEmpty == true { try? FileManager.default.removeItem(atPath: path) }
         }
         if let file = record.notice {
@@ -736,7 +789,7 @@ enum WorkflowServing {
     /// Replaces the lines Graphitree added last time with `lines`, leaving everything else as it was.
     static func setExcluded(_ lines: [String], previous: [String], repo: String) throws {
         let url = try excludeURL(repo: repo)
-        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let text = try GitExclude.text(url)
         let ours = Set(previous.map { "/" + $0 }).union([excludeHeader])
         var kept = text.components(separatedBy: "\n").filter { !ours.contains($0) }
         while kept.last == "" { kept.removeLast() }

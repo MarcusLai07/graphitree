@@ -17,20 +17,29 @@ struct GitMirror {
     let remote: String?
     private var environment: [String: String] = ["GIT_TERMINAL_PROMPT": "0"]
     private var credential: [String] = []
+    /// The copy is Graphitree's own, so how the person signs, checks and converts files in their repos
+    /// doesn't apply: any of it could stop a backup, or change what's in it.
+    private static let settings = ["commit.gpgSign=false", "push.gpgSign=false", "merge.verifySignatures=false", "core.hooksPath=/dev/null",
+                                   "core.attributesFile=/dev/null", "core.autocrlf=false"].flatMap { ["-c", $0] }
+
+    /// Pushes with the token of the account that was picked, whichever one is active. The address stays as
+    /// it is where the person's git rewrites GitHub's to SSH, because the key there can be another account's.
+    static func signedIn(to remote: String, gh: String) -> [String] {
+        ["credential.helper=", "credential.helper=!\(gh) auth git-credential", "url.\(remote).insteadOf=\(remote)", "url.\(remote).pushInsteadOf=\(remote)"].flatMap { ["-c", $0] }
+    }
 
     init(directory: URL, remote: String?, login: String?) throws {
         self.directory = directory
         self.remote = remote
         if let login, let remote, remote.hasPrefix("https://"), let gh = PlaybookBackup.gh() {
             environment["GH_TOKEN"] = try PlaybookBackup.token(for: login)
-            // Push with this account's token, whichever SSH key or account is active.
-            credential = ["-c", "credential.helper=", "-c", "credential.helper=!\(gh) auth git-credential"]
+            credential = Self.signedIn(to: remote, gh: gh)
         }
     }
 
     @discardableResult
     func git(_ arguments: [String], in folder: URL? = nil, timeout: TimeInterval = 300, allowFailure: Bool = false) throws -> ProcessOutput {
-        let result = try ProcessRunner.run(PlaybookBackup.git(), credential + arguments, in: folder ?? directory, environment: environment, timeout: timeout)
+        let result = try ProcessRunner.run(PlaybookBackup.git(), Self.settings + credential + arguments, in: folder ?? directory, environment: environment, timeout: timeout)
         guard result.status == 0 || allowFailure else {
             let message = (result.errors + result.output).trimmingCharacters(in: .whitespacesAndNewlines)
             throw PlaybookError(message: message.isEmpty ? "git \(arguments.first ?? "") failed." : message)
@@ -127,7 +136,8 @@ struct GitMirror {
     /// Commits whatever changed. Returns the new commit, or nil when nothing did. With no identity,
     /// git's own is used, and Graphitree's only when git has none.
     func commit(message: String, identity: GitIdentity?) throws -> String? {
-        try git(["add", "-A"])
+        // Forced, so that a name the person's git ignores everywhere is still backed up.
+        try git(["add", "-A", "-f"])
         guard !(try git(["status", "--porcelain"]).output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) else { return nil }
         var signing: [String] = []
         if let identity {
@@ -623,13 +633,9 @@ extension CurationEntry {
 }
 
 extension GraphPlans {
-    /// Saves a change to the graphs that are saved. A file that can't be read isn't written over.
+    /// Saves a change to the graphs that are saved.
     static func change(in folder: URL, _ edit: ([GraphPlan]?) -> [GraphPlan]) throws {
-        let saved = load(from: folder)
-        if saved == nil, FileManager.default.fileExists(atPath: folder.appendingPathComponent(fileName).path) {
-            throw PlaybookError(message: "\(fileName) can't be read, so it wasn't changed.")
-        }
-        try save(edit(saved), to: folder)
+        try save(edit(load(from: folder)), to: folder)
     }
 
     /// The saved graphs with the backups shown in Back Up. What's in each stays as it was: a graph

@@ -942,7 +942,7 @@ struct AgentsView: View {
     private func applyPointer(file: String, name: String, connect: Bool) {
         pending = nil
         do {
-            let existing = (try? String(contentsOfFile: file, encoding: .utf8)) ?? ""
+            let existing = try AgentSetup.text(at: file) ?? ""
             let block = AgentSetup.block(guidePath: guidePath, root: model.graphRoot)
             let updated = connect ? AgentSetup.applying(block, to: existing) : AgentSetup.removing(from: existing)
             try AgentSetup.backUp(file)

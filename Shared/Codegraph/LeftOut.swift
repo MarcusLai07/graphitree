@@ -21,11 +21,7 @@ struct LeftOut: Codable, Equatable, Sendable {
 
     func save(to folder: URL) throws {
         let url = folder.appendingPathComponent(Self.fileName)
-        // `load` takes a file it can't read for an empty list. Writing that over it would lose
-        // decisions nothing can rebuild.
-        if FileManager.default.fileExists(atPath: url.path), (try? Self.read(url)) == nil {
-            throw PlaybookError(message: "\(Self.fileName) can't be read, so it wasn't changed. Put it right by hand, or move it away.")
-        }
+        try DataFolder.stopIfUnreadable(Self.fileName, in: folder) { try JSONDecoder().decode(LeftOut.self, from: $0) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

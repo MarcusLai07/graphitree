@@ -1425,6 +1425,8 @@ struct PlaybookView: View {
         backup = PlaybookBackupStore.load(for: directory)
         if PlaybookFile.isUnreadable(in: directory) {
             message = "Graphitree couldn't read \(PlaybookFile.jsonName), so the Playbook starts empty. The file is left as it is. Before anything new is saved, it's kept beside it as playbook.unreadable-….json."
+        } else if PlaybookFile.hasUnread(in: directory) {
+            message = "Part of \(PlaybookFile.jsonName) couldn't be read, such as a list or an answer with another shape, so it isn't shown. Before anything new is saved, the file is kept beside it as playbook.unreadable-….json."
         }
         // Folders that can have their own stack: the labelled ones in the graph, or the groups.
         let source = GraphSource(outDirectory: model.outDirectory)

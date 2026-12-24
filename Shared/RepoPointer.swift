@@ -82,21 +82,35 @@ enum RepoPointer {
         return found.count == 1 && String(text[first]) == block ? .current : .outdated
     }
 
+    /// The file itself when the target is a link, such as AGENTS.md to CLAUDE.md: writing over the link
+    /// would leave two files that drift apart. Nothing outside the repo is ever written.
+    private static func fileToChange(repo: String) throws -> String {
+        let file = targetFile(repo: repo), name = (file as NSString).lastPathComponent
+        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: file)) != nil else { return file }
+        guard let real = WorkflowServing.realFile(name, in: repo) else {
+            throw PlaybookError(message: "\(name) is a link to a file outside this repo, so it wasn't changed.")
+        }
+        let path = (repo as NSString).appendingPathComponent(real)
+        guard FileManager.default.fileExists(atPath: path) else { throw PlaybookError(message: "\(name) is a link to a file that isn't there, so it wasn't changed.") }
+        return path
+    }
+
     /// Writes or updates the pointer. There's no backup file: the repo's own history keeps the old version.
     static func write(_ block: String, repo: String) throws {
-        let file = targetFile(repo: repo)
-        let text = (try? String(contentsOfFile: file, encoding: .utf8)) ?? ""
+        let file = try fileToChange(repo: repo)
+        let text = try AgentSetup.text(at: file) ?? ""
         let updated = applying(block, to: text)
         guard updated != text else { return }
         try updated.write(toFile: file, atomically: true, encoding: .utf8)
     }
 
-    /// Removes the pointer. A file Graphitree created and that holds nothing else is removed too.
+    /// Removes the pointer. A file Graphitree created and that holds nothing else is removed too, but not
+    /// one that AGENTS.md links to: that was there first.
     static func remove(repo: String) throws {
-        let file = targetFile(repo: repo)
-        guard let text = try? String(contentsOfFile: file, encoding: .utf8), existingBlock(in: text) != nil else { return }
+        let file = try fileToChange(repo: repo)
+        guard let text = try AgentSetup.text(at: file), existingBlock(in: text) != nil else { return }
         let updated = removing(from: text)
-        if updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if file == targetFile(repo: repo), updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try FileManager.default.removeItem(atPath: file)
         } else {
             try updated.write(toFile: file, atomically: true, encoding: .utf8)

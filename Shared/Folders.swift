@@ -274,7 +274,12 @@ enum FolderFile {
         return try? JSONDecoder().decode(FolderMap.self, from: data)
     }
 
+    static func stopIfUnreadable(in outDirectory: URL) throws {
+        try DataFolder.stopIfUnreadable(fileName, in: outDirectory) { try JSONDecoder().decode(FolderMap.self, from: $0) }
+    }
+
     static func save(_ map: FolderMap, to outDirectory: URL) throws {
+        try stopIfUnreadable(in: outDirectory)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try FileManager.default.createDirectory(at: outDirectory, withIntermediateDirectories: true)

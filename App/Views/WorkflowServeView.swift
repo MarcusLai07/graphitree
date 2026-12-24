@@ -26,6 +26,8 @@ final class WorkflowRepos {
     /// Whether AI tools on this Mac have a way to read the workflow.
     var canRead = true
     var message: String?
+    /// Why the served repos can't be listed, when their record can't be read.
+    private(set) var unreadable: String?
     @ObservationIgnored private var lookTask: Task<Void, Never>?
 
     /// Lists the served repos at once, then again when it's known whose each repo is.
@@ -54,6 +56,7 @@ final class WorkflowRepos {
         let playbook = PlaybookFile.load(from: model.playbookDirectory)
         let known = Dictionary(((survey?.repos ?? []) + (survey?.shared ?? [])).map { (Self.fullPath($0, model: model), $0) }, uniquingKeysWith: { first, _ in first })
         let root = WorkflowServing.standard(model.graphRoot) + "/"
+        unreadable = WorkflowServing.unreadable(in: out)
         rows = WorkflowServing.load(from: out).repos.sorted { $0.key < $1.key }.map { path, record in
             let project = path.hasPrefix(root) ? String(path.dropFirst(root.count)) : AgentGuide.abbreviate(path)
             let repo = known[path] ?? Seeds.Repo(path: project, folder: String(project.split(separator: "/").first ?? ""), purpose: record.purpose, state: .notSetUp, isNew: false)
@@ -180,7 +183,9 @@ struct WorkflowServeView: View {
                 if !waiting.isEmpty { waitingNote }
                 if !needSetup.isEmpty { setupNote }
                 if !tickedRows.isEmpty { tickedBar }
-                if rows.isEmpty {
+                if let unreadable = repos.unreadable {
+                    Text(unreadable).font(.callout).foregroundStyle(Palette.coral).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                } else if rows.isEmpty {
                     Text("Not served to any repo yet.").font(.callout).foregroundStyle(.secondary)
                 } else {
                     VStack(alignment: .leading, spacing: 0) {

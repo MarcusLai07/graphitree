@@ -84,6 +84,7 @@ struct WorkflowDraft: Equatable, Sendable {
 
     /// Writes it, or takes the file away when nothing waits.
     static func keep(_ draft: WorkflowDraft?, in directory: URL) throws {
+        try DataFolder.stopIfUnreadable(fileName, in: directory) { try JSONDecoder().decode(Stored.self, from: $0) }
         let file = directory.appendingPathComponent(fileName)
         guard let draft else {
             if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }

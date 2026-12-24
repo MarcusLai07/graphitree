@@ -1004,8 +1004,8 @@ try FileManager.default.createDirectory(at: locatorRoot.appendingPathComponent("
 try FileManager.default.createDirectory(at: locatorRoot.appendingPathComponent("work/app/src"), withIntermediateDirectories: true)
 try "{}".write(to: locatorRoot.appendingPathComponent("graphify-out/graph.json"), atomically: true, encoding: .utf8)
 try "{}".write(to: locatorRoot.appendingPathComponent("graphify-out/playbook.json"), atomically: true, encoding: .utf8)
-expectEqual(GraphLocator.outDirectory(cwd: locatorRoot.appendingPathComponent("work/app/src").path)?.standardizedFileURL, locatorRoot.appendingPathComponent("graphify-out").standardizedFileURL, "the nearest graph above the working folder is used")
-expectEqual(GraphLocator.outDirectory(explicit: locatorRoot.path)?.standardizedFileURL, locatorRoot.appendingPathComponent("graphify-out").standardizedFileURL, "--graph accepts the folder that holds graphify-out")
+expectEqual(GraphLocator.find(cwd: locatorRoot.appendingPathComponent("work/app/src").path, saved: { _ in nil }, mapped: { [locatorRoot.path] }).folder?.standardizedFileURL, locatorRoot.appendingPathComponent("graphify-out").standardizedFileURL, "the nearest graph above the working folder is used")
+expectEqual(GraphLocator.find(explicit: locatorRoot.path).folder?.standardizedFileURL, locatorRoot.appendingPathComponent("graphify-out").standardizedFileURL, "--graph accepts the folder that holds graphify-out")
 try? FileManager.default.removeItem(at: locatorRoot)
 
 let commandHome = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-cmd-\(UUID().uuidString)").path
@@ -1224,6 +1224,16 @@ try group("toolChange") { try toolChangeChecks() }
 
 try group("uninstall") { try uninstallChecks() }
 try group("graphifyMention") { try graphifyMentionChecks() }
+
+// MARK: - What must never be lost, leaked or trusted
+
+try group("unreadableFile") { try unreadableFileChecks() }
+try group("repoFile") { try repoFileChecks() }
+try group("trustedFolder") { try trustedFolderChecks() }
+group("secrets") { secretsChecks() }
+try group("backupSettings") { try backupSettingsChecks() }
+try group("oneSkillsFolder") { try oneSkillsFolderChecks() }
+try group("network") { try networkChecks() }
 
 // MARK: - Playbook lab
 

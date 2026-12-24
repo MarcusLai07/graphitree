@@ -116,6 +116,8 @@ final class AppModel {
 
     private func open(_ directory: URL) {
         stopRefreshing()
+        // The command trusts a folder above where it's run only once it has been open here.
+        for folder in [outDirectory, directory] where DataFolder.isThere(folder) { remember(root: folder.deletingLastPathComponent().path) }
         outDirectory = directory
         workflowChangesWait = WorkflowDraft.load(from: directory) != nil
         UserDefaults.standard.set(directory.path, forKey: DataFolder.settingsKey)
@@ -1100,13 +1102,13 @@ final class AppModel {
 
     // MARK: - Folders
 
-    /// Folders the person has asked Graphitree to map, newest first.
+    /// Folders whose map has been opened here, newest first.
     var mappedRoots: [String] { UserDefaults.standard.stringArray(forKey: UninstallPlan.mappedRootsKey) ?? [] }
 
     private func remember(root: String) {
         let path = URL(fileURLWithPath: root).standardizedFileURL.path
         let roots = [path] + mappedRoots.filter { $0 != path }
-        UserDefaults.standard.set(Array(roots.prefix(20)), forKey: UninstallPlan.mappedRootsKey)
+        UserDefaults.standard.set(Array(roots.prefix(200)), forKey: UninstallPlan.mappedRootsKey)
     }
 
     /// Maps the projects in a folder. Graphitree makes a folder of its own there, for what you
@@ -1115,7 +1117,6 @@ final class AppModel {
         let folder = url.standardizedFileURL
         do {
             let found = try DataFolder.named(folder.path) ?? DataFolder.create(in: folder)
-            remember(root: found.deletingLastPathComponent().path)
             choose(found)
             refreshCatalog()
         } catch {
@@ -1619,28 +1620,23 @@ final class AppModel {
         )
     }
 
-    /// Writes or updates the pointer in each repo. Returns the first error, or nil.
+    /// Writes or updates the pointer in each repo. Returns what went wrong, or nil.
     func writeRepoPointers(_ repos: [String], labels: [FolderLabel]) -> String? {
         let places = ProjectPlaces(source: GraphSource(outDirectory: outDirectory), leftOut: LeftOut(lines: []))
-        for repo in repos {
-            do {
-                try RepoPointer.write(repoPointerBlock(for: repo, labels: labels, places: places), repo: (graphRoot as NSString).appendingPathComponent(repo))
-            } catch {
-                return "Couldn't write the pointer in \(repo): \(error.localizedDescription)"
-            }
-        }
-        return nil
+        return changePointers(repos, "write the pointer in") { try RepoPointer.write(repoPointerBlock(for: $0, labels: labels, places: places), repo: $1) }
     }
 
     func removeRepoPointers(_ repos: [String]) -> String? {
-        for repo in repos {
-            do {
-                try RepoPointer.remove(repo: (graphRoot as NSString).appendingPathComponent(repo))
-            } catch {
-                return "Couldn't remove the pointer from \(repo): \(error.localizedDescription)"
-            }
+        changePointers(repos, "remove the pointer from") { try RepoPointer.remove(repo: $1) }
+    }
+
+    /// One repo that can't be changed doesn't stop the rest.
+    private func changePointers(_ repos: [String], _ what: String, _ change: (_ repo: String, _ path: String) throws -> Void) -> String? {
+        let problems = repos.compactMap { repo -> String? in
+            do { try change(repo, (graphRoot as NSString).appendingPathComponent(repo)) } catch { return "Couldn't \(what) \(repo): \(error.localizedDescription)" }
+            return nil
         }
-        return nil
+        return problems.isEmpty ? nil : problems.joined(separator: "\n")
     }
 
     // MARK: - Graph list

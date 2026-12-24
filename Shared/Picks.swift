@@ -174,22 +174,34 @@ enum GraphLocator {
         Bundle.main.bundleIdentifier == graphitreeDefaults ? .standard : UserDefaults(suiteName: graphitreeDefaults)
     }
 
-    /// Graphitree's folder: the one that's named, then the nearest above the working folder, then the
-    /// one open in Graphitree, then the one in `~/Documents/GitHub`.
-    static func outDirectory(
+    /// Graphitree's folder: the one that's named, then the nearest above the working folder that has
+    /// been opened in Graphitree, then the one open there, then the one in `~/Documents/GitHub`.
+    ///
+    /// A repo from someone else can carry a folder like that, and its Playbook would be told to AI tools
+    /// as the owner's. So one that was never opened is passed over, and `passedOver` is the nearest of those.
+    static func find(
         explicit: String? = nil, cwd: String = FileManager.default.currentDirectoryPath, home: String = NSHomeDirectory(),
-        saved: (String) -> String? = { graphitreeSettings?.string(forKey: $0) }
-    ) -> URL? {
-        if let explicit { return DataFolder.named(explicit) }
+        saved: (String) -> String? = { graphitreeSettings?.string(forKey: $0) },
+        mapped: () -> [String] = { graphitreeSettings?.stringArray(forKey: UninstallPlan.mappedRootsKey) ?? [] }
+    ) -> (folder: URL?, passedOver: URL?) {
+        if let explicit { return (DataFolder.named(explicit), nil) }
+        let open = [DataFolder.settingsKey, DataFolder.oldSettingsKey].compactMap { saved($0).flatMap(DataFolder.named) }
+        let usual = URL(fileURLWithPath: home + "/Documents/GitHub", isDirectory: true)
+        let opened = Set((mapped() + [usual.path] + open.map { $0.deletingLastPathComponent().path }).map(WorkflowServing.realPath))
+        var passedOver: URL?
         // As it's written: tidying it would drop the `/private` some folders start with.
         var folder = cwd
         while !folder.isEmpty && folder != "/" {
-            if let found = DataFolder.inside(URL(fileURLWithPath: folder, isDirectory: true)) { return found }
+            if let found = DataFolder.inside(URL(fileURLWithPath: folder, isDirectory: true)) {
+                if opened.contains(WorkflowServing.realPath(folder)) { return (found, passedOver) }
+                passedOver = passedOver ?? found
+            }
             folder = (folder as NSString).deletingLastPathComponent
         }
-        for key in [DataFolder.settingsKey, DataFolder.oldSettingsKey] {
-            if let found = saved(key).flatMap(DataFolder.named) { return found }
-        }
-        return DataFolder.inside(URL(fileURLWithPath: home + "/Documents/GitHub", isDirectory: true))
+        return (open.first ?? DataFolder.inside(usual), passedOver)
+    }
+
+    static func passedOverNote(_ folder: URL) -> String {
+        "passed over \(AgentGuide.abbreviate(folder.path)), which Graphitree doesn't know. If it's yours, open it there once."
     }
 }

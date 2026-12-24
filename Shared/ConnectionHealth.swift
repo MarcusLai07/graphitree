@@ -353,16 +353,20 @@ enum ConnectionChecker {
         }
     }
 
-    /// Nothing is cached or kept between checks, and nothing waits for a connection to appear.
-    private static let session: URLSession = {
+    private static func fetch(_ request: URLRequest) async -> (Int?, Data?) {
+        guard let (data, response) = try? await URLSession.uncached.data(for: request) else { return (nil, nil) }
+        return ((response as? HTTPURLResponse)?.statusCode, data)
+    }
+}
+
+extension URLSession {
+    /// For anything sent with a sign-in or a key. The shared session can write a server's answers, and
+    /// the request that got them, to a cache file anyone using this Mac account can read. This one keeps
+    /// nothing, and doesn't wait for a connection to appear.
+    static let uncached: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.waitsForConnectivity = false
         configuration.urlCache = nil
         return URLSession(configuration: configuration)
     }()
-
-    private static func fetch(_ request: URLRequest) async -> (Int?, Data?) {
-        guard let (data, response) = try? await session.data(for: request) else { return (nil, nil) }
-        return ((response as? HTTPURLResponse)?.statusCode, data)
-    }
 }

@@ -45,8 +45,10 @@ func dataFolderChecks() throws {
     func root(_ name: String) -> URL { base.appendingPathComponent(name, isDirectory: true) }
     /// Where the command finds Graphitree's folder, from the top of the made-up folders.
     func locate(_ cwd: String = "elsewhere", explicit: String? = nil, saved: [String: String] = [:]) -> String? {
-        GraphLocator.outDirectory(explicit: explicit.map { base.appendingPathComponent($0).path }, cwd: base.appendingPathComponent(cwd).path,
-                                  home: base.appendingPathComponent("home").path, saved: { saved[$0] })
+        // Every one of them has been opened in Graphitree. SafetyChecks has one that wasn't.
+        GraphLocator.find(explicit: explicit.map { base.appendingPathComponent($0).path }, cwd: base.appendingPathComponent(cwd).path,
+                          home: base.appendingPathComponent("home").path, saved: { saved[$0] },
+                          mapped: { ["moved", "before", "no-graph", "moved/work/own", "moved/work/fake"].map { base.appendingPathComponent($0).path } }).folder
             .map { String($0.path.dropFirst(base.path.count + 1)) }
     }
 
@@ -437,7 +439,7 @@ extension OldFolder {
         playbook.workflow = workflow
         try PlaybookFile.save(playbook, to: old, now: anOldDate)
         try write("{}", "playbook.before-import-2026-11-02.json")
-        try write(#"{"graphs":[]}"#, GraphPlans.fileName)
+        try GraphPlans.save([], to: old)
         try write("# Guide\n", AgentGuide.fileName)
         try write("{}", FolderMoves.fileName)
         try write("{}", Seeds.recordName)
@@ -488,7 +490,7 @@ func dataMoveChecks() throws {
     func exists(_ url: URL) -> Bool { WorkflowServing.exists(url.path) }
     func link(_ path: String) -> String { (try? manager.destinationOfSymbolicLink(atPath: made.at(path))) ?? "none" }
     func pick(_ folder: URL) -> String { GraphitreeTools(source: GraphSource(outDirectory: folder), cwd: made.root.path).pick("toasts") }
-    func inUse() -> String? { GraphLocator.outDirectory(cwd: made.root.path, home: home.path, saved: { _ in nil })?.lastPathComponent }
+    func inUse() -> String? { GraphLocator.find(cwd: made.root.path, home: home.path, saved: { _ in nil }, mapped: { [made.root.path] }).folder?.lastPathComponent }
     /// Graphitree's own files in a folder, with what they hold.
     func own(_ folder: URL) -> [String: String] {
         let names = Set(DataFolder.ownFiles(in: folder))

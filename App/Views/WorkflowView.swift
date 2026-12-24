@@ -1005,6 +1005,8 @@ struct WorkflowView: View {
         if PlaybookFile.isUnreadable(in: directory) {
             canSave = false
             message = "Graphitree can't read \(PlaybookFile.jsonName), so this shows the default workflow and changes aren't saved. Open the Playbook to see what happened."
+        } else if PlaybookFile.hasUnread(in: directory) {
+            message = "Part of \(PlaybookFile.jsonName) couldn't be read, so some of your workflow or skills may not be shown. Before anything new is saved, the file is kept beside it as playbook.unreadable-….json."
         }
         let book = PlaybookFile.load(from: directory)
         saved = book.workflow

@@ -284,7 +284,7 @@ enum UsageAPI {
         if let beta {
             request.setValue(beta, forHTTPHeaderField: "anthropic-beta")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.uncached.data(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
