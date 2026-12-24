@@ -339,11 +339,11 @@ struct UsageView: View {
                 }
             }
             if analytics.hasLogs, analytics.lastLoaded != nil {
-                let cost = analytics.overview(period).totals.cost
-                (Text(costText(cost)).font(.system(size: 15, weight: .semibold).monospacedDigit())
+                let totals = analytics.overview(period).totals
+                (Text(costText(totals.cost, unpriced: totals.unpriced)).font(.system(size: 15, weight: .semibold).monospacedDigit())
                  + Text("  API prices").font(.system(size: 11)).foregroundStyle(.secondary))
                     .fixedSize()
-                    .help(costHelp)
+                    .help(costHelp + (totals.unpriced > 0 ? ". It leaves out \(unpricedText(totals.unpriced))." : ""))
             }
         }
     }

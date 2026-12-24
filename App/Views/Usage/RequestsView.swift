@@ -115,6 +115,7 @@ struct SplitGroup: Identifiable {
     let name: String
     var tokens = 0
     var cost: Double = 0
+    var unpriced = 0
     var requests = 0
     var failed = 0
     var output = 0
@@ -223,6 +224,7 @@ struct RequestsDerived {
             var group = groups[key] ?? SplitGroup(id: key, name: name)
             group.tokens += sample.tokens
             group.cost += sample.cost ?? 0
+            if sample.isUnpriced { group.unpriced += 1 }
             group.requests += 1
             if sample.failed { group.failed += 1 }
             if let ms = sample.durationMs, ms > 0, sample.output > 0 {
@@ -247,7 +249,7 @@ struct RequestsDerived {
             let rest = ranked[7...]
             var other = SplitGroup(id: "__other", name: "Other (\(rest.count))")
             for group in rest {
-                other.tokens += group.tokens; other.cost += group.cost; other.requests += group.requests
+                other.tokens += group.tokens; other.cost += group.cost; other.unpriced += group.unpriced; other.requests += group.requests
                 other.failed += group.failed; other.output += group.output; other.ms += group.ms
                 other.cacheRead += group.cacheRead; other.prompt += group.prompt; other.share += group.share
                 chartKey[group.id] = other.id
@@ -545,7 +547,7 @@ struct RequestsView: View {
     private func legendValue(_ group: SplitGroup) -> String {
         switch metric {
         case .tokens: return group.tokens.formatted()
-        case .cost: return costText(group.cost)
+        case .cost: return costText(group.cost, unpriced: group.unpriced)
         case .requests: return group.requests.formatted()
         case .speed: return group.speed.map { "\(Int($0.rounded())) tok/s" } ?? "—"
         }
@@ -582,7 +584,7 @@ struct RequestsView: View {
     }
 
     private func legendCaption(_ group: SplitGroup) -> String {
-        var parts = ["\(group.requests.formatted()) request\(group.requests == 1 ? "" : "s")", costText(group.cost)]
+        var parts = ["\(group.requests.formatted()) request\(group.requests == 1 ? "" : "s")", costText(group.cost, unpriced: group.unpriced)]
         if let speed = group.speed { parts.append("\(Int(speed.rounded())) tok/s") }
         parts.append("hit rate \(Int(group.hitRate.rounded()))%")
         parts.append("\(Int(group.share.rounded()))%")
@@ -737,7 +739,8 @@ struct RequestsView: View {
                 field(row.status.isEmpty ? "ok" : row.status),
                 String(row.input), String(row.output), String(row.cacheRead), String(row.cacheWrite),
                 String(row.thinking), String(row.context), row.durationMs.map(String.init) ?? "",
-                String(format: "%.4f", row.cost), row.sessionID,
+                // Empty for a call whose price isn't known. A failed one cost nothing.
+                row.cost > 0 || !row.status.isEmpty ? String(format: "%.4f", row.cost) : "", row.sessionID,
                 field(titles[row.sessionID] ?? ""),
             ].joined(separator: ","))
         }

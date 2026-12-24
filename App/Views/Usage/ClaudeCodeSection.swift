@@ -106,8 +106,8 @@ struct StatStrip: View {
                         ? "\(totals.failed) failed · \(String(format: "%.1f", totals.successRate))% succeeded"
                         : "\(totals.sessions.formatted()) session\(totals.sessions == 1 ? "" : "s")")
             TileDivider()
-            StatTile(label: "Cost", value: costText(totals.cost),
-                     caption: totals.unpriced > 0 ? "\(totals.unpriced) calls unpriced" : "at API list prices",
+            StatTile(label: "Cost", value: costText(totals.cost, unpriced: totals.unpriced),
+                     caption: totals.unpriced > 0 ? "\(totals.unpriced.formatted()) calls unpriced" : "at API list prices",
                      valueColor: .costGreen)
             TileDivider()
             StatTile(label: "Cache hit rate", value: String(format: "%.1f%%", totals.cacheHitRate),
@@ -264,7 +264,7 @@ struct BarListPanel: View {
                         Text(compactTokens(row.tokens))
                             .font(.system(size: 12).monospacedDigit())
                             .frame(width: 52, alignment: .trailing)
-                        Text(costText(row.cost))
+                        Text(costText(row.cost, unpriced: row.unpriced))
                             .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(Color.costGreen)
                             .frame(width: 62, alignment: .trailing)
@@ -289,6 +289,7 @@ struct BarListPanel: View {
                      "\(row.sessions.formatted()) session\(row.sessions == 1 ? "" : "s")",
                      "\(Int(row.share.rounded()))% of tokens"]
         if row.failed > 0 { parts.append("\(row.failed) failed") }
+        if row.unpriced > 0 { parts.append(unpricedText(row.unpriced)) }
         let line = parts.joined(separator: " · ")
         return row.detail.map { "\($0)\n\(line)" } ?? "\(row.name)\n\(line)"
     }

@@ -110,6 +110,54 @@ func usageChecks() throws {
 
 // Checks for what the Usage page works out from a reading and from calls: windows that have reset,
 // connection failures, the sums and groupings it draws, and the run-out forecast.
+/// The readings behind the charts, which look back a year.
+func usageHistoryChecks() throws {
+    let folder = try checkFolder("usage-history"), manager = FileManager.default
+    defer { try? manager.removeItem(at: folder) }
+    let start = utc("2026-11-17T12:00:00Z"), hour: TimeInterval = 3600
+    func add(_ index: Int) {
+        let sample = UsageSample(ts: start.addingTimeInterval(Double(index) * hour), session: Double(index), weekly: nil, opus: nil, sonnet: nil, fable: nil, sessionReset: nil, weeklyReset: nil, fableReset: nil, opusReset: nil, sonnetReset: nil)
+        UsageHistory.add(sample, in: folder, limit: 1000)
+    }
+    func loaded(from index: Int = 0) -> [Double?] { UsageHistory.load(since: start.addingTimeInterval(Double(index) * hour), in: folder).map(\.session) }
+    for index in 0..<200 { add(index) }
+    let made = try manager.contentsOfDirectory(atPath: folder.path)
+    check(made.count > 3, "a full file is set aside, more than once here")
+    expectEqual(loaded(), (0..<200).map(Double.init), "and every reading is still there, in order")
+    expectEqual(loaded(from: 150), (150..<200).map(Double.init), "a shorter look back starts where it's asked to")
+    // One from before, under the name it had then.
+    let files = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.lastPathComponent != "usage-history.jsonl" }
+    try manager.moveItem(at: files[0], to: folder.appendingPathComponent("usage-history.old.jsonl"))
+    expectEqual(loaded().count, 200, "one set aside by an earlier version is read too")
+    try manager.setAttributes([.modificationDate: Date.now.addingTimeInterval(-400 * 24 * hour)], ofItemAtPath: folder.appendingPathComponent("usage-history.old.jsonl").path)
+    for index in 200..<220 { add(index) }
+    check(!manager.fileExists(atPath: folder.appendingPathComponent("usage-history.old.jsonl").path), "one nothing was added to for over a year goes")
+    expectEqual(loaded(from: 200), (200..<220).map(Double.init), "and only that")
+}
+
+func usageCostChecks() {
+    for (model, twin) in [("Opus 5.6", "Opus 5.5"), ("Sonnet 5.6", "Sonnet 5.5")] {
+        expectEqual(ModelPricing.price(for: model), ModelPricing.price(for: twin), "\(model) costs what \(twin) does")
+    }
+    expectEqual(ModelPricing.cost(model: "Opus 5.6", input: 10_000, output: 15_000, cacheRead: 40_000, cacheWrite: 0, cacheWrite1h: 0).map { ($0 * 1000).rounded() }, 348, "Anthropic's own worked example comes out the same")
+    expectEqual(costText(30.35, unpriced: 0), "≈$30.35", "a cost of priced calls is shown as it is")
+    expectEqual(costText(30.35, unpriced: 1168), "≈$30.35+", "one that leaves calls out says it's more")
+    expectEqual(costText(0, unpriced: 12), "–", "and calls with no price have no cost, rather than none to pay")
+    expectEqual(costText(0, unpriced: 0), "≈$0.000", "no calls cost nothing")
+    let now = utc("2026-11-17T12:00:00Z")
+    func call(_ id: String, _ model: String, _ cost: Double?, error: String? = nil) -> TokenSample {
+        TokenSample(id: id, ts: now, model: model, input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, thinking: 0, sessionID: "s", project: "/code/shop", app: nil, effort: nil, isSidechain: false, agent: nil, error: error, durationMs: nil, cost: cost)
+    }
+    let overview = UsageSummary.summarize([call("a", "Opus 5.5", 1), call("b", "Opus 9", nil), call("c", "Opus 9", nil)], period: .week, now: now)
+    expectEqual(overview.models.map { "\($0.name) \($0.unpriced)" }.sorted(), ["Opus 5.5 0", "Opus 9 2"], "a model's row counts its calls with no price")
+    expectEqual(overview.projects.map(\.unpriced), [2], "and so does a project's")
+    let sessions = UsageSummary.groupSessions([call("a", "Opus 5.5", 1), call("b", "Opus 9", nil)], titles: [:], range: now...now).flatMap(\.sessions)
+    expectEqual(sessions.map(\.unpriced), [1], "and a session's")
+    var totals = UsageTotals()
+    for sample in [call("a", "Opus 5.5", 1), call("b", "Opus 9", nil), call("c", "", nil, error: "overloaded")] { totals.add(sample) }
+    expectEqual(totals.unpriced, 1, "a failed call has no price to know")
+}
+
 func usageSummaryChecks() throws {
     let now = utc("2026-11-17T12:00:00Z")
     let hour: TimeInterval = 3600

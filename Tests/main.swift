@@ -1193,6 +1193,8 @@ try group("workflowFile") { try workflowFileChecks() }
 try group("connection") { try connectionChecks() }
 try group("usage") { try usageChecks() }
 group("usageWeeklyPeriod") { usageWeeklyPeriodChecks() }
+try group("usageHistory") { try usageHistoryChecks() }
+group("usageCost") { usageCostChecks() }
 try group("usageSummary") { try usageSummaryChecks() }
 try group("codex") { try codexChecks() }
 try group("openCode") { try openCodeChecks() }

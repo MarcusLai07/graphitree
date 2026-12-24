@@ -132,7 +132,8 @@ struct UsageTotals {
         thinking += sample.thinking
         requests += 1
         if sample.failed { failed += 1 }
-        if let callCost = sample.cost { cost += callCost } else { unpriced += 1 }
+        cost += sample.cost ?? 0
+        if sample.isUnpriced { unpriced += 1 }
         if let ms = sample.durationMs, ms > 0, sample.output > 0 {
             timedReplies += 1
             timedOutput += sample.output
@@ -140,6 +141,24 @@ struct UsageTotals {
         }
     }
 }
+
+/// "≈$4,112", "≈$0.128": dollars at API list prices, more precision when small.
+func costText(_ usd: Double, approximate: Bool = true) -> String {
+    let prefix = approximate ? "≈$" : "$"
+    if usd >= 100 { return prefix + Int(usd.rounded()).formatted() }
+    if usd >= 1 { return prefix + String(format: "%.2f", usd) }
+    return prefix + String(format: "%.3f", usd)
+}
+
+/// The same for calls of which `unpriced` have no known price: "≈$30.35+" when the others have one,
+/// and "–" when none has, because "$0" would say they were free.
+func costText(_ usd: Double, unpriced: Int) -> String {
+    guard unpriced > 0 else { return costText(usd) }
+    return usd > 0 ? costText(usd) + "+" : "–"
+}
+
+/// What a "+" after a cost, or a "–" in place of one, is about.
+func unpricedText(_ calls: Int) -> String { "\(calls.formatted()) call\(calls == 1 ? "" : "s") without a known price" }
 
 /// One row of a breakdown list (an app, a model or a project).
 struct BreakdownRow: Identifiable {
@@ -154,6 +173,8 @@ struct BreakdownRow: Identifiable {
     var failed = 0
     var sessions = 0
     var cost: Double = 0
+    /// How many of its calls `cost` leaves out, because their price isn't known.
+    var unpriced = 0
     var share: Double = 0
 
     var tokens: Int { input + output + cache }
@@ -200,6 +221,7 @@ struct SessionSummary: Identifiable {
     let output: Int
     let cache: Int
     let cost: Double
+    let unpriced: Int
     /// The largest prompt the model saw in one request.
     let peakContext: Int
     /// Models by tokens, most first.
@@ -228,7 +250,7 @@ enum UsageSummary {
             var project: String?
             var first: Date
             var last: Date
-            var requests = 0, subagent = 0, failed = 0, input = 0, output = 0, cache = 0, peak = 0
+            var requests = 0, subagent = 0, failed = 0, input = 0, output = 0, cache = 0, unpriced = 0, peak = 0
             var cost: Double = 0
             var models: [String: Int] = [:]
             var apps: Set<String> = []
@@ -248,6 +270,7 @@ enum UsageSummary {
             acc.output += sample.output
             acc.cache += sample.cacheRead + sample.cacheWrite
             acc.cost += sample.cost ?? 0
+            if sample.isUnpriced { acc.unpriced += 1 }
             acc.peak = max(acc.peak, sample.context)
             if !sample.failed { acc.models[sample.model, default: 0] += sample.tokens }
             acc.apps.insert(appName(appKey(sample.app)))
@@ -258,7 +281,7 @@ enum UsageSummary {
             SessionSummary(id: id, title: titles[id], project: acc.project,
                            first: acc.first, last: acc.last, requests: acc.requests,
                            subagentRequests: acc.subagent, failed: acc.failed,
-                           input: acc.input, output: acc.output, cache: acc.cache, cost: acc.cost,
+                           input: acc.input, output: acc.output, cache: acc.cache, cost: acc.cost, unpriced: acc.unpriced,
                            peakContext: acc.peak,
                            models: acc.models.sorted { $0.value > $1.value }.map { ($0.key, $0.value) },
                            apps: acc.apps.sorted())
@@ -310,6 +333,7 @@ enum UsageSummary {
             entry.row.output += sample.output
             entry.row.cache += sample.cacheRead + sample.cacheWrite
             entry.row.cost += sample.cost ?? 0
+            if sample.isUnpriced { entry.row.unpriced += 1 }
             entry.row.requests += 1
             if sample.failed { entry.row.failed += 1 }
             entry.sessions.insert(sample.sessionID)

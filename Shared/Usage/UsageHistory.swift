@@ -23,15 +23,14 @@ struct UsageSample: Codable, Identifiable {
     var id: Date { ts }
 }
 
+/// Readings are added to `usage-history.jsonl`. A full one is set aside as `usage-history.1.jsonl`,
+/// then 2 and so on, and kept for as long as the charts look back.
 enum UsageHistory {
     private static let minSampleGap: TimeInterval = 4 * 60
-
-    static var fileURL: URL? {
-        ClaudeUsageStore.folder.appendingPathComponent("usage-history.jsonl")
-    }
+    /// How far back the charts look.
+    static let kept: TimeInterval = 365 * 86400
 
     static func append(_ snapshot: UsageSnapshot) {
-        guard let url = fileURL else { return }
         let lastKey = ClaudeUsageStore.Key.lastHistorySample
         if let last = ClaudeUsageStore.defaults.object(forKey: lastKey) as? Date,
            Date().timeIntervalSince(last) < minSampleGap {
@@ -52,12 +51,17 @@ enum UsageHistory {
             opusReset: snapshot.weeklyOpus?.resetsAt,
             sonnetReset: snapshot.weeklySonnet?.resetsAt
         )
+        add(sample)
+    }
+
+    static func add(_ sample: UsageSample, in folder: URL = ClaudeUsageStore.folder, limit: Int = 5_000_000) {
+        let url = folder.appendingPathComponent(name)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard var line = try? encoder.encode(sample) else { return }
         line.append(0x0A)
 
-        rotateIfNeeded(url)
+        setAsideIfFull(url, limit: limit)
         if let handle = try? FileHandle(forWritingTo: url) {
             defer { try? handle.close() }
             _ = try? handle.seekToEnd()
@@ -68,28 +72,39 @@ enum UsageHistory {
     }
 
     /// Samples at or after `since`, oldest first. Lines are appended in time
-    /// order, so it reads back from the newest and stops at the first one
-    /// older than `since`: a week costs a week of lines, not the whole file.
-    static func load(since: Date) -> [UsageSample] {
-        guard let url = fileURL,
-              let content = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+    /// order, so each file is read back from its newest and stops at the first
+    /// one older than `since`: a week costs a week of lines, not the whole file.
+    static func load(since: Date, in folder: URL = ClaudeUsageStore.folder) -> [UsageSample] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         var samples: [UsageSample] = []
-        for line in content.split(separator: "\n").reversed() {
-            guard let sample = try? decoder.decode(UsageSample.self, from: Data(line.utf8)) else { continue }
-            if sample.ts < since { break }
-            samples.append(sample)
+        for file in files(in: folder) where file.lastAdded >= since {
+            guard let content = try? String(contentsOf: file.url, encoding: .utf8) else { continue }
+            for line in content.split(separator: "\n").reversed() {
+                guard let sample = try? decoder.decode(UsageSample.self, from: Data(line.utf8)) else { continue }
+                if sample.ts < since { break }
+                samples.append(sample)
+            }
         }
-        return samples.reversed()
+        return samples.sorted { $0.ts < $1.ts }
     }
 
-    /// ~5 MB ≈ two years of 5-minute samples; keep one rotated generation.
-    private static func rotateIfNeeded(_ url: URL) {
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-              size > 5_000_000 else { return }
-        let old = url.deletingPathExtension().appendingPathExtension("old.jsonl")
-        try? FileManager.default.removeItem(at: old)
-        try? FileManager.default.moveItem(at: url, to: old)
+    private static let name = "usage-history.jsonl"
+
+    /// The one being added to and the ones set aside, and `usage-history.old.jsonl` from earlier versions.
+    private static func files(in folder: URL) -> [(url: URL, lastAdded: Date)] {
+        let all = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return all.filter { $0.lastPathComponent.hasPrefix("usage-history.") && $0.pathExtension == "jsonl" }.map { url in
+            (url, (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantFuture)
+        }
+    }
+
+    /// 5 MB is about four months of a reading every 5 minutes, day and night.
+    private static func setAsideIfFull(_ url: URL, limit: Int) {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > limit else { return }
+        let manager = FileManager.default, folder = url.deletingLastPathComponent(), aside = files(in: folder).filter { $0.url.lastPathComponent != name }
+        for file in aside where file.lastAdded < Date().addingTimeInterval(-kept) { try? manager.removeItem(at: file.url) }
+        let last = aside.compactMap { Int($0.url.deletingPathExtension().pathExtension) }.max() ?? 0
+        try? manager.moveItem(at: url, to: folder.appendingPathComponent("usage-history.\(last + 1).jsonl"))
     }
 }
