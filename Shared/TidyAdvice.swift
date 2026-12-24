@@ -10,14 +10,23 @@ struct RepoCheck: Equatable, Sendable {
     var uncommitted = 0
     /// Commits on any branch that aren't on any remote.
     var unpushed = 0
-    /// Commits only a tag holds. Whether a tag was pushed can't be told without asking the remote.
+    /// Commits only a tag holds that no remote has.
     var onlyTagged = 0
     /// Commits a worktree has checked out that no branch or tag holds, so they'd go with it.
     var onNoBranch = 0
     /// What git ignores, less what tools make again. No remote and no other checkout has it.
     var ignored: [String] = []
+    /// Files git was told not to look at (skip-worktree, assume-unchanged), so it says nothing of
+    /// changes in them.
+    var unwatched: [String] = []
+    /// What each submodule would lose, in words.
+    var inSubmodules: [String] = []
+    /// Worktrees made from this repo. They hold no history of their own, so they'd stop working.
+    var worktrees = 0
     var stashes = 0
     var hasRemote = false
+    /// Whether a remote said what it has. What git kept from the last fetch can be long gone.
+    var isRemoteThere = false
     var lastCommit: Date?
     var branch: String?
     /// A git worktree: its branches and stashes live in its main repo.
@@ -36,56 +45,111 @@ struct RepoCheck: Equatable, Sendable {
         } else {
             if !hasRemote {
                 lines.append("no remote: this is the only copy")
+            } else if !isRemoteThere {
+                lines.append("its remote doesn't answer, so what's there can't be told")
             } else {
                 if unpushed > 0 { lines.append("\(commits(unpushed)) not pushed") }
-                if onlyTagged > 0 { lines.append("\(commits(onlyTagged)) only a tag holds, which may not be pushed") }
+                if onlyTagged > 0 { lines.append("\(commits(onlyTagged)) only a tag holds, and the tag isn't pushed") }
             }
+            if worktrees > 0 { lines.append("\(worktrees) worktree\(worktrees == 1 ? " that stops" : "s that stop") working without it") }
             if stashes > 0 { lines.append("\(stashes) stash\(stashes == 1 ? "" : "es")") }
         }
-        if !ignored.isEmpty {
-            let more = ignored.count > 3 ? " and \(ignored.count - 3) more" : ""
-            lines.append("\(ignored.count) file\(ignored.count == 1 ? "" : "s") git ignores: \(ignored.prefix(3).joined(separator: ", "))\(more)")
+        func files(_ names: [String], _ what: String) {
+            guard !names.isEmpty else { return }
+            let more = names.count > 3 ? " and \(names.count - 3) more" : ""
+            lines.append("\(names.count) file\(names.count == 1 ? "" : "s") git \(what): \(names.prefix(3).joined(separator: ", "))\(more)")
         }
-        return lines
+        files(ignored, "ignores")
+        files(unwatched, "was told not to look at")
+        return lines + inSubmodules
     }
 
     var canDelete: Bool { losses.isEmpty }
 
     /// Ignored files a tool or Finder makes again.
-    private static let madeAgain: Set<String> = StackScan.skippedFolders.union([".DS_Store", "__pycache__", ".pytest_cache", ".swc", ".eslintcache"])
+    private static let madeAgain: Set<String> = StackScan.skippedFolders.union([
+        ".DS_Store", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".swc", ".eslintcache", "next-env.d.ts", "xcuserdata", ".swiftpm", ".gradle",
+    ])
 
     /// The same for a project's index, whose files git lists one by one. A link holds nothing itself.
     private static func isNoLoss(_ file: String, in repo: String) -> Bool {
-        if madeAgain.contains((file as NSString).lastPathComponent) || file.split(separator: "/").contains(Substring(ProjectDatabase.folderName)) { return true }
+        if madeAgain.contains((file as NSString).lastPathComponent) || file.hasSuffix(".tsbuildinfo") || file.split(separator: "/").contains(Substring(ProjectDatabase.folderName)) { return true }
         return (try? FileManager.default.destinationOfSymbolicLink(atPath: repo + "/" + file)) != nil
     }
 
-    /// Asks git about a repo. One git can't answer for is never offered for deletion.
+    /// Keeps git from asking for a password, in a terminal or a window: no answer will do.
+    private static let neverAsk = ["GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never", "GCM_INTERACTIVE": "never"]
+
+    /// Asks git about a repo, and its remotes what they have. One git can't answer for is never
+    /// offered for deletion.
     static func run(_ path: String, isWorktree: Bool = false) -> RepoCheck {
-        func git(_ arguments: [String]) -> String? {
-            guard let result = try? ProcessRunner.run("/usr/bin/git", ["-C", path] + arguments, timeout: 20), result.status == 0 else { return nil }
+        func git(_ arguments: [String], timeout: TimeInterval = 20) -> String? {
+            guard let result = try? ProcessRunner.run("/usr/bin/git", ["-C", path] + arguments, environment: neverAsk, timeout: timeout), result.status == 0 else { return nil }
             return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        func lines(_ text: String?) -> Int { text.map { $0.split(separator: "\n").count } ?? 0 }
+        func lines(_ text: String) -> [String] { text.split(separator: "\n").map(String.init) }
+        func names(_ text: String) -> [String] { text.split(separator: "\0").map(String.init) }
         var check = RepoCheck(isWorktree: isWorktree)
         // A repo with no commits yet has no HEAD to count from.
-        let head = git(["rev-parse", "--verify", "--quiet", "HEAD"]) == nil ? [] : ["HEAD"]
-        func commits(_ revisions: [String]) -> Int? { git(["rev-list", "--count"] + revisions).flatMap(Int.init) }
+        let head = git(["rev-parse", "--verify", "--quiet", "HEAD"]).map { [$0] } ?? []
         // Someone can have untracked files turned off in their own settings.
         guard let status = git(["status", "--porcelain", "--untracked-files=normal"]),
               let withIgnored = git(["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "-z"]),
-              let unpushed = commits(head + ["--branches", "--not", "--remotes"]),
-              let onlyTagged = commits(["--tags", "--not"] + head + ["--branches", "--remotes"]),
-              let onNoBranch = commits(head + ["--not", "--branches", "--tags", "--remotes"])
+              let watched = git(["ls-files", "-v", "-z"]), let staged = git(["ls-files", "--stage", "-z"]),
+              let stashes = git(["stash", "list"]), let remotes = git(["remote"]), let worktrees = git(["worktree", "list", "--porcelain"]),
+              let refs = git(["for-each-ref", "--format=%(refname) %(objectname)"])?.split(separator: "\n").map({ $0.split(separator: " ").map(String.init) })
         else {
             check.isUnread = true
             return check
         }
-        check.uncommitted = lines(status)
-        check.ignored = withIgnored.split(separator: "\0").filter { $0.hasPrefix("!! ") }.map { String($0.dropFirst(3)) }.filter { !isNoLoss($0, in: path) }.sorted()
-        check.hasRemote = !(git(["remote"]) ?? "").isEmpty
+        check.uncommitted = lines(status).count
+        check.ignored = names(withIgnored).filter { $0.hasPrefix("!! ") }.map { String($0.dropFirst(3)) }.filter { !isNoLoss($0, in: path) }.sorted()
+        // A lowercase letter is assume-unchanged, and S skip-worktree. A sparse checkout has those
+        // too, without the file.
+        check.unwatched = names(watched).filter { $0.first?.isLowercase == true || $0.first == "S" }.map { String($0.dropFirst(2)) }
+            .filter { FileManager.default.fileExists(atPath: path + "/" + $0) }.sorted()
+        check.stashes = lines(stashes).count
+        // One whose folder is gone already is "prunable".
+        check.worktrees = isWorktree ? 0 : worktrees.components(separatedBy: "\n\n").dropFirst().filter { !$0.contains("\nprunable") }.count
+        for name in names(staged) where name.hasPrefix("160000 ") {
+            let inner = String(name.drop { $0 != "\t" }.dropFirst())
+            guard FileManager.default.fileExists(atPath: path + "/" + inner + "/.git") else { continue }
+            check.inSubmodules += run(path + "/" + inner).losses.map { "in \(inner): \($0)" }
+        }
+
+        // What the remotes have at this moment. A worktree's commits stay in its main repo.
+        check.hasRemote = !remotes.isEmpty
+        func tips(_ start: String) -> [String] { refs.filter { $0[0].hasPrefix(start) }.map { $0[1] } }
+        var there = Set<String>(), pushed = Set(isWorktree ? tips("refs/remotes/") : [])
+        for remote in isWorktree ? [] : lines(remotes) {
+            guard let listed = git(["ls-remote", "--heads", "--tags", remote], timeout: 15) else { continue }
+            check.isRemoteThere = true
+            var names = Set<String>()
+            for line in lines(listed) {
+                let parts = line.split(separator: "\t").map(String.init)
+                guard parts.count == 2 else { continue }
+                there.insert(parts[0])
+                if parts[1].hasPrefix("refs/heads/") { names.insert("refs/remotes/\(remote)/" + parts[1].dropFirst("refs/heads/".count)) }
+            }
+            // A branch that changed there since the last fetch can have a whole new history, so the
+            // remote is asked whether it has the commit fetched back then. Nothing is downloaded.
+            let fetched = Set(refs.filter { names.contains($0[0]) }.map { $0[1] }), moved = fetched.subtracting(there)
+            let still = moved.isEmpty ? nil : git(["fetch", "--negotiate-only"] + moved.sorted().map { "--negotiation-tip=\($0)" } + [remote], timeout: 15)
+            pushed.formUnion(fetched.subtracting(moved).union(moved.intersection(lines(still ?? ""))))
+        }
+        /// How many commits only the first ones hold, less what's at a remote.
+        func commits(_ from: [String], notIn others: [String] = []) -> Int? {
+            let only = Set(from).subtracting(there)
+            guard !only.isEmpty else { return 0 }
+            return git(["rev-list", "--count"] + only.sorted() + ["--not"] + (others + pushed)).flatMap(Int.init)
+        }
+        let branches = tips("refs/heads/"), tags = tips("refs/tags/")
+        guard let unpushed = commits(head + branches), let onlyTagged = commits(tags, notIn: head + branches), let onNoBranch = commits(head, notIn: branches + tags)
+        else {
+            check.isUnread = true
+            return check
+        }
         (check.unpushed, check.onlyTagged, check.onNoBranch) = (unpushed, onlyTagged, onNoBranch)
-        check.stashes = lines(git(["stash", "list"]))
         check.lastCommit = (git(["log", "-1", "--format=%ct"]).flatMap(TimeInterval.init)).map(Date.init(timeIntervalSince1970:))
         check.branch = git(["rev-parse", "--abbrev-ref", "HEAD"])
         return check

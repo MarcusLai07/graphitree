@@ -524,9 +524,12 @@ struct TidyView: View {
         let worktrees = Set(repoPaths.filter { known[$0]?.worktreeOf != nil })
         let found: ([String: RepoCheck], [String: TidyAdvice.CopyVerdict]) = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                // Side by side, because each waits for its remote to answer.
+                let paths = repoPaths.sorted(), lock = NSLock()
                 var checks: [String: RepoCheck] = [:]
-                for path in repoPaths {
-                    checks[path] = RepoCheck.run((root as NSString).appendingPathComponent(path), isWorktree: worktrees.contains(path))
+                DispatchQueue.concurrentPerform(iterations: paths.count) { index in
+                    let check = RepoCheck.run((root as NSString).appendingPathComponent(paths[index]), isWorktree: worktrees.contains(paths[index]))
+                    lock.withLock { checks[paths[index]] = check }
                 }
                 var verdicts: [String: TidyAdvice.CopyVerdict] = [:]
                 for (file, copy) in copyPairs {
