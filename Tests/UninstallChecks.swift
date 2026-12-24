@@ -30,11 +30,14 @@ func uninstallChecks() throws {
 
     // Other tools' files, with and without Graphitree's lines.
     let block = AgentSetup.block(guidePath: "/g/graphify-out/AGENT_GUIDE.md", root: "/g")
-    let claudeText = "# Mine\nKeep this.\n\n" + block + "\n"
+    let claudeText = "# Mine\nKeep this.\n\n" + block + "\n\n<!-- graphitree:rules:start -->\nRules\n<!-- graphitree:rules:end -->\n"
     let claude = try write(".claude/CLAUDE.md", claudeText)
     let codexText = "# Codex\nNothing of Graphitree's.\n"
     let codex = try write(".codex/AGENTS.md", codexText)
     let gemini = try write(".gemini/GEMINI.md", block + "\n")
+    // Only the owner's rules, without the pointer.
+    let rules = "<!-- graphitree:rules:start -->\n## How I work\n<!-- graphitree:rules:end -->"
+    let copilot = try write(".copilot/copilot-instructions.md", "# Copilot\n\n" + rules + "\n")
     let custom = try write("work/notes/AGENTS.md", "Top\n\n\(AgentSetup.startMarker)\nGraphitree's pointer\n\(AgentSetup.endMarker)\n")
     let cursor = try write(".cursor/mcp.json", #"{"mcpServers":{"graphitree":{"command":"/Applications/Graphitree.app/Contents/MacOS/graphitree-cli","args":["mcp"]},"other":{"command":"x"}}}"#)
     let devin = try write(".config/devin/mcp_config.json", #"{"mcpServers":{"graphitree":{"command":"/Applications/Graphitree.app/Contents/MacOS/graphitree-cli","args":["mcp"]}}}"#)
@@ -130,8 +133,8 @@ func uninstallChecks() throws {
     check(!plan.indexes.contains { $0.path == unread }, "a project without one isn't listed")
     check(plan.summary.contains("Delete the index in 10 projects and worktrees (.graphitree), and any codegraph.json Graphitree wrote there"), "and the list says so")
     check(plan.summary.contains("Move the app, its copy of codegraph, its settings, caches and logs to the Trash, with 2 backup copies it made of other tools' files"), "uninstalling removes Graphitree's copy of codegraph")
-    expectEqual(plan.edits.map(\.file), [claude, gemini, custom, cursor, devin, windsurf, vscode], "uninstalling takes Graphitree's lines out of each file that has them, and no other")
-    expectEqual(plan.edits.map(\.tool), ["Claude Code", "Gemini CLI", "notes/AGENTS.md", "Cursor", "Devin Desktop", "Windsurf", "VS Code (Copilot Chat)"], "each change names its tool, a retired app included")
+    expectEqual(plan.edits.map(\.file), [claude, gemini, copilot, custom, cursor, devin, windsurf, vscode], "uninstalling takes Graphitree's lines out of each file that has them, and no other")
+    expectEqual(plan.edits.map(\.tool), ["Claude Code", "Gemini CLI", "GitHub Copilot CLI", "notes/AGENTS.md", "Cursor", "Devin Desktop", "Windsurf", "VS Code (Copilot Chat)"], "each change names its tool, a retired app included")
     expectEqual(plan.commandLinks, [link], "the graphitree link is removed even when the app it points into is gone")
     expectEqual(plan.jobLabels, [UpdateAgent.label], "the background job is stopped")
     expectEqual(plan.preferenceDomains, ["com.marcuslai.Graphitree"], "only Graphitree's settings are emptied")
@@ -186,7 +189,8 @@ func uninstallChecks() throws {
     )
     let problems = Uninstaller.perform(plan, effects: effects)
     expectEqual(problems, [], "the uninstall has no problems")
-    expectEqual(read(claude), AgentSetup.removing(from: claudeText), "Claude Code's file loses Graphitree's block")
+    expectEqual(read(claude), "# Mine\nKeep this.\n", "Claude Code's file loses both of Graphitree's blocks")
+    expectEqual(read(copilot), "# Copilot\n", "and a tool with only the owner's rules loses those")
     check(read(claude)?.contains("Keep this.") == true, "and keeps the person's own lines")
     check(!exists(gemini), "a file that held only Graphitree's block is removed")
     check(read(custom).map { !$0.contains("graphitree:knowledge-base") && $0.hasPrefix("Top") } == true, "an added file loses Graphitree's block")
@@ -208,7 +212,7 @@ func uninstallChecks() throws {
     expectEqual(read(exclude), "*.log\n", "and so does what else git was told to ignore")
     let copies = fakeTrash.appendingPathComponent(Uninstaller.copiesFolderName)
     let copyNames = ((try? manager.contentsOfDirectory(atPath: copies.path)) ?? []).sorted()
-    expectEqual(copyNames.count, 7, "a copy of each changed file goes to the Trash")
+    expectEqual(copyNames.count, 8, "a copy of each changed file goes to the Trash")
     expectEqual(read(copies.appendingPathComponent("Claude Code – CLAUDE.md").path), claudeText, "the copy is the file as it was")
     check(copyNames.contains("notes-AGENTS.md – AGENTS.md"), "a tool name with a slash still makes a file name")
     expectEqual(trashOrder.first, Uninstaller.copiesFolderName, "the copies go to the Trash first")

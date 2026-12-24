@@ -17,7 +17,7 @@ struct UninstallPlan: Equatable, Sendable {
     struct Edit: Equatable, Sendable {
         let tool: String
         let file: String
-        /// The MCP settings' format, or nil for an instructions file with Graphitree's block.
+        /// The MCP settings' format, or nil for an instructions file with one of Graphitree's blocks.
         let format: ChatApp.Format?
     }
 
@@ -73,7 +73,7 @@ struct UninstallPlan: Equatable, Sendable {
             + customFiles.map(AgentSetup.customTarget).map { ($0.name, $0.file) }
         for (tool, file) in instructionFiles where !files.contains(file) {
             files.append(file)
-            if let text = try? String(contentsOfFile: file, encoding: .utf8), AgentSetup.isConnected(text) {
+            if let text = try? String(contentsOfFile: file, encoding: .utf8), AgentSetup.isConnected(text) || RulesBlock.isIn(text) {
                 edits.append(Edit(tool: tool, file: file, format: nil))
             }
         }
@@ -349,7 +349,7 @@ enum Uninstaller {
                     if let format = edit.format {
                         try AgentSetup.write(AgentSetup.mcpConfigRemovingServer(data, format: format), to: edit.file)
                     } else {
-                        let updated = AgentSetup.removing(from: try AgentSetup.text(at: edit.file) ?? "")
+                        let updated = RulesBlock.removing(from: AgentSetup.removing(from: try AgentSetup.text(at: edit.file) ?? ""))
                         // A file that held nothing but Graphitree's block goes; its copy is kept.
                         if updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             try manager.removeItem(atPath: edit.file)

@@ -173,6 +173,8 @@ struct MarkedBlock {
                 result += block
             } else if text[cursor...].hasPrefix("\n") {
                 cursor = text.index(after: cursor)
+                // The blank line that was put in front of the block goes with it, when another follows.
+                if result.hasSuffix("\n\n"), text[cursor...].hasPrefix("\n") { cursor = text.index(after: cursor) }
             }
         }
         return result + text[cursor...]

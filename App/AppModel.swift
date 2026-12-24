@@ -619,6 +619,14 @@ final class AppModel {
         }
     }
 
+    /// Every file an AI tool reads its instructions from, the ones added by hand included.
+    var instructionFiles: [String] {
+        let custom = (UserDefaults.standard.string(forKey: "customAgentFiles") ?? "").split(separator: "\n").map(String.init)
+        return AICatalog.codingTools.map { $0.instructionsFile(home: agentHome) } + custom
+    }
+    /// What went wrong the last time a saved Playbook brought the tools' copies of your rules up to date.
+    private(set) var rulesProblems: [String] = []
+
     /// Keeps an existing guide in step with the graph. A guide nobody asked for is never created.
     func refreshAgentGuideIfPresent() {
         guard FileManager.default.fileExists(atPath: guidePath) else { return }
@@ -777,7 +785,10 @@ final class AppModel {
         }
         // Repos the workflow is served to link to these skills, so they change with the playbook.
         WorkflowServing.refreshStore(outDirectory: directory)
-        if directory.standardizedFileURL == playbookDirectory.standardizedFileURL { refreshAgentGuideIfPresent() }
+        if directory.standardizedFileURL == playbookDirectory.standardizedFileURL {
+            refreshAgentGuideIfPresent()
+            rulesProblems = RulesBlock.refresh(files: instructionFiles, playbook: playbook, command: CommandLineTool.shellCommand(home: agentHome)).problems
+        }
         return nil
     }
 

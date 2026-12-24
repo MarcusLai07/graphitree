@@ -1190,6 +1190,7 @@ try group("workflowFile") { try workflowFileChecks() }
 
 // MARK: - AI connections
 
+try group("rulesBlock") { try rulesBlockChecks() }
 try group("connection") { try connectionChecks() }
 try group("usage") { try usageChecks() }
 group("usageWeeklyPeriod") { usageWeeklyPeriodChecks() }
