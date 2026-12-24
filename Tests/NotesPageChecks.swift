@@ -35,6 +35,57 @@ func notesPageChecks() throws {
     try made.keep(["late.md": "From a folder of its own."], for: till)
     expectEqual(rows()[0].sources.map(\.notes), [["late.md"]], "notes page: notes still with Claude for a kept project can join it")
     notesWordsChecks()
+    try notesLookChecks()
+    playbookLineChecks()
+}
+
+/// Everything the page shows, read from a made-up home.
+private func notesLookChecks() throws {
+    let made = try MadeUpNotes()
+    let shop = try made.project("work/shop"), menu = try made.project("work/menu"), till = try made.project("work/till")
+    try made.write("x", to: URL(fileURLWithPath: shop + "/a.txt"))
+    try made.git(shop, "add", "-A")
+    try made.git(shop, "commit", "-q", "-m", "first")
+    try made.git(shop, "worktree", "add", "-q", made.root + "/work/shop-sale")
+    for repo in [shop, menu, till] { try made.keep(["deploy.md": "On Fridays."], for: repo) }
+    try made.write(#"{"autoMemoryDirectory": "~/elsewhere"}"#, to: URL(fileURLWithPath: menu + "/.claude/settings.local.json"))
+    let mover = NotesMover(data: made.data, root: made.root, home: made.home, copies: made.copies, locks: made.base.appendingPathComponent("locks"), trash: { try FileManager.default.removeItem(at: $0) }, now: { .now })
+    _ = try mover.move(made.folders().filter { $0.place == .project("work/shop") }, to: "work/shop")
+
+    var look = NotesLook.read(mover)
+    expectEqual(look.rows.map(\.title), ["work/menu", "work/shop", "work/till"], "look: every project with notes")
+    expectEqual(look.notes["shop"]?.map(\.name), ["deploy"], "look: a kept one's notes are read")
+    expectEqual(look.projects, ["work/menu", "work/shop", "work/till"], "look: the projects to pick from, without worktrees")
+    check(look.rows[0].problem?.contains("already names another notes folder") == true && look.rows[2].problem == nil, "look: why one can't move")
+    check(look.unavailable == nil && look.brokenLines.isEmpty && look.rows[1].problem == nil, "look: and nothing else is wrong")
+
+    // Its line is gone: said once, with a button, and not on the row too.
+    try FileManager.default.removeItem(atPath: shop + "/.claude/settings.local.json")
+    look = NotesLook.read(mover)
+    check(look.brokenLines == ["work/shop"] && look.rows[1].problem == nil, "look: a project whose line is gone, by its path")
+    try made.write("{", to: NotesPlaces.url(made.data))
+    look = NotesLook.read(mover)
+    check(look.unavailable?.contains("places.json") == true, "look: a record that can't be read stops everything")
+
+    // One repo mapped by itself has no projects for notes to belong to.
+    let alone = try DataFolder.create(in: URL(fileURLWithPath: till, isDirectory: true))
+    check(NotesMover.unavailable(alone) != nil && NotesMover.unavailable(made.base) != nil, "look: notes aren't kept for a repo on its own, or before the move to Graphitree's folder")
+}
+
+private func playbookLineChecks() {
+    var book = Playbook()
+    book = NotesPage.adding(" Round once. ", to: "always", in: book)
+    expectEqual(book.habits["always"], "Round once.", "playbook: a first line")
+    book = NotesPage.adding("Ask before\na migration.", to: "always", in: NotesPage.adding("Round once.", to: "always", in: book))
+    expectEqual(book.habits["always"], "Round once.\nAsk before a migration.", "playbook: under what's there, and never twice")
+    book.habits["other"] = "One.\n\nTwo."
+    expectEqual(NotesPage.adding("Three.", to: "other", in: book).habits["other"], "One.\n\nTwo.\nThree.", "playbook: blank lines stay")
+    book.habits["never"] = "- Push on Fridays\n- Guess\n"
+    book = NotesPage.adding("Force-push", to: "never", in: NotesPage.adding("Guess", to: "never", in: book))
+    expectEqual(book.habits["never"], "- Push on Fridays\n- Guess\n- Force-push", "playbook: as a list, where it is one")
+    check(NotesPage.adding("  ", to: "design", in: book) == book, "playbook: an empty line adds nothing")
+    func note(_ about: String) -> Note { Note(name: "n", about: about, kind: "user", text: "", savedBy: nil, file: URL(fileURLWithPath: "/made/up/n.md"), changed: .now) }
+    check(NotesPage.isIn(book, note("Guess")) && !NotesPage.isIn(book, note("Guess twice")), "playbook: it's known which are in it")
 }
 
 private func notesWordsChecks() {

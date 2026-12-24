@@ -10,8 +10,8 @@ struct NotesMover {
     private var manager: FileManager { .default }
 
     /// The one for Graphitree's folder on this Mac.
-    static func live(_ data: URL) -> NotesMover {
-        NotesMover(data: data, root: GraphSource(outDirectory: data).rootPath, home: FileManager.default.homeDirectoryForCurrentUser.path,
+    static func live(_ data: URL, home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> NotesMover {
+        NotesMover(data: data, root: GraphSource(outDirectory: data).rootPath, home: home,
                    copies: AppSupport.root.appendingPathComponent(AppSupport.folderName + "/Settings Copies", isDirectory: true), locks: AppSupport.locks,
                    trash: { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }, now: { .now })
     }
@@ -208,7 +208,7 @@ struct NotesMover {
 
     // MARK: -
 
-    private func locked<T>(_ work: () throws -> T) throws -> T {
+    func locked<T>(_ work: () throws -> T) throws -> T {
         guard let done = try FileLock.with(locks.appendingPathComponent("notes.lock"), until: Date.now.addingTimeInterval(10), work) else {
             throw PlaybookError(message: "Graphitree is busy changing notes somewhere else. Try again in a moment.")
         }
@@ -217,7 +217,7 @@ struct NotesMover {
 
     /// The record. A repo that was moved outside Graphitree is found again by the line it took along,
     /// unless two have it.
-    private func record() throws -> NotesPlaces {
+    func record() throws -> NotesPlaces {
         try NotesPlaces.stopIfUnreadable(in: data)
         var places = NotesPlaces.load(from: data)
         let lost = places.places.filter { !manager.fileExists(atPath: path($0.value, NotesPlaces.Place.own)) }.keys

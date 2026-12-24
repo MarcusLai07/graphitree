@@ -150,6 +150,32 @@ enum MadeUpFolder {
         try write("#!/bin/sh\nexit 1\n", String(program.dropFirst(home.path.count + 1)), runs: true)
         try write("#!/bin/sh\necho '{\"loggedIn\": true, \"authMethod\": \"claude.ai\", \"subscriptionType\": \"pro\"}'\n", ".local/bin/claude", runs: true)
         try write("[user]\n\tname = Sam Example\n\temail = sam@example.com\n", ".gitconfig")
+        // What Claude Code has learned: one project's notes are kept in Graphitree, the rest are with Claude.
+        let notes: [(ran: String, file: String, about: String, kind: String)] = [
+            ("work/shop", "round-once", "Round the total once, never each line.", "project"),
+            ("work/shop", "stale-cart", "The cart keeps yesterday's prices until it's opened again.", "project"),
+            ("work/shop", "ask-before-prices", "Ask before changing a price rule.", "feedback"),
+            ("work/till", "printer-wakes-slowly", "The printer needs two seconds after it wakes.", "project"),
+            ("home/garden", "frost-source", "Frost warnings come from the weather office's feed.", "reference"),
+            ("", "plain-words", "Explain changes in plain words.", "user"),
+            ("old/letters", "stamps", "Letters go out on Tuesdays.", "project"),
+        ]
+        let sessions = ClaudeNotes.projectsFolder(home: home.path)
+        for (ran, list) in Dictionary(grouping: notes, by: \.ran) {
+            let folder = sessions.appendingPathComponent(ClaudeNotes.folderName(for: truePath(root) + (ran.isEmpty ? "" : "/" + ran)) + "/memory", isDirectory: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            var index = NotesIndex(text: "")
+            for note in list {
+                let file = folder.appendingPathComponent(note.file + ".md")
+                try "---\nname: \(note.file)\ndescription: \(note.about)\nmetadata:\n  type: \(note.kind)\n---\n\n\(note.about)\n".write(to: file, atomically: true, encoding: .utf8)
+                index.add(Note.read(file))
+            }
+            try index.text.write(to: folder.appendingPathComponent(NotesIndex.fileName), atomically: true, encoding: .utf8)
+        }
+        let mover = NotesMover(data: data, root: root.path, home: home.path, copies: support.appendingPathComponent("Graphitree/Settings Copies"),
+                               locks: support.appendingPathComponent("Graphitree/Locks"), trash: { try files.removeItem(at: $0) }, now: { now })
+        _ = try mover.move(ClaudeNotes.folders(root: root.path, home: home.path, map: nil).filter { $0.place == .project("work/shop") }, to: "work/shop")
+
         // What shot.sh's tool looks for before it draws anything.
         try write("Scripts/test.sh --made-up made this home folder, for pictures. Delete it whenever you like.\nindex \(GraphIndex.schemaVersion)\n", marker)
         return data

@@ -50,6 +50,9 @@ final class AppModel {
     /// What was changed in the old folder since the move, until the person has been told.
     private(set) var changedInOldFolder: [String] = []
 
+    /// The notes AI tools keep about each project.
+    let notes = NotesModel()
+
     /// The monthly library check, and when it last ran.
     var freshness = FreshnessSettings() {
         didSet { if freshness != oldValue { freshness.save() } }
@@ -732,6 +735,7 @@ final class AppModel {
 
     /// Coming back to the app, such as after signing in in Terminal, checks what was wrong again.
     func appBecameActive() {
+        notes.appBecameActive(model: self)
         let problems = connectionHealth.filter { $0.value.isProblem }.map(\.key)
         guard !problems.isEmpty, Date.now.timeIntervalSince(lastActiveCheck) > 15 else { return }
         lastActiveCheck = .now

@@ -82,7 +82,7 @@ struct NotesView: View {
                     if question == .moveAll {
                         confirmation(NotesPage.askMoveAll(status.rows), confirm: "Move All", action: actions.moveAll)
                     }
-                    if status.rows.isEmpty { emptyCard } else { lists }
+                    if !status.rows.isEmpty { lists } else if !status.isWorking { emptyCard }
                 }
                 .disabled(status.isWorking)
                 .padding(18)

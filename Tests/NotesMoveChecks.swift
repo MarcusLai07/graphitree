@@ -50,6 +50,7 @@ func notesMoveChecks() throws {
     try notesMoverChecks()
     try notesLateChecks()
     try notesFollowChecks()
+    try notesTidyChecks()
 }
 
 private func notesSettingChecks() throws {
@@ -380,4 +381,36 @@ private func notesFollowChecks() throws {
     check(made.text(now("personal/register").appendingPathComponent("cash.md")) == "Cash only.", "put back: for each repo")
     try made.write("{", to: NotesPlaces.url(made.data))
     expectEqual(move.mover.putBackAll().count, 1, "put back: a record that can't be read is said")
+}
+
+/// What the Notes page's own buttons change in a kept project's notes.
+private func notesTidyChecks() throws {
+    let move = try MadeUpMove(), made = move.made, manager = FileManager.default
+    let shop = try made.project("work/shop")
+    try made.keep(["deploy.md": "On Fridays.", "tax.md": "Round down."], for: shop)
+    _ = try move.mover.move(move.from(shop), to: "work/shop")
+    func index() -> NotesIndex { NotesIndex.read(in: move.kept("shop")) }
+
+    try move.mover.delete(move.kept("shop/tax.md"), from: "shop")
+    check(!manager.fileExists(atPath: move.kept("shop/tax.md").path) && index().notes == ["deploy.md"], "delete: the note and its line are gone")
+    check(manager.enumerator(atPath: move.trashed.path)?.contains { ($0 as? String)?.hasSuffix("/tax.md") == true } == true, "delete: to the Trash")
+    expectEqual(move.mover.bringLateNotes().brought, 0, "delete: and Claude's old copy doesn't bring it back")
+    try made.write("Mine.", to: made.base.appendingPathComponent("mine.md"))
+    for file in [made.base.appendingPathComponent("mine.md"), move.kept("shop/../places.json"), move.kept("shop/MEMORY.md")] {
+        check((try? move.mover.delete(file, from: "shop")) == nil && manager.fileExists(atPath: file.path), "delete: only a note that's in there")
+    }
+
+    try made.write("---\nname: stock\ndescription: Count twice\n---\nText", to: move.kept("shop/stock.md"))
+    try move.mover.addMissingLines("shop")
+    check(index().notes == ["deploy.md", "stock.md"] && index().lines.last == "- [stock](stock.md) — Count twice", "lines: a note without one gets it")
+    let had = made.contents(move.kept("shop"))
+    try move.mover.addMissingLines("shop")
+    expectEqual(made.contents(move.kept("shop")), had, "lines: and only once")
+
+    let before = move.places["shop"]!
+    move.time += 60
+    try move.mover.markSeen("shop")
+    let after = move.places["shop"]!
+    // Saving a date rounds it by less than a microsecond.
+    check(abs(after.seenAt.timeIntervalSince(move.time)) < 0.001 && after.seenAt > before.seenAt && after.movedAt == before.movedAt, "seen: opening a project's notes marks them seen, and nothing else")
 }
