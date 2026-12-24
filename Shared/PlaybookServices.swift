@@ -353,6 +353,9 @@ enum PlaybookBackup {
             throw PlaybookError(message: "\(PlaybookFile.jsonName) can't be read, so nothing was backed up. The copy on GitHub is unchanged.")
         }
         let mine = PlaybookFile.load(from: directory)
+        guard try BackupRemote.isThereAndPrivate(remote, as: account ?? "", look: look) else {
+            throw PlaybookError(message: "\(account ?? "This account") can't see \(remote) on GitHub, so nothing was pushed.")
+        }
         let mirror = mirror ?? Self.mirror(for: remote)
         let existed = FileManager.default.fileExists(atPath: mirror.appendingPathComponent(".git").path)
         let git = try GitMirror(directory: mirror, remote: remote, login: account)
@@ -360,7 +363,7 @@ enum PlaybookBackup {
         let synced = syncedCommit(in: mirror, existed: existed, git: git)
         // Takes in anything pushed from another Mac first. History is never rewritten.
         try git.catchUp()
-        try git.stopAtOthersFiles(madeNow: !existed) { isBackup($0, in: git) }
+        try git.stopAtOthersFiles(madeNow: !existed) { others($0, at: $1, git: git) }
         if !replacing, let theirs = try unseenCopy(git: git, synced: synced), !sameContent(theirs, mine) {
             throw PlaybookError(message: "The repo has a playbook this Mac hasn't seen: \(summary(of: theirs)). Nothing was pushed.", remoteCopy: theirs)
         }
@@ -368,25 +371,17 @@ enum PlaybookBackup {
         guard !mine.isEmpty else {
             throw PlaybookError(message: "The playbook is empty, so nothing was backed up. The copy on GitHub is unchanged.")
         }
-        // Asked before every push, because a repo can be made public at any time.
-        if let look = look ?? (remote.hasPrefix("/") ? nil : { try BackupRemote.look(at: $0, as: account ?? "") }) {
-            switch try look(remote) {
-            case .onlyOwner: break
-            case .everyone: throw BackupRemote.isPublic(remote)
-            case .missing: throw PlaybookError(message: "\(account ?? "This account") can't see \(remote) on GitHub, so nothing was pushed.")
-            }
-        }
         var contents: [String: Data] = [:]
         for name in files {
             if let data = try? Data(contentsOf: directory.appendingPathComponent(name)) { contents[name] = data }
         }
-        // Only the playbook's files: anything else that crept into the copy goes.
         try git.replaceContents(with: contents)
         let stamp = ISO8601DateFormatter.string(from: now, timeZone: .current, formatOptions: [.withFullDate, .withTime, .withColonSeparatorInTime])
         let commit = try git.commit(message: "Playbook backup \(stamp)", identity: identity)
-        if try git.unpushed() > 0 { try git.push() }
+        let isBehind = try git.unpushed() > 0
+        if isBehind { try git.push() }
         if let head = git.commitID("HEAD") { markSynced(head, in: mirror) }
-        return commit != nil
+        return commit != nil || isBehind
     }
 
     /// The remote's latest playbook and the commit it's from, with the mirror moved to match.
@@ -397,10 +392,7 @@ enum PlaybookBackup {
         let git = try GitMirror(directory: mirror, remote: remote, login: account)
         try git.prepare()
         _ = syncedCommit(in: mirror, existed: existed, git: git)
-        let fetch = try git.git(["fetch", "--quiet", "origin"], timeout: 600, allowFailure: true)
-        guard fetch.status == 0 else {
-            throw PlaybookError(message: "Couldn't fetch \(remote): \((fetch.errors + fetch.output).trimmingCharacters(in: .whitespacesAndNewlines))")
-        }
+        try git.fetch(remote)
         guard let head = git.commitID("refs/remotes/origin/main"), let theirs = playbook(at: "refs/remotes/origin/main", git: git), !theirs.isEmpty else {
             throw PlaybookError(message: "The repo has no playbook in it yet.")
         }
@@ -455,9 +447,11 @@ enum PlaybookBackup {
         return theirs.isEmpty ? nil : theirs
     }
 
-    /// Whether a commit holds a playbook's backup. One from before the mark still reads as a playbook.
-    private static func isBackup(_ commit: String, in git: GitMirror) -> Bool {
-        git.text(of: PlaybookFile.markdownName, at: commit)?.contains(PlaybookFile.mark) == true || playbook(at: commit, git: git)?.isEmpty == false
+    /// Which of the names at the top of a commit a playbook's backup didn't put there: all of them
+    /// when it isn't one. One from before the mark still reads as a playbook.
+    private static func others(_ names: [String], at commit: String, git: GitMirror) -> [String] {
+        let isBackup = git.text(of: PlaybookFile.markdownName, at: commit)?.contains(PlaybookFile.mark) == true || playbook(at: commit, git: git)?.isEmpty == false
+        return isBackup ? names.filter { !files.contains($0) } : names
     }
 
     private static func playbook(at revision: String, git: GitMirror) -> Playbook? {

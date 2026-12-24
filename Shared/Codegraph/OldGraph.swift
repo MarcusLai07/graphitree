@@ -1,8 +1,8 @@
 import Foundation
 import GRDB
 
-// Reads what's left of a graphify graph, for one thing only: cleanup decisions name items by
-// graphify's ids, and those have to be found again in the new index.
+// Reads what's left of a graphify graph: cleanup decisions name items by graphify's ids, and those
+// have to be found again in the new index. A backup from then is still known by what it held.
 
 /// An item as graphify had it.
 struct OldItem: Codable, Equatable, Sendable {
@@ -20,6 +20,12 @@ struct OldItem: Codable, Equatable, Sendable {
 }
 
 enum OldGraph {
+    /// What a backup from before 0.12 could hold at its top, besides what one holds now.
+    static let backupNames: Set<String> = [
+        "graph", "cache", "manifest.json", ".graphify_labels.json", ".graphify_labels.json.sig", "AGENT_GUIDE.md", "PLAYBOOK.md", "playbook.json",
+        "graph.html", "GRAPH_REPORT.md", "join_graph.py",
+    ]
+
     /// The items of a `graph.json`, by id.
     static func items(in graph: URL) throws -> [String: OldItem] {
         struct Node: Decodable {

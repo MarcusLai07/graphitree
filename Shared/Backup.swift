@@ -65,14 +65,20 @@ struct GitMirror {
         return isNew
     }
 
+    /// Learns what the remote has now. What it no longer has is forgotten, so a repo that was deleted
+    /// and made again is seen to be empty, and gets everything.
+    func fetch(_ remote: String) throws {
+        let fetch = try git(["fetch", "--quiet", "--prune", "origin"], timeout: 600, allowFailure: true)
+        guard fetch.status == 0 else {
+            throw PlaybookError(message: "Couldn't fetch \(remote): \((fetch.errors + fetch.output).trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+    }
+
     /// Takes in commits pushed from elsewhere when that's a fast-forward. Throws when the histories
     /// have split, rather than overwrite anything.
     func catchUp() throws {
         guard let remote else { return }
-        let fetch = try git(["fetch", "--quiet", "origin"], timeout: 600, allowFailure: true)
-        guard fetch.status == 0 else {
-            throw PlaybookError(message: "Couldn't fetch \(remote): \((fetch.errors + fetch.output).trimmingCharacters(in: .whitespacesAndNewlines))")
-        }
+        try fetch(remote)
         guard try git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"], allowFailure: true).status == 0 else { return }
         guard try git(["rev-parse", "--verify", "--quiet", "HEAD"], allowFailure: true).status == 0 else {
             try git(["checkout", "--quiet", "-B", "main", "origin/main"])
@@ -86,20 +92,21 @@ struct GitMirror {
         throw PlaybookError(message: "\(remote) has commits this Mac's copy doesn't, and the two histories have split. Nothing was changed or pushed. Pick a new repo for this backup, or sort out the copy in \(directory.path).")
     }
 
-    /// Stops when the repo already holds files and they aren't a backup, because a backup replaces
-    /// everything in it. `isOurs` is asked about a commit. A copy made just now goes again.
-    func stopAtOthersFiles(madeNow: Bool, isOurs: (_ commit: String) -> Bool) throws {
+    /// Stops when the repo holds files that aren't a backup's, because a backup replaces everything
+    /// in it. `others` picks those out of what's at the top of a commit. A copy made just now goes
+    /// again.
+    func stopAtOthersFiles(madeNow: Bool, others: (_ names: [String], _ commit: String) -> [String]) throws {
         var commits = commitID("HEAD").map { [$0] } ?? []
         // With no main there, what the repo holds is on another branch, such as master.
         if remote != nil, commitID("refs/remotes/origin/main") == nil {
             commits += try git(["for-each-ref", "--format=%(objectname)", "refs/remotes/origin"]).output.split(separator: "\n").map(String.init)
         }
         for commit in commits {
-            let names = try git(["ls-tree", "--name-only", "-z", commit]).output.split(separator: "\0").map(String.init)
-            guard !names.isEmpty, !isOurs(commit) else { continue }
+            let names = others(try git(["ls-tree", "--name-only", "-z", commit]).output.split(separator: "\0").map(String.init), commit)
+            guard !names.isEmpty else { continue }
             if madeNow { try? FileManager.default.removeItem(at: directory) }
             let more = names.count > 3 ? " and \(names.count - 3) more" : ""
-            throw PlaybookError(message: "\(remote ?? directory.path) already holds other files: \(names.prefix(3).joined(separator: ", "))\(more). A backup would take them out, so nothing was changed or pushed. Pick a repo name that isn't used yet.")
+            throw PlaybookError(message: "\(remote ?? directory.path) already holds other files: \(names.prefix(3).joined(separator: ", "))\(more). A backup would take them out, so nothing was changed or pushed. Pick a repo name that isn't used yet, or move them somewhere else first.")
         }
     }
 
@@ -199,9 +206,13 @@ enum BackupContents {
     /// What every backup had before 0.12, when it held the graph as well.
     static let oldGraphFile = "graph/_index.json"
 
-    /// Whether a commit holds a graph's backup.
-    static func isBackup(_ commit: String, in git: GitMirror) -> Bool {
-        git.text(of: readmeName, at: commit)?.contains(mark) == true || git.text(of: oldGraphFile, at: commit) != nil
+    /// Which of the names at the top of a repo a graph's backup didn't put there: all of them when
+    /// it isn't a backup, and in one, what someone added. `text` reads a file in it.
+    static func others(_ names: [String], text: (String) -> String?) -> [String] {
+        let isOld = names.contains("graph") && text(oldGraphFile) != nil
+        // The README can have been rewritten. Nothing else has a file of cleanup decisions.
+        guard isOld || names.contains(rulesName) || text(readmeName)?.contains(mark) == true else { return names }
+        return names.filter { !fileNames.contains($0) && !(isOld && OldGraph.backupNames.contains($0)) }
     }
 
     /// Builds one graph's backup: what the person decided about it, and nothing that can be made
@@ -816,21 +827,15 @@ enum BackupRunner {
         }
 
         func perform() throws -> BackupOutcome {
-            if plan.destination == .github, let login = plan.login, let remote, let look = look ?? (overrideRemote == nil ? { try BackupRemote.look(at: $0, as: login) } : nil) {
-                // Asked before every push, because a repo can be made public at any time.
-                switch try look(remote) {
-                case .onlyOwner: break
-                case .everyone: throw BackupRemote.isPublic(remote)
-                case .missing:
-                    guard createRepo else { throw PlaybookError(message: "\(login)/\(plan.repo) isn't on GitHub any more, so nothing was backed up. Back up from Graphitree's window to make it again.") }
-                    try BackupRemote.create(login: login, repo: plan.repo, graphName: graph.name)
-                    log("Created the private repo \(login)/\(plan.repo)")
-                }
+            if plan.destination == .github, let login = plan.login, let remote, try !BackupRemote.isThereAndPrivate(remote, as: login, look: look) {
+                guard createRepo else { throw PlaybookError(message: "\(login)/\(plan.repo) isn't on GitHub any more, so nothing was backed up. Back up from Graphitree's window to make it again.") }
+                try BackupRemote.create(login: login, repo: plan.repo, graphName: graph.name)
+                log("Created the private repo \(login)/\(plan.repo)")
             }
             let mirror = try GitMirror(directory: BackupStore.mirror(for: plan, graph: graph, in: store), remote: remote, login: plan.login)
             let madeNow = try mirror.prepare()
             try mirror.catchUp()
-            try mirror.stopAtOthersFiles(madeNow: madeNow) { BackupContents.isBackup($0, in: mirror) }
+            try mirror.stopAtOthersFiles(madeNow: madeNow) { names, commit in BackupContents.others(names) { mirror.text(of: $0, at: commit) } }
             try mirror.replaceContents(with: bundle.files)
             log("Wrote \(bundle.files.count.formatted()) files (\(ByteCountFormatter.string(fromByteCount: Int64(bundle.savedBytes), countStyle: .file)))")
             let commit = try mirror.commit(message: message, identity: identity)
@@ -858,6 +863,18 @@ enum BackupRemote {
     /// Who can see the repo at an address. The checks answer for GitHub.
     typealias Look = (_ remote: String) throws -> Visibility
 
+    /// Asked before every push, because a repo can be made public at any time. False when there's no
+    /// repo there, and an error when anyone but its owner can see it or GitHub can't say. Only one on
+    /// this Mac, as in the checks, needs no asking.
+    static func isThereAndPrivate(_ remote: String, as account: String, look: Look?) throws -> Bool {
+        if look == nil, remote.hasPrefix("/") { return true }
+        switch try look?(remote) ?? Self.look(at: remote, as: account) {
+        case .onlyOwner: return true
+        case .missing: return false
+        case .everyone: throw PlaybookError(message: "\(remote) is public, so nothing was pushed: a backup names your projects and holds your notes. Make the repo private on GitHub, or pick another name.")
+        }
+    }
+
     static func look(at remote: String, as account: String) throws -> Visibility {
         guard let repo = repo(at: remote) else { throw PlaybookError(message: "\(remote) isn't a GitHub address, so whether it's private can't be checked. Nothing was pushed.") }
         guard let gh = PlaybookBackup.gh() else { throw PlaybookError(message: "The GitHub command (gh) isn't installed. Install it from cli.github.com and sign in.") }
@@ -884,23 +901,21 @@ enum BackupRemote {
         return name.isEmpty ? nil : (parts[0], name)
     }
 
-    static func isPublic(_ remote: String) -> PlaybookError {
-        PlaybookError(message: "\(remote) is public, so nothing was pushed: a backup names your projects and holds your notes. Make the repo private on GitHub, or pick another name.")
-    }
-
-    /// Whether the repo holds files that aren't a backup Graphitree wrote. Nil when GitHub can't say.
+    /// Whether the repo holds files that aren't a backup's. Nil when GitHub can't say.
     static func holdsOthersFiles(login: String, repo: String) -> Bool? {
         guard let gh = PlaybookBackup.gh(), let token = try? PlaybookBackup.token(for: login) else { return nil }
-        /// What's at a path, empty when nothing is, or nil when GitHub can't say.
-        func read(_ path: String) -> String? {
-            guard let result = try? ProcessRunner.run(gh, ["api", "-H", "Accept: application/vnd.github.raw+json", "repos/\(login)/\(repo)/contents\(path)"], environment: ["GH_TOKEN": token], timeout: 30) else { return nil }
-            if result.status == 0 { return result.output }
-            return (result.errors + result.output).contains("404") ? "" : nil
+        var isUnanswered = false
+        /// What's at a path, or nil when nothing is.
+        func read(_ path: String, _ options: [String]) -> String? {
+            let result = try? ProcessRunner.run(gh, ["api", "repos/\(login)/\(repo)/contents\(path)"] + options, environment: ["GH_TOKEN": token], timeout: 30)
+            if let result, result.status == 0 { return result.output }
+            // An empty repo gives a 404 as well.
+            if result.map({ ($0.errors + $0.output).contains("404") }) != true { isUnanswered = true }
+            return nil
         }
-        guard let top = read("") else { return nil }
-        guard !top.isEmpty else { return false }
-        guard let readme = read("/" + BackupContents.readmeName) else { return nil }
-        return readme.contains(BackupContents.mark) ? false : read("/" + BackupContents.oldGraphFile).map(\.isEmpty)
+        let names = read("", ["--jq", ".[].name"])?.split(separator: "\n").map(String.init) ?? []
+        let others = BackupContents.others(names) { read("/" + $0, ["-H", "Accept: application/vnd.github.raw+json"]) }
+        return isUnanswered ? nil : !others.isEmpty
     }
 
     static func create(login: String, repo: String, graphName: String) throws {

@@ -199,11 +199,7 @@ struct BackupView: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.callout.monospaced())
                     .frame(maxWidth: 220)
-                if visibility[graph.id] == .everyone {
-                    Label("Public", systemImage: "lock.open.fill").font(.caption).foregroundStyle(Palette.coral)
-                } else {
-                    Label("Private", systemImage: "lock.fill").font(.caption).foregroundStyle(Palette.jade)
-                }
+                whoSees(visibility[graph.id])
                 if let found = visibility[graph.id] {
                     Text(found != .missing ? "Exists on GitHub" : "New: created with \(plan.login ?? "this account")'s gh login").font(.caption).foregroundStyle(.secondary)
                 }
@@ -349,6 +345,16 @@ struct BackupView: View {
 
     // MARK: - Review
 
+    /// Who can see a repo, in what GitHub last said. A new one is made private.
+    @ViewBuilder
+    private func whoSees(_ found: BackupRemote.Visibility?) -> some View {
+        switch found {
+        case .onlyOwner, .missing: Label("Private", systemImage: "lock.fill").font(.caption).foregroundStyle(Palette.jade)
+        case .everyone: Label("Public", systemImage: "lock.open.fill").font(.caption).foregroundStyle(Palette.coral)
+        case nil: Label("Not checked yet", systemImage: "questionmark.circle").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     private func reviewCard(_ graph: GraphPlan, arrangement: Arrangement, accounts: GitAccounts) -> some View {
         let plan = graph.backup
         let bundle = bundles[graph.id]
@@ -356,8 +362,8 @@ struct BackupView: View {
             HStack(spacing: 8) {
                 switch plan.destination {
                 case .github:
-                    Image(systemName: "lock.fill").foregroundStyle(Palette.jade)
                     Text("\(plan.login ?? "?")/\(plan.repo)").font(.callout.monospaced().weight(.semibold))
+                    whoSees(visibility[graph.id])
                     if visibility[graph.id] == .missing { Text("new repo").font(.caption2).foregroundStyle(Palette.jade) }
                 case .local:
                     Image(systemName: "laptopcomputer")
@@ -624,7 +630,7 @@ struct BackupView: View {
             diffs[graph.id] = await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: BackupDiff.lines(bundle: bundle, mirror: mirror)) }
             }
-            if graph.backup.destination == .github, let login = graph.backup.login, !graph.backup.repo.isEmpty, visibility[graph.id] == nil, let remote = BackupStore.remote(for: graph.backup) {
+            if graph.backup.destination == .github, let login = graph.backup.login, !graph.backup.repo.isEmpty, let remote = BackupStore.remote(for: graph.backup) {
                 let repo = graph.backup.repo
                 let (found, others): (BackupRemote.Visibility?, Bool) = await withCheckedContinuation { continuation in
                     DispatchQueue.global(qos: .userInitiated).async {
@@ -634,7 +640,7 @@ struct BackupView: View {
                     }
                 }
                 visibility[graph.id] = found
-                if others { holdsOthersFiles.insert(graph.id) }
+                if others { holdsOthersFiles.insert(graph.id) } else { holdsOthersFiles.remove(graph.id) }
             }
         }
     }
