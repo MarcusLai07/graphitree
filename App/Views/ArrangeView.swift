@@ -646,7 +646,9 @@ struct ArrangeView: View {
                 }
             }
             .buttonStyle(SoftButtonStyle())
-            .disabled(model.lastFolderMove != move)
+            // As for a move: what's unsaved still has the project where it is now.
+            .disabled(model.lastFolderMove != move || isDirty)
+            .help(isDirty ? "Save the arrangement to undo the move" : "Move the folder back")
             Button("Dismiss", systemImage: "xmark") { moved = nil }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
@@ -655,20 +657,14 @@ struct ArrangeView: View {
         .modifier(RowCard())
     }
 
-    private func load(keepingDraft: Bool = false) async {
+    private func load() async {
         let result = await model.scanFolders()
         let arrangement = await model.loadArrangement(scan: result)
         scan = result
         saved = arrangement
-        if !keepingDraft || draft == nil {
-            draft = arrangement
-            history = []
-        } else if var current = draft {
-            // A move changed what's on disk: keep the draft's choices over the new project list.
-            current.projects = arrangement.projects
-            current.labels = arrangement.labels
-            draft = current
-        }
+        draft = arrangement
+        history = []
+        do { try FolderFile.stopIfUnreadable(in: model.outDirectory) } catch { message = "Your labels and areas aren't shown. \(error.localizedDescription)" }
     }
 
     private func save() async {

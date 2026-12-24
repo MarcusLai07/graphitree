@@ -349,7 +349,7 @@ enum Uninstaller {
                     if let format = edit.format {
                         try AgentSetup.write(AgentSetup.mcpConfigRemovingServer(data, format: format), to: edit.file)
                     } else {
-                        let updated = AgentSetup.removing(from: String(decoding: data, as: UTF8.self))
+                        let updated = AgentSetup.removing(from: try AgentSetup.text(at: edit.file) ?? "")
                         // A file that held nothing but Graphitree's block goes; its copy is kept.
                         if updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             try manager.removeItem(atPath: edit.file)

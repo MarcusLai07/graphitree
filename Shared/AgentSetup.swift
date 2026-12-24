@@ -87,6 +87,16 @@ enum AgentSetup {
         }
     }
 
+    /// The text of a file that's about to be changed, or nil when there's none. One that isn't UTF-8 stops
+    /// the change: taken for an empty file, it would lose everything in it.
+    static func text(at path: String) throws -> String? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+            throw PlaybookError(message: "\((path as NSString).lastPathComponent) can't be read as text, so it wasn't changed. Save it as UTF-8 first.")
+        }
+        return text
+    }
+
     /// Writes through a temporary file, so a tool never reads a half-written settings file.
     static func write(_ text: String, to path: String) throws {
         try write(Data(text.utf8), to: path)

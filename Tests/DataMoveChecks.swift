@@ -439,7 +439,7 @@ extension OldFolder {
         playbook.workflow = workflow
         try PlaybookFile.save(playbook, to: old, now: anOldDate)
         try write("{}", "playbook.before-import-2026-11-02.json")
-        try write(#"{"graphs":[]}"#, GraphPlans.fileName)
+        try GraphPlans.save([], to: old)
         try write("# Guide\n", AgentGuide.fileName)
         try write("{}", FolderMoves.fileName)
         try write("{}", Seeds.recordName)

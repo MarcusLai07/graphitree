@@ -140,6 +140,8 @@ func workflowServingChecks() throws {
     check(WorkflowServing.load(from: out).repo(containing: kiln + "-glaze") == nil, "a folder that only starts with its name doesn't")
     try Data("not json".utf8).write(to: out.appendingPathComponent(WorkflowServing.recordName))
     expectEqual(WorkflowServing.load(from: out).repos.count, 0, "an unreadable record reads as no repos")
+    // A save won't replace one: SafetyChecks has that.
+    try FileManager.default.removeItem(at: out.appendingPathComponent(WorkflowServing.recordName))
     try WorkflowServing.save(serving, to: out)
 
     let again = WorkflowServing.plan(workflow: workflow, playbook: book, repo: kiln, project: "personal/kiln", purpose: .personal, own: own, covers: served.record.covers, store: store)

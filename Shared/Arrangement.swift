@@ -186,7 +186,12 @@ enum GraphPlans {
         return file.version < version ? byName(file.graphs, FolderFile.load(from: outDirectory)?.folders ?? []) : file.graphs
     }
 
+    static func stopIfUnreadable(in outDirectory: URL) throws {
+        try DataFolder.stopIfUnreadable(fileName, in: outDirectory) { try JSONDecoder().decode(File.self, from: $0) }
+    }
+
     static func save(_ graphs: [GraphPlan], to outDirectory: URL) throws {
+        try stopIfUnreadable(in: outDirectory)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try FileManager.default.createDirectory(at: outDirectory, withIntermediateDirectories: true)
@@ -886,6 +891,7 @@ struct Arrangement: Equatable, Sendable {
         let folder = source.outDirectory
         // Read first, so that a file that can't be read stops it before anything is written.
         _ = try LeftOut.now(for: source)
+        try FolderFile.stopIfUnreadable(in: folder)
         let savedMap = FolderFile.load(from: folder)
         let map = folderMap.keeping(savedMap, notIn: before.labels)
         try GraphPlans.change(in: folder) { graphsToSave(from: before, saved: $0, labels: savedMap?.folders ?? before.labels) }

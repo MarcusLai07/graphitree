@@ -153,7 +153,7 @@ enum GitExclude {
 
     /// What the exclude file says. One that's there and can't be read isn't taken for an empty one.
     static func text(_ url: URL) throws -> String {
-        FileManager.default.fileExists(atPath: url.path) ? try String(contentsOf: url, encoding: .utf8) : ""
+        try AgentSetup.text(at: url.path) ?? ""
     }
 
     /// The line for something in a folder, which can itself be inside the repo.
@@ -161,5 +161,17 @@ enum GitExclude {
         // git gives the folder's path with a slash after it.
         let inside = try git(["rev-parse", "--show-prefix"], in: folder).trimmingCharacters(in: .newlines)
         return "/" + String(inside.flatMap { "\\*?[".contains($0) ? ["\\", $0] : [$0] }) + name
+    }
+}
+
+// MARK: - Files that can't be read
+
+extension DataFolder {
+    /// Stops a save when the file is there and `read` can't make sense of it. Loading takes a file like
+    /// that for an empty one, so saving over it would lose decisions nothing can make again.
+    static func stopIfUnreadable<Contents>(_ name: String, in folder: URL, read: (Data) throws -> Contents) throws {
+        let url = folder.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: url.path), (try? read(Data(contentsOf: url))) == nil else { return }
+        throw PlaybookError(message: "\(name) can't be read, so it wasn't changed. Put it right by hand, or move it away.")
     }
 }

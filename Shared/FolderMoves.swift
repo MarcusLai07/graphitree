@@ -124,13 +124,17 @@ enum FolderMoves {
     static let fileName = "folder-moves.json"
 
     static func load(from outDirectory: URL) -> [FolderMove] {
-        guard let data = try? Data(contentsOf: outDirectory.appendingPathComponent(fileName)) else { return [] }
+        (try? read(Data(contentsOf: outDirectory.appendingPathComponent(fileName)))) ?? []
+    }
+
+    private static func read(_ data: Data) throws -> [FolderMove] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([FolderMove].self, from: data)) ?? []
+        return try decoder.decode([FolderMove].self, from: data)
     }
 
     private static func save(_ moves: [FolderMove], to outDirectory: URL) throws {
+        try DataFolder.stopIfUnreadable(fileName, in: outDirectory, read: read)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
@@ -371,6 +375,9 @@ enum FolderMoves {
     private static func relocate(from old: String, to new: String, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String?, restoring: MoveFixups?, now: Date) throws -> MoveFixups {
         // Read before anything moves, so that a file that can't be read stops it.
         let leftOut = try LeftOut.now(for: GraphSource(outDirectory: outDirectory))
+        try FolderFile.stopIfUnreadable(in: outDirectory)
+        try GraphPlans.stopIfUnreadable(in: outDirectory)
+        try DataFolder.stopIfUnreadable(fileName, in: outDirectory, read: read)
         var log = try CurationLog(url: decisionsURL(outDirectory))
         let source = absolute(old, root: root)
         let destination = absolute(new, root: root)
@@ -515,6 +522,8 @@ enum FolderMoves {
     static func newFolder(_ name: String, purpose: FolderPurpose, root: String, outDirectory: URL) throws {
         let leftOut = (try? LeftOut.now(for: GraphSource(outDirectory: outDirectory))) ?? LeftOut(lines: [])
         let there = Set((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []), here = there.filter { !leftOut.names($0) }
+        try FolderFile.stopIfUnreadable(in: outDirectory)
+        try GraphPlans.stopIfUnreadable(in: outDirectory)
         var map = FolderFile.load(from: outDirectory) ?? FolderMap()
         let graphs = GraphPlans.load(from: outDirectory) ?? []
         // What's decided about one that's gone would be about this one, and can be another account's.

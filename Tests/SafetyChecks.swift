@@ -35,6 +35,105 @@ private func failure(_ work: () throws -> Void) -> String? {
     do { try work(); return nil } catch { return error.localizedDescription }
 }
 
+// MARK: - Files that can't be read
+
+func unreadableFileChecks() throws {
+    let box = try Sandbox("unreadable")
+    defer { box.remove() }
+    let out = try DataFolder.create(in: box.url), data = out.lastPathComponent + "/"
+    // One word that doesn't fit, in a file that's otherwise whole.
+    let broken = Data(#"{"version": 1, "folders": "none", "repos": "none", "graphs": "none", "skipped": 4}"#.utf8)
+
+    func staysAsItWas(_ name: String, _ what: String, _ save: () throws -> Void) throws {
+        try box.write(broken, data + name)
+        check(failure(save)?.contains("\(name) can't be read") == true, "\(what) that can't be read stops the save, and is named")
+        expectEqual(box.data(data + name), broken, "and \(name) stays as it was")
+        try FileManager.default.removeItem(atPath: box.at(data + name))
+        expectEqual(failure(save), nil, "with no \(name) there, it saves")
+        expectEqual(failure(save), nil, "and saves again over one it can read")
+        try FileManager.default.removeItem(atPath: box.at(data + name))
+    }
+    try staysAsItWas(FolderFile.fileName, "a list of labels") { try FolderFile.save(FolderMap(), to: out) }
+    try staysAsItWas(GraphPlans.fileName, "a list of graphs") { try GraphPlans.save([], to: out) }
+    try staysAsItWas(WorkflowServing.recordName, "a record of served repos") { try WorkflowServing.save(WorkflowServing.Book(), to: out) }
+    try staysAsItWas(Seeds.recordName, "a record of starters") { try Seeds.save(Seeds.Book(), to: out) }
+
+    // Nothing is half done: it's found before a folder moves, is made, or gets links.
+    let root = box.url.path
+    try box.folder("work/shop")
+    try box.folder("personal")
+    let request = MoveRequest(item: "work/shop", newParent: "personal")
+    for name in [FolderFile.fileName, GraphPlans.fileName, FolderMoves.fileName] {
+        try box.write(broken, data + name)
+        check(failure { try FolderMoves.perform(request, root: root, outDirectory: out, arrangement: nil) }?.contains(name) == true, "\(name) that can't be read stops a move")
+        check(FileManager.default.fileExists(atPath: box.at("work/shop")), "before the folder has gone anywhere")
+        expectEqual(box.data(data + name), broken, "and \(name) stays as it was")
+        if name != FolderMoves.fileName {
+            check(failure { try FolderMoves.newFolder("clients", purpose: .work, root: root, outDirectory: out) }?.contains(name) == true, "it stops a new folder too")
+            check(!FileManager.default.fileExists(atPath: box.at("clients")), "before it's made")
+        }
+        try FileManager.default.removeItem(atPath: box.at(data + name))
+    }
+
+    try box.folder("work/shop")
+    _ = try box.git("work/shop", "init", "-q")
+    try box.write(broken, data + WorkflowServing.recordName)
+    let asked = WorkflowServing.Request(path: box.at("work/shop"), project: "work/shop", purpose: .personal)
+    check(failure { _ = try WorkflowServing.serve([asked], workflow: .standard, playbook: Playbook(), outDirectory: out) }?.contains(WorkflowServing.recordName) == true, "a record that can't be read stops serving")
+    check(!FileManager.default.fileExists(atPath: box.at("work/shop/AGENTS.md")), "before a repo gets anything")
+    check(WorkflowServing.unreadable(in: out)?.contains(WorkflowServing.recordName) == true, "and Workflow can say why it lists no repos")
+    try FileManager.default.removeItem(atPath: box.at(data + WorkflowServing.recordName))
+    expectEqual(WorkflowServing.unreadable(in: out), nil, "with no record there's nothing to say")
+}
+
+// MARK: - Files in a repo
+
+/// "Café" as an older editor saves it, which isn't UTF-8.
+private let latin = Data("# Caf".utf8) + Data([0xE9]) + Data("\n\nBe kind.\n".utf8)
+
+func repoFileChecks() throws {
+    let box = try Sandbox("repo-files")
+    defer { box.remove() }
+    let block = RepoPointer.startMarker + "\npicks\n" + RepoPointer.endMarker
+
+    // Another encoding.
+    try box.write(latin, "old/AGENTS.md")
+    check(failure { try RepoPointer.write(block, repo: box.at("old")) }?.contains("AGENTS.md can't be read as text") == true, "an AGENTS.md in another encoding stops the pointer, and is named")
+    expectEqual(box.data("old/AGENTS.md"), latin, "and stays as it was")
+
+    try box.folder("listed")
+    _ = try box.git("listed", "init", "-q")
+    let ignored = Data("# Caf".utf8) + Data([0xE9]) + Data("\n/keys.env\n".utf8)
+    try box.write(ignored, "listed/.git/info/exclude")
+    try box.write("KEY=made-up\n", "listed/keys.env")
+    check(failure { try WorkflowServing.setExcluded([".agents/skills/plan"], previous: [], repo: box.at("listed")) }?.contains("can't be read as text") == true, "an ignore list in another encoding isn't added to")
+    expectEqual(box.data("listed/.git/info/exclude"), ignored, "and stays as it was")
+    expectEqual(try box.git("listed", "status", "--porcelain"), "", "so what it kept out of git stays out")
+
+    // Links.
+    try box.write("# Shop\n", "linked/CLAUDE.md")
+    try box.link("linked/AGENTS.md", to: "CLAUDE.md")
+    try RepoPointer.write(block, repo: box.at("linked"))
+    expectEqual(box.target("linked/AGENTS.md"), "CLAUDE.md", "an AGENTS.md that's a link stays one")
+    expectEqual(box.text("linked/CLAUDE.md"), "# Shop\n\n\(block)\n", "and the pointer goes in the file it links to")
+    expectEqual(RepoPointer.status(repo: box.at("linked"), block: block), .current, "where it's found")
+    try RepoPointer.remove(repo: box.at("linked"))
+    expectEqual(box.target("linked/AGENTS.md"), "CLAUDE.md", "taking it out leaves the link")
+    expectEqual(box.text("linked/CLAUDE.md"), "# Shop\n", "and the rest of the file")
+
+    try box.write("# Mine\n", "elsewhere/rules.md")
+    try box.folder("outside")
+    try box.link("outside/AGENTS.md", to: "../elsewhere/rules.md")
+    check(failure { try RepoPointer.write(block, repo: box.at("outside")) }?.contains("outside this repo") == true, "a link to a file outside the repo is refused")
+    expectEqual(box.text("elsewhere/rules.md"), "# Mine\n", "and that file stays as it was")
+    expectEqual(box.target("outside/AGENTS.md"), "../elsewhere/rules.md", "with the link")
+
+    try box.folder("dangling")
+    try box.link("dangling/AGENTS.md", to: "gone.md")
+    check(failure { try RepoPointer.write(block, repo: box.at("dangling")) }?.contains("isn't there") == true, "a link to nothing is refused too")
+    expectEqual(box.target("dangling/AGENTS.md"), "gone.md", "and stays")
+}
+
 // MARK: - Folders that came with someone else's code
 
 func trustedFolderChecks() throws {
@@ -117,6 +216,105 @@ func secretsChecks() {
     let long = String(repeating: "a-b.c_", count: 20_000), started = Date.now
     _ = SessionDigest.redacted(long)
     check(Date.now.timeIntervalSince(started) < 5, "a very long message is cleaned in \(Date.now.timeIntervalSince(started).formatted(.number.precision(.fractionLength(1)))) s")
+}
+
+// MARK: - Backups and the person's own git settings
+
+func backupSettingsChecks() throws {
+    let box = try Sandbox("git-settings")
+    defer { box.remove() }
+    // Signs everything with a program that fails, runs hooks that refuse, and ignores what a backup writes.
+    for hook in ["pre-commit", "commit-msg", "pre-push"] {
+        try box.write("#!/bin/sh\necho \"\(hook) says no\" >&2\nexit 1\n", "hooks/\(hook)")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: box.at("hooks/\(hook)"))
+    }
+    try box.write("*.md\n", "ignored")
+    try box.write("""
+    [commit]
+    \tgpgSign = true
+    [push]
+    \tgpgSign = true
+    [gpg]
+    \tprogram = /usr/bin/false
+    [core]
+    \thooksPath = \(box.at("hooks"))
+    \texcludesFile = \(box.at("ignored"))
+    """, "gitconfig")
+    let before = getenv("GIT_CONFIG_GLOBAL").map { String(cString: $0) }
+    setenv("GIT_CONFIG_GLOBAL", box.at("gitconfig"), 1)
+    defer { if let before { setenv("GIT_CONFIG_GLOBAL", before, 1) } else { unsetenv("GIT_CONFIG_GLOBAL") } }
+
+    _ = try ProcessRunner.run("/usr/bin/git", ["init", "-q", "--bare", "-b", "main", box.at("remote.git")], timeout: 30)
+    let mirror = try GitMirror(directory: box.url.appendingPathComponent("copy"), remote: box.at("remote.git"), login: nil)
+    let backUp = {
+        try mirror.prepare()
+        try mirror.replaceContents(with: ["README.md": Data("Made up.\n".utf8), "folders.json": Data("{}".utf8)])
+        _ = try mirror.commit(message: "Back up", identity: GitIdentity(name: "Ann", email: "ann@example.com"))
+        try mirror.push()
+    }
+    expectEqual(failure(backUp), nil, "a backup goes through whatever the person's git signs with, or their hooks say")
+    let held = try ProcessRunner.run("/usr/bin/git", ["--git-dir", box.at("remote.git"), "ls-tree", "--name-only", "main"], timeout: 30).output
+    expectEqual(held, "README.md\nfolders.json\n", "and holds every file, also ones their git ignores everywhere")
+}
+
+// MARK: - Repos with one folder of skills
+
+func oneSkillsFolderChecks() throws {
+    var spec = PlaybookSkill(name: "write-spec"), pass = PlaybookSkill(name: "review-pass")
+    (spec.description, spec.body) = ("Write the design before building.", "Say the problem first.")
+    (pass.description, pass.body, pass.claudeOnly) = ("Review a change before merging.", "Read the diff.", true)
+    var book = Playbook(), workflow = Workflow.standard
+    book.skills = [spec, pass]
+    for index in workflow.stations.indices { workflow.stations[index].skills = [] }
+    workflow.stations[0].skills = ["write-spec", "review-pass"]
+    book.workflow = workflow
+
+    // One folder is a link to the other, with a skill of the repo's own in it, or with nothing there yet.
+    for (link, target, real, isThere) in [
+        (".claude/skills", "../.agents/skills", ".agents/skills", true), (".agents/skills", "../.claude/skills", ".claude/skills", true),
+        (".claude/skills", "../.agents/skills", ".agents/skills", false), (".agents/skills", "../.claude/skills", ".claude/skills", false),
+        (".claude", ".agents", ".agents/skills", true),
+    ] {
+        let box = try Sandbox("one-folder")
+        defer { box.remove() }
+        let what = "\(link) to \(target)\(isThere ? "" : ", which isn't there yet")"
+        let out = try DataFolder.create(in: box.url), repo = box.at("shop")
+        try PlaybookFile.save(book, to: out)
+        try box.folder("shop")
+        _ = try box.git("shop", "init", "-q")
+        if isThere { try box.write("---\nname: ours\ndescription: Ours.\n---\n\nOurs.\n", "shop/\(real)/ours/SKILL.md") }
+        try box.link("shop/\(link)", to: target)
+        let links = ["\(real)/write-spec", "\(real)/review-pass"]
+        func there() -> [String] { links.filter { box.target("shop/" + $0) != nil } }
+        func record() -> WorkflowServing.Repo? { WorkflowServing.load(from: out).repos[repo] }
+
+        let result = try WorkflowServing.serve([WorkflowServing.Request(path: repo, project: "shop", purpose: .personal)], workflow: workflow, playbook: book, outDirectory: out)
+        expectEqual(result.problems, [:], "\(what): serving goes cleanly")
+        expectEqual(record()?.links ?? [], links, "\(what): each skill is linked once, in the folder that's there")
+        for save in 1...3 {
+            WorkflowServing.refreshStore(outDirectory: out)
+            expectEqual(there(), links, "\(what): after save \(save) they're still there")
+        }
+        let seen = try box.git("shop", "status", "--porcelain", "--untracked-files=all")
+        check(!seen.contains("write-spec") && !seen.contains("review-pass"), "\(what): and git doesn't see them")
+        if let record = record() { expectEqual(WorkflowServing.stop(record, repo: repo), [], "\(what): stopping goes cleanly") }
+        expectEqual(there(), [], "\(what): and takes them away")
+        expectEqual(box.target("shop/" + link), target, "\(what): the repo's own link stays")
+    }
+
+    // Served when they were two folders, then made one.
+    let box = try Sandbox("became-one")
+    defer { box.remove() }
+    let out = try DataFolder.create(in: box.url), repo = box.at("shop")
+    try PlaybookFile.save(book, to: out)
+    try box.folder("shop")
+    _ = try box.git("shop", "init", "-q")
+    _ = try WorkflowServing.serve([WorkflowServing.Request(path: repo, project: "shop", purpose: .personal)], workflow: workflow, playbook: book, outDirectory: out)
+    try FileManager.default.removeItem(atPath: box.at("shop/.claude/skills"))
+    try box.link("shop/.claude/skills", to: "../.agents/skills")
+    for _ in 1...2 { WorkflowServing.refreshStore(outDirectory: out) }
+    expectEqual(WorkflowServing.load(from: out).repos[repo]?.links ?? [], [".agents/skills/write-spec", ".agents/skills/review-pass"], "a repo that joined its two folders later has each skill once")
+    check(box.text("shop/.claude/skills/write-spec/SKILL.md") == spec.skillText, "and Claude Code still reads it")
 }
 
 // MARK: - Asking servers

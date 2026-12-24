@@ -44,20 +44,23 @@ enum Seeds {
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             version = (try? values.decodeIfPresent(Int.self, forKey: .version)) ?? 1
-            repos = (try? values.decodeIfPresent([String: Record].self, forKey: .repos)) ?? [:]
-            skipped = (try? values.decodeIfPresent([String].self, forKey: .skipped)) ?? []
+            repos = try values.decodeIfPresent([String: Record].self, forKey: .repos) ?? [:]
+            skipped = try values.decodeIfPresent([String].self, forKey: .skipped) ?? []
         }
     }
 
     static func load(from outDirectory: URL) -> Book {
-        let url = outDirectory.appendingPathComponent(recordName)
-        guard let data = try? Data(contentsOf: url) else { return Book() }
+        (try? read(Data(contentsOf: outDirectory.appendingPathComponent(recordName)))) ?? Book()
+    }
+
+    private static func read(_ data: Data) throws -> Book {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode(Book.self, from: data)) ?? Book()
+        return try decoder.decode(Book.self, from: data)
     }
 
     static func save(_ book: Book, to outDirectory: URL) throws {
+        try DataFolder.stopIfUnreadable(recordName, in: outDirectory, read: read)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601

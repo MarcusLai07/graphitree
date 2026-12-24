@@ -1227,8 +1227,12 @@ try group("graphifyMention") { try graphifyMentionChecks() }
 
 // MARK: - What must never be lost, leaked or trusted
 
+try group("unreadableFile") { try unreadableFileChecks() }
+try group("repoFile") { try repoFileChecks() }
 try group("trustedFolder") { try trustedFolderChecks() }
 group("secrets") { secretsChecks() }
+try group("backupSettings") { try backupSettingsChecks() }
+try group("oneSkillsFolder") { try oneSkillsFolderChecks() }
 try group("network") { try networkChecks() }
 
 // MARK: - Playbook lab

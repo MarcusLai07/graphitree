@@ -17,6 +17,9 @@ struct GitMirror {
     let remote: String?
     private var environment: [String: String] = ["GIT_TERMINAL_PROMPT": "0"]
     private var credential: [String] = []
+    /// The copy is Graphitree's own, so how the person signs, checks and ignores files in their repos
+    /// doesn't apply: signing or a hook could stop a backup, and an ignored name would be left out of it.
+    private static let settings = ["commit.gpgSign=false", "push.gpgSign=false", "core.hooksPath=/dev/null", "core.excludesFile=/dev/null"].flatMap { ["-c", $0] }
 
     init(directory: URL, remote: String?, login: String?) throws {
         self.directory = directory
@@ -30,7 +33,7 @@ struct GitMirror {
 
     @discardableResult
     func git(_ arguments: [String], in folder: URL? = nil, timeout: TimeInterval = 300, allowFailure: Bool = false) throws -> ProcessOutput {
-        let result = try ProcessRunner.run(PlaybookBackup.git(), credential + arguments, in: folder ?? directory, environment: environment, timeout: timeout)
+        let result = try ProcessRunner.run(PlaybookBackup.git(), Self.settings + credential + arguments, in: folder ?? directory, environment: environment, timeout: timeout)
         guard result.status == 0 || allowFailure else {
             let message = (result.errors + result.output).trimmingCharacters(in: .whitespacesAndNewlines)
             throw PlaybookError(message: message.isEmpty ? "git \(arguments.first ?? "") failed." : message)
@@ -623,13 +626,9 @@ extension CurationEntry {
 }
 
 extension GraphPlans {
-    /// Saves a change to the graphs that are saved. A file that can't be read isn't written over.
+    /// Saves a change to the graphs that are saved.
     static func change(in folder: URL, _ edit: ([GraphPlan]?) -> [GraphPlan]) throws {
-        let saved = load(from: folder)
-        if saved == nil, FileManager.default.fileExists(atPath: folder.appendingPathComponent(fileName).path) {
-            throw PlaybookError(message: "\(fileName) can't be read, so it wasn't changed.")
-        }
-        try save(edit(saved), to: folder)
+        try save(edit(load(from: folder)), to: folder)
     }
 
     /// The saved graphs with the backups shown in Back Up. What's in each stays as it was: a graph
