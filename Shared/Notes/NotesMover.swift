@@ -48,7 +48,9 @@ struct NotesMover {
 
                 let record = NotesPlaces.url(data), before = manager.contents(atPath: record.path)
                 place.cameFrom += folders.map(\.name).filter { !place.cameFrom.contains($0) }
-                (place.movedAt, place.seenAt) = (time, time)
+                place.movedAt = time
+                // What was new in a place that was here still is.
+                if known == nil { place.seenAt = time }
                 places.places[name] = place
                 try places.save(to: data)
                 undo.append { if let before { try before.write(to: record, options: .atomic) } else { try trash(record) } }
@@ -261,13 +263,14 @@ struct NotesMover {
         guard manager.fileExists(atPath: kept.path) else { throw PlaybookError(message: "The notes in \(AgentGuide.abbreviate(kept.path)) aren't there.") }
         let time = now()
         func isLate(_ file: URL) -> Bool { ((try? manager.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date).map { $0 > place.movedAt } ?? false }
-        var count = 0
+        var count = 0, sawLate = false
         for source in place.cameFrom.map(claude) where manager.fileExists(atPath: source.path) {
             var renamed: [String: String] = [:], replaced: Set<String> = []
             for file in ClaudeNotes.files(in: source) where file != NotesIndex.fileName {
                 let from = source.appendingPathComponent(file).resolvingSymlinksInPath(), taken = names(in: kept)
-                guard isLate(from),
-                      !taken.values.contains(where: { manager.contentsEqual(atPath: from.path, andPath: kept.appendingPathComponent($0).path) }) else { continue }
+                guard isLate(from) else { continue }
+                sawLate = true
+                guard !taken.values.contains(where: { manager.contentsEqual(atPath: from.path, andPath: kept.appendingPathComponent($0).path) }) else { continue }
                 var into = taken[file.lowercased()] ?? file
                 if taken[file.lowercased()] != nil && isLate(kept.appendingPathComponent(into)) {
                     into = free(file, taken)
@@ -284,6 +287,7 @@ struct NotesMover {
             }
 
             let theirs = source.appendingPathComponent(NotesIndex.fileName), isIndexLate = isLate(theirs)
+            sawLate = sawLate || isIndexLate
             guard !renamed.isEmpty || isIndexLate else { continue }
             var index = NotesIndex.read(in: kept)
             var late = NotesIndex.read(in: source)
@@ -297,6 +301,8 @@ struct NotesMover {
             for file in renamed.values.sorted() where Note.isNote(file) { index.add(Note.read(kept.appendingPathComponent(file))) }
             if index != NotesIndex.read(in: kept) { try Data(index.text.utf8).write(to: kept.appendingPathComponent(NotesIndex.fileName), options: .atomic) }
         }
+        // Only then, because an edit made here is told by being later than this.
+        guard sawLate else { return count }
         place.movedAt = time
         places.places[name] = place
         try places.save(to: data)

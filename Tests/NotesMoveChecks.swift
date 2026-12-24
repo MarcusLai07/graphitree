@@ -222,7 +222,10 @@ private func notesMoverChecks() throws {
     expectEqual(ClaudeNotes.files(in: twins.kept("shop")), ["Deploy-2.md", "MEMORY.md", "deploy.md", "same.md"], "join: two of one name are both kept")
     expectEqual(NotesIndex.read(in: twins.kept("shop")).notes.sorted(), ["Deploy-2.md", "deploy.md", "same.md"], "join: with a line for each")
     try twins.made.keep(["deploy.md": "On Sundays."], for: old)
+    let seen = twins.places["shop"]?.seenAt
+    twins.time += 60
     expectEqual(try twins.mover.move(twins.from(old), to: "work/shop"), 1, "join: notes join a project that has a place")
+    expectEqual(twins.places["shop"]?.seenAt, seen, "join: what was new there still is")
     check(twins.made.text(twins.kept("shop/deploy-3.md"))?.contains("On Sundays.") == true, "join: under the next free name")
     expectEqual(twins.places["shop"]?.cameFrom, [a, b, old].map(ClaudeNotes.folderName), "join: every folder they came from is kept")
     expectEqual(twins.places["shop"]?.madeSettings, ["project"], "join: what was made is still known")
@@ -259,6 +262,19 @@ private func notesLateChecks() throws {
     let theirs = made.claude(shop), seen = move.places["shop"]?.seenAt
     func late() -> Int { move.mover.bringLateNotes().brought }
     expectEqual(late(), 0, "late: nothing new, nothing brought")
+    // An edit made here before an old session saves the same note, with looks in between.
+    try move.later("Weekly, says the owner.", move.kept("shop/stock.md"))
+    expectEqual(late(), 0, "late: an edit here isn't late")
+    try move.later("Daily, says Claude.", made.claude(shop).appendingPathComponent("stock.md"))
+    expectEqual(late(), 1, "late: an old session's is, after it")
+    expectEqual([made.text(move.kept("shop/stock.md")), made.text(move.kept("shop/stock-2.md"))], ["Weekly, says the owner.", "Daily, says Claude."], "late: and the edit stays, however often anyone looked")
+    var without = NotesIndex.read(in: move.kept("shop"))
+    for file in ["stock.md", "stock-2.md"] {
+        try manager.removeItem(at: move.kept("shop/" + file))
+        without.remove(file)
+    }
+    try made.write(without.text, to: move.kept("shop/MEMORY.md"))
+    expectEqual(late(), 0, "late: nor does it come back once deleted")
 
     // Deleted in Graphitree.
     try manager.removeItem(at: move.kept("shop/gone.md"))
