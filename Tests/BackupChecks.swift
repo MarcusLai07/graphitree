@@ -303,7 +303,7 @@ func backupContentsChecks() throws {
     }
     expectEqual(newFolders(), [["club"], []], "Back Up names it on the first graph's card, where it's shown")
     let nobody = GitAccounts(rules: .empty, logins: [], loginByFolder: [:])
-    let asking = BackupWarnings.warnings(graph: decided.arrangement.graphs[0], arrangement: decided.arrangement, accounts: nobody, root: decided.made.root.path, newFolders: ["club"], repoHasOtherHistory: nil, dismissed: [])
+    let asking = BackupWarnings.warnings(graph: decided.arrangement.graphs[0], arrangement: decided.arrangement, accounts: nobody, root: decided.made.root.path, newFolders: ["club"], dismissed: [])
     expectEqual(asking.flatMap(\.buttons).map(\.title), ["Keep in Work"], "and asks")
     try GraphPlans.change(in: out) { GraphPlans.updating($0, with: decided.arrangement.graphs) }
     expectEqual(newFolders(), [["club"], []], "changing a schedule isn't an answer")
@@ -461,4 +461,109 @@ func backupContentsChecks() throws {
     check(localOutcome.commit != nil && !localOutcome.pushed, "a this-Mac-only backup commits without pushing")
 
     for folder in [store, bare.deletingLastPathComponent(), before, elsewhere] { try? manager.removeItem(at: folder) }
+}
+
+/// Where a backup may go: a repo that's empty or Graphitree's own, and that only its owner can see.
+func backupTargetChecks() throws {
+    let place = abTemp("backup-target"), manager = FileManager.default
+    defer { try? manager.removeItem(at: place) }
+    /// A made-up GitHub repo with these files on a branch. None makes an empty one.
+    func repo(_ name: String, _ files: [String: String] = [:], branch: String = "main") throws -> URL {
+        let bare = place.appendingPathComponent("\(name).git")
+        try abGit(["init", "--quiet", "--bare", "-b", branch, bare.path], in: place)
+        guard !files.isEmpty else { return bare }
+        let work = place.appendingPathComponent("\(name)-work")
+        try abGit(["clone", "--quiet", bare.path, work.path], in: place)
+        try abGit(["checkout", "--quiet", "-B", branch], in: work)
+        for (path, text) in files { try abWrite(text, work.appendingPathComponent(path)) }
+        try abGit(["add", "-A"], in: work)
+        try abGit(["commit", "--quiet", "-m", "Mine"], in: work)
+        try abGit(["push", "--quiet", "origin", branch], in: work)
+        return bare
+    }
+    /// Every branch with its commit and files, so any push shows.
+    func state(_ bare: URL) throws -> [String] {
+        try abGit(["--git-dir", bare.path, "for-each-ref", "--format=%(refname:short) %(objectname)"], in: place).output.split(separator: "\n").map { line in
+            let branch = String(line.split(separator: " ")[0])
+            return line + " " + (try abGit(["--git-dir", bare.path, "ls-tree", "-r", "--name-only", branch], in: place).output.split(separator: "\n").joined(separator: ","))
+        }
+    }
+    let site = ["index.html": "<p>Hi</p>", "src/app.js": "go()", "README.md": "# My site"]
+
+    // MARK: The Playbook
+
+    let book = place.appendingPathComponent("book")
+    try PlaybookFile.save(Playbook(libraries: [PlaybookLibrary(name: "Vaul")]), to: book)
+    func backUpBook(to bare: URL, from folder: URL? = nil, mirror: String = UUID().uuidString, replacing: Bool = false, look: BackupRemote.Look? = nil) -> PlaybookError? {
+        do {
+            try PlaybookBackup.backUp(from: folder ?? book, to: place.appendingPathComponent("mirrors/\(mirror)"), remote: bare.path, account: "home-me", replacing: replacing, look: look)
+            return nil
+        } catch { return error as? PlaybookError ?? PlaybookError(message: error.localizedDescription) }
+    }
+    for (name, branch) in [("site", "main"), ("old-site", "master")] {
+        let bare = try repo(name, site, branch: branch), before = try state(bare)
+        let stop = backUpBook(to: bare, mirror: name)
+        check(stop?.message.contains("index.html") == true, "the Playbook isn't backed up over other files on \(branch), and says which it found")
+        check(backUpBook(to: bare, mirror: name) != nil && backUpBook(to: bare, mirror: name, replacing: true) != nil, "nor on the next try, nor when told to replace the repo's playbook")
+        expectEqual(try state(bare), before, "and the repo stays as it was")
+        check(!manager.fileExists(atPath: place.appendingPathComponent("mirrors/\(name)").path), "with no copy of it left behind")
+    }
+    let newer = try repo("newer", ["playbook.json": "{ from a later version", "PLAYBOOK.md": PlaybookFile.markdown(Playbook())]), newerBefore = try state(newer)
+    check(backUpBook(to: newer)?.message.contains("can't be read") == true, "a playbook there that this version can't read stops it too")
+    expectEqual(try state(newer), newerBefore, "rather than go under this Mac's")
+    let ours = try repo("ours")
+    check(backUpBook(to: ours, mirror: "ours") == nil, "an empty repo takes one")
+    try PlaybookFile.save(Playbook(libraries: [PlaybookLibrary(name: "cmdk")]), to: book)
+    check(backUpBook(to: ours, mirror: "ours") == nil, "and so does one with an earlier backup")
+
+    // MARK: Who can see it
+
+    func answers(_ visibility: BackupRemote.Visibility) -> BackupRemote.Look { { _ in visibility } }
+    struct Offline: LocalizedError { var errorDescription: String? { "GitHub didn't answer." } }
+    try PlaybookFile.save(Playbook(libraries: [PlaybookLibrary(name: "Sonner")]), to: book)
+    let oursBefore = try state(ours)
+    check(backUpBook(to: ours, mirror: "ours", look: answers(.everyone))?.message.contains("public") == true, "a repo that has gone public gets no Playbook")
+    check(backUpBook(to: ours, mirror: "ours", look: { _ in throw Offline() })?.message == "GitHub didn't answer.", "nor one GitHub says nothing about")
+    check(backUpBook(to: ours, mirror: "ours", look: answers(.missing)) != nil, "nor one GitHub doesn't show")
+    expectEqual(try state(ours), oursBefore, "and nothing is pushed")
+    check(backUpBook(to: ours, mirror: "ours", look: answers(.onlyOwner)) == nil, "a private one gets it")
+    let oursAfter = try state(ours)
+    check(oursAfter != oursBefore, "with the change")
+    expectEqual(BackupRemote.visibility("private\n"), .onlyOwner, "GitHub's word for a private repo is read")
+    for word in ["public\n", "internal\n", "null\n", ""] { expectEqual(BackupRemote.visibility(word), .everyone, "\(word.debugDescription) doesn't count as private") }
+    expectEqual(BackupRemote.repo(at: "https://github.com/home-me/my.kb.git").map { [$0.login, $0.name] }, ["home-me", "my.kb"], "a repo is told from its address")
+    for address in ["https://example.com/home-me/kb.git", "https://github.com/home-me", "git@github.com:home-me/kb.git"] { check(BackupRemote.repo(at: address) == nil, "and \(address) isn't one GitHub can be asked about") }
+
+    func warned(_ repo: String, _ visibility: BackupRemote.Visibility?, _ holdsOthers: Bool) -> [String] {
+        let graph = GraphPlan(id: "h", name: "Home", areaIDs: ["home"], backup: BackupPlan(destination: .github, login: "home-me", repo: repo, when: .manual), isHome: true)
+        let nobody = GitAccounts(rules: .empty, logins: [], loginByFolder: [:])
+        return BackupWarnings.warnings(graph: graph, arrangement: Arrangement(labels: []), accounts: nobody, root: place.path, newFolders: [], visibility: visibility, holdsOthersFiles: holdsOthers, dismissed: ["history-h", "repo-h"]).flatMap { [$0.title] + $0.buttons.map(\.title) }
+    }
+    expectEqual(warned("kb", .everyone, false), ["kb is public", "Start home-kb"], "Back Up says when the repo is public, and offers a new one")
+    expectEqual(warned("site", .onlyOwner, true), ["site already holds other files", "Start home-kb"], "and when it holds other files, with no way to go on there")
+    expectEqual(warned("home-kb", .onlyOwner, false) + warned("home-kb", .missing, false) + warned("home-kb", nil, false), [], "and nothing about a private one, a new one, or one not asked about yet")
+
+    // MARK: A graph
+
+    let store = place.appendingPathComponent("store")
+    let graph = GraphPlan(id: "h", name: "Home", areaIDs: ["home"], backup: BackupPlan(destination: .github, login: "home-me", repo: "home-kb", when: .manual), isHome: true)
+    func backUpGraph(_ name: String, to bare: URL, note: String = "", look: BackupRemote.Look? = nil) -> PlaybookError? {
+        let files = [BackupContents.readmeName: Data("A backup \(BackupContents.mark). \(note)".utf8), BackupContents.rulesName: Data()]
+        do {
+            _ = try BackupRunner.run(bundle: BackupBundle(graphID: "h", files: files, items: [], projects: [], decisions: 0, untold: []), graph: graph, identity: nil, message: "Back up", store: store.appendingPathComponent(name), remote: bare.path, createRepo: false, look: look)
+            return nil
+        } catch { return error as? PlaybookError ?? PlaybookError(message: error.localizedDescription) }
+    }
+    for (name, files) in [("shop", site), ("a-playbook", ["playbook.json": "{}", "PLAYBOOK.md": PlaybookFile.markdown(Playbook())])] {
+        let bare = try repo(name, files), before = try state(bare)
+        check(backUpGraph(name, to: bare)?.message.contains(files.keys.sorted()[0]) == true, "a graph isn't backed up over the files in \(name), and says which it found")
+        expectEqual(try state(bare), before, "and the repo stays as it was")
+        expectEqual(try manager.contentsOfDirectory(atPath: store.appendingPathComponent(name).path).filter { !$0.hasPrefix(".") }, ["backup-state.json"], "with only the failure noted here")
+    }
+    let kb = try repo("kb")
+    check(backUpGraph("kb", to: kb, look: answers(.onlyOwner)) == nil, "a private, empty repo takes a graph")
+    let kbBefore = try state(kb)
+    check(backUpGraph("kb", to: kb, note: "More", look: answers(.everyone))?.message.contains("public") == true, "one that has gone public gets nothing more, from the background job either")
+    check(backUpGraph("kb", to: kb, note: "More", look: { _ in throw Offline() }) != nil, "nor does one GitHub says nothing about")
+    expectEqual(try state(kb), kbBefore, "and nothing is pushed")
 }

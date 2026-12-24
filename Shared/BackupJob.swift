@@ -230,7 +230,7 @@ enum BackupJob {
                     if !bundle.untold.isEmpty { text += "; \(BackupMessages.untold(bundle.untold.count))" }
                     lines.append(Line(graph: current.name, message: text))
                     let newFolders = DecisionOwners(arrangement: arrangement, map: FolderFile.load(from: outDirectory), plans: saved).newFolders(in: current)
-                    for warning in BackupWarnings.warnings(graph: current, arrangement: arrangement, accounts: accounts, root: root, newFolders: newFolders, repoHasOtherHistory: nil, dismissed: []) {
+                    for warning in BackupWarnings.warnings(graph: current, arrangement: arrangement, accounts: accounts, root: root, newFolders: newFolders, dismissed: []) {
                         lines.append(Line(graph: current.name, message: "\(warning.title). \(warning.detail)"))
                     }
                     continue

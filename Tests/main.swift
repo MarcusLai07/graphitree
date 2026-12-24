@@ -1163,6 +1163,7 @@ check(keptInSupport.allSatisfy { $0.path.hasPrefix(supportFolder) }, "everything
 
 try group("arrange") { try arrangeChecks() }
 try group("backupContents") { try backupContentsChecks() }
+try group("backupTarget") { try backupTargetChecks() }
 try group("keptPlaces") { try keptPlacesChecks() }
 try group("owner") { try ownerChecks() }
 try group("programs") { try programsChecks() }

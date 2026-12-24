@@ -799,9 +799,12 @@ enum PlaybookFile {
         try markdown(stamped).write(to: directory.appendingPathComponent(markdownName), atomically: true, encoding: .utf8)
     }
 
+    /// What PLAYBOOK.md says that tells a backup from someone's own files.
+    static let mark = "Written by Graphitree from playbook.json"
+
     static func markdown(_ playbook: Playbook) -> String {
         var lines: [String] = []
-        lines.append("<!-- Written by Graphitree from playbook.json. Edit it in Graphitree's Playbook panel: changes made here are overwritten. -->")
+        lines.append("<!-- \(mark). Edit it in Graphitree's Playbook panel: changes made here are overwritten. -->")
         lines.append("# Playbook")
         lines.append("")
         lines.append("How the owner of these repos builds software. Read it before starting new work, adding a dependency or writing a component.")
