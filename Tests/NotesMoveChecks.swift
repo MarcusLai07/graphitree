@@ -50,6 +50,9 @@ func notesMoveChecks() throws {
     try notesMoverChecks()
     try notesLateChecks()
     try notesFollowChecks()
+    try notesWhoseChecks()
+    notesJoinChecks()
+    try notesRenamedRootChecks()
     try notesTidyChecks()
 }
 
@@ -129,6 +132,27 @@ private func notesSettingChecks() throws {
     try manager.createSymbolicLink(atPath: settings(linked).path, withDestinationPath: outside.path + "/settings.local.json")
     check(NotesSetting.problem(in: linked, for: notes) != nil && (try? add(linked)) == nil, "setting: nor a file that does")
     expectEqual(made.text(outside.appendingPathComponent("settings.local.json")), "{}", "setting: what it leads to is as it was")
+
+    // Kept with the owner's other settings files in a repo of their own, as for the home folder.
+    let person = made.base.appendingPathComponent("person").path, theirs = person + "/dotfiles"
+    try made.write("{}", to: URL(fileURLWithPath: theirs + "/claude/settings.local.json"))
+    try made.git(theirs, "init", "-q")
+    try seeAll(made, theirs)
+    try manager.createSymbolicLink(atPath: person + "/.claude", withDestinationPath: theirs + "/claude")
+    let unseen = try add(person)
+    try check(unseen.excluded && !made.git(theirs, "status", "--porcelain", "-uall").contains("settings.local"), "setting: behind a link to another repo, that one's git is told")
+    try remove(unseen, person)
+    try check(made.git(theirs, "status", "--porcelain", "-uall").contains("settings.local"), "setting: and told again when it goes")
+    try made.git(theirs, "add", "-A")
+    check((try? add(person)) == nil && made.text(URL(fileURLWithPath: theirs + "/claude/settings.local.json")) == "{}", "setting: and a file that one tracks isn't written")
+
+    // Claude has put settings of its own in the file Graphitree made.
+    let used = try made.project("work/used")
+    try seeAll(made, used)
+    let own = try add(used)
+    try made.write("{\n  \"autoMemoryDirectory\": \"\(notes.path)\",\n  \"a\": 1\n}\n", to: settings(used))
+    try remove(own, used)
+    try check(made.text(settings(used)) == "{\n  \"a\": 1\n}\n" && made.git(used, "status", "--porcelain", "-uall") == "", "setting: a file that stays is still kept out of git")
 
     let ignored = try made.project("work/ignored")
     try made.write(".claude/\n", to: URL(fileURLWithPath: ignored + "/.gitignore"))
@@ -367,20 +391,144 @@ private func notesFollowChecks() throws {
     expectEqual(move.places.values.map(\.project).sorted(), ["jobs/shop", "jobs/stock", "jobs/till"], "moved: a main folder takes all of its repos' along")
 
     // Moved in Finder, which tells nobody. A copy isn't a move.
-    try manager.moveItem(atPath: made.root + "/jobs/till", toPath: made.root + "/personal/register")
+    try FolderFile.save(FolderMap(folders: [FolderLabel(path: "jobs", purpose: .work, holdsProjects: true), FolderLabel(path: "personal", purpose: .personal, holdsProjects: true)]), to: made.data)
+    try manager.moveItem(atPath: made.root + "/jobs/till", toPath: made.root + "/jobs/register")
     try manager.copyItem(atPath: made.root + "/jobs/shop", toPath: made.root + "/personal/shop-copy")
     _ = move.mover.bringLateNotes()
-    expectEqual(move.places["till"]?.project, "personal/register", "moved in Finder: found by the line it took along")
+    expectEqual(move.places["till"]?.project, "jobs/register", "moved in Finder: found by the line it took along")
     expectEqual(move.places["shop"]?.project, "jobs/shop", "moved in Finder: a copy doesn't take the notes")
+    expectEqual(move.mover.elsewhere(), [:], "moved in Finder: nothing to ask")
+
+    // Another main folder can be someone else's, so only the owner can say the notes are its now.
+    try manager.moveItem(atPath: made.root + "/jobs/stock", toPath: made.root + "/personal/stock")
+    _ = move.mover.bringLateNotes()
+    expectEqual(move.places["stock"]?.project, "jobs/stock", "moved in Finder: into another main folder, the notes don't follow")
+    expectEqual(move.mover.elsewhere(), ["stock": "personal/stock"], "moved in Finder: and it's known where it went")
+    let asks = NotesLook.read(move.mover).rows.first { $0.title == "jobs/stock" }
+    check(asks?.movedTo == "personal/stock" && asks?.problem?.contains("isn't there") == true, "moved in Finder: the page says so")
+    check((try? move.mover.give("stock", to: "personal/kiln")) == nil && (try? move.mover.give("shop", to: "personal/shop-copy")) == nil, "moved in Finder: they go to no other, nor from a repo that's here")
+    try move.mover.give("stock", to: "personal/stock")
+    expectEqual(move.places["stock"]?.project, "personal/stock", "moved in Finder: until the owner says so")
+    check(move.mover.elsewhere().isEmpty && move.mover.brokenLines().isEmpty, "moved in Finder: which settles it")
+    // The owner had put it with work in Arrange, by its old name.
+    var said = FolderFile.load(from: made.data)!
+    said.placement["personal/stock"] = .area("jobs")
+    try FolderFile.save(said, to: made.data)
+    try manager.moveItem(atPath: made.root + "/personal/stock", toPath: made.root + "/personal/stock-2")
+    _ = move.mover.bringLateNotes()
+    expectEqual(move.mover.elsewhere(), ["stock": "personal/stock-2"], "moved in Finder: a new name can undo what was said in Arrange, so that's asked too")
+    try manager.moveItem(atPath: made.root + "/personal/stock-2", toPath: made.root + "/personal/stock")
+    // One that isn't answered yet still goes back to where Claude looks now.
+    try manager.moveItem(atPath: made.root + "/jobs/register", toPath: made.root + "/personal/register")
 
     // Uninstalling.
     expectEqual(move.mover.putBackAll(), [], "put back: all of it")
-    check(move.places.isEmpty && ["jobs/shop", "jobs/stock", "personal/register"].allSatisfy { NotesSetting.notesFolder(in: made.root + "/" + $0) == nil }, "put back: no project's settings lead here any more")
+    check(move.places.isEmpty && ["jobs/shop", "personal/stock", "personal/register"].allSatisfy { NotesSetting.notesFolder(in: made.root + "/" + $0) == nil }, "put back: no project's settings lead here any more")
     func now(_ project: String) -> URL { made.claude(FolderMoves.realPath(made.root + "/" + project)) }
     expectEqual(made.contents(now("jobs/shop")), before, "put back: with Claude, where it looks for them now")
     check(made.text(now("personal/register").appendingPathComponent("cash.md")) == "Cash only.", "put back: for each repo")
     try made.write("{", to: NotesPlaces.url(made.data))
     expectEqual(move.mover.putBackAll().count, 1, "put back: a record that can't be read is said")
+}
+
+/// Whose notes are whose once repos have moved, and what a stop halfway leaves.
+private func notesWhoseChecks() throws {
+    let move = try MadeUpMove(), made = move.made, manager = FileManager.default
+    try FolderFile.save(FolderMap(folders: [FolderLabel(path: "work", purpose: .work, holdsProjects: true), FolderLabel(path: "personal", purpose: .personal, holdsProjects: true)]), to: made.data)
+    for project in ["work/shop", "work/till", "personal/kiln"] { try made.project(project) }
+    try made.keep(["deploy.md": "On Fridays."], for: made.root + "/work/shop")
+    try made.keep(["cash.md": "Cash only."], for: made.root + "/work/till")
+    _ = try move.mover.move(move.from(made.root + "/work/shop"), to: "work/shop")
+    _ = try move.mover.move(move.from(made.root + "/work/till"), to: "work/till")
+
+    // A new repo starts where one that moved away was.
+    let moved = try FolderMoves.perform(MoveRequest(item: "work/shop", newParent: "personal"), root: made.root, outDirectory: made.data, arrangement: nil)
+    let old = made.claude(made.root + "/work/shop")
+    try move.later("Said to the old place.", old.appendingPathComponent("late.md"))
+    expectEqual(move.mover.bringLateNotes().brought, 1, "whose: a session that was open at the old place still brings its notes")
+    try made.project("work/shop")
+    try move.later("The new shop's.", old.appendingPathComponent("new-shop.md"))
+    expectEqual(move.mover.bringLateNotes().brought, 0, "whose: a new repo at the old place keeps its own")
+    check(!manager.fileExists(atPath: move.kept("shop/new-shop.md").path), "whose: they aren't the moved one's")
+    let rows = NotesPage.rows(places: NotesPlaces.load(from: made.data), folders: made.folders(moves: [moved]), data: made.data)
+    check(rows.contains { $0.title == "work/shop" && $0.state == .withClaude("work/shop") } && rows.first { $0.title == "personal/shop" }?.hasOldCopies == false, "whose: and the page lists it")
+    try move.mover.removeOldCopies("shop")
+    check(manager.fileExists(atPath: old.appendingPathComponent("new-shop.md").path), "whose: removing old copies leaves them")
+
+    // The deleted repo's notes stay its own when another takes its path.
+    try manager.removeItem(atPath: made.root + "/personal/shop")
+    _ = try FolderMoves.perform(MoveRequest(item: "work/till", newParent: "personal", newName: "shop"), root: made.root, outDirectory: made.data, arrangement: nil)
+    expectEqual(move.places["till"]?.project, "personal/shop", "whose: a repo can take a deleted one's path")
+    expectEqual(move.places["shop"]?.project, "personal/shop-old", "whose: and the deleted one's notes aren't mixed in")
+
+    // An edit made here is never replaced, however many notes came since.
+    let at = made.claude(made.root + "/work/till")
+    try move.later("Edited here.", move.kept("till/cash.md"))
+    try move.later("Another.", at.appendingPathComponent("another.md"))
+    expectEqual(move.mover.bringLateNotes().brought, 1, "edited: another note comes")
+    try move.later("From an old session.", at.appendingPathComponent("cash.md"))
+    expectEqual(move.mover.bringLateNotes().brought, 1, "edited: then one that was edited here")
+    check(made.text(move.kept("till/cash.md")) == "Edited here." && made.text(move.kept("till/cash-2.md")) == "From an old session.", "edited: both are kept")
+
+    // Stopped while two folders were being joined.
+    let kept = move.kept("till"), aside = move.kept("till.old.partial"), had = made.contents(kept)
+    try manager.moveItem(at: kept, to: aside)
+    expectEqual(move.mover.bringLateNotes().problems, [], "stopped: a folder that was being replaced is put back")
+    expectEqual(made.contents(kept), had, "stopped: with every note")
+    try manager.copyItem(at: kept, to: aside)
+    try made.keep(["kiln.md": "Hot."], for: made.root + "/personal/kiln")
+    _ = try move.mover.move(move.from(made.root + "/personal/kiln"), to: "personal/shop")
+    check(!manager.fileExists(atPath: aside.path) && manager.fileExists(atPath: move.kept("till/kiln.md").path), "stopped: what was left over doesn't stop the next one")
+
+    // In a folder of its own, a note is listed by its path, once.
+    try made.write("---\nname: first\n---\nOld.", to: kept.appendingPathComponent("old/first.md"))
+    try move.mover.addMissingLines("till")
+    try move.mover.addMissingLines("till")
+    expectEqual(NotesIndex.read(in: kept).notes.filter { $0.contains("first") }, ["old/first.md"], "lines: a note in a subfolder is listed by its path")
+    expectEqual(NotesPage.rows(places: NotesPlaces.load(from: made.data), folders: [], data: made.data).first { $0.title == "personal/shop" }?.unlisted, 0, "lines: and counts as listed")
+
+    // Deleted in Finder: the line can still be taken out.
+    try manager.removeItem(at: kept)
+    try move.mover.putBack("till")
+    check(move.places["till"] == nil && NotesSetting.notesFolder(in: made.root + "/personal/shop") == nil, "put back: with the notes' folder gone, the line and the record go")
+    check(manager.fileExists(atPath: at.appendingPathComponent("cash.md").path), "put back: and Claude's own copies stay")
+}
+
+/// A line of the owner's own can mean the opposite under another heading.
+private func notesJoinChecks() {
+    func joined(_ ours: String, _ theirs: String) -> [String] {
+        var index = NotesIndex(text: ours)
+        index.join(NotesIndex(text: theirs), renamed: [:])
+        return index.lines
+    }
+    expectEqual(joined("# Memory\n## Always\n- Use spaces\n", "# Memory\n## Never\n- Push on Fridays\n"), ["# Memory", "## Always", "- Use spaces", "", "## Never", "- Push on Fridays"], "join: a line keeps its heading")
+    expectEqual(joined("## Never\n- Guess\n\n## Always\n- Ask\n", "## Never\n- Guess\n- Push\n## Always\n- Guess\n"), ["## Never", "- Guess", "- Push", "", "## Always", "- Ask", "- Guess"], "join: under the same one when it's there")
+    expectEqual(joined("## Never\n- Guess\n", "Ask first.\n"), ["Ask first.", "## Never", "- Guess"], "join: and one without a heading gets none")
+    expectEqual(joined("Ask first.\n", "Ask first.\nThen do.\n"), ["Ask first.", "Then do."], "join: a line that's here isn't added again")
+}
+
+/// The projects folder gets another name, and a session makes the old one's notes folder again.
+private func notesRenamedRootChecks() throws {
+    let move = try MadeUpMove(), made = move.made, manager = FileManager.default
+    let shop = try made.project("work/shop")
+    try made.keep(["deploy.md": "On Fridays."], for: shop)
+    _ = try move.mover.move(move.from(shop), to: "work/shop")
+    let root = made.home + "/Projects"
+    try manager.moveItem(atPath: made.root, toPath: root)
+    try made.write("---\nname: since\ndescription: Since then\n---\nText", to: move.kept("shop/since.md"))
+    try made.write("- [since](since.md) — Since then\n", to: move.kept("shop/MEMORY.md"))
+    var mover = move.mover
+    (mover.root, mover.data) = (root, URL(fileURLWithPath: root).appendingPathComponent(made.data.lastPathComponent, isDirectory: true))
+    let now = NotesPlaces.folder("shop", in: mover.data)
+    expectEqual(mover.brokenLines(), ["shop"], "renamed: the line leads to the old folder")
+    expectEqual(mover.fixLines(), [], "renamed: it can be corrected, though a session made the old folder again")
+    expectEqual(NotesSetting.notesFolder(in: root + "/work/shop").map { NotesSetting.isSame($0, now) }, true, "renamed: it leads here")
+    expectEqual(NotesIndex.read(in: now).notes, ["deploy.md", "since.md"], "renamed: with the note that was saved there since")
+
+    // A line of someone else's isn't touched.
+    try made.write("{\"autoMemoryDirectory\": \"\(made.home)/mine/notes/shop\"}", to: settings(root + "/work/shop"))
+    try manager.createDirectory(atPath: made.home + "/mine/notes/shop", withIntermediateDirectories: true)
+    expectEqual(mover.fixLines().count, 1, "renamed: a folder that isn't Graphitree's stays the owner's choice")
 }
 
 /// What the Notes page's own buttons change in a kept project's notes.

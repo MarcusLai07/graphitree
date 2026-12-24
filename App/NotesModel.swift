@@ -15,6 +15,8 @@ final class NotesModel {
 
     /// Reads the page, after bringing over what Claude saved at the old places.
     func open(model: AppModel) async {
+        // What the owner pressed is still running, and says how it went when it's done.
+        if isWorking, readFrom == model.outDirectory { return }
         if readFrom != model.outDirectory { (look, problems) = (NotesLook(), []) }
         await run(model: model, isWorking: readFrom != model.outDirectory) { $0.bringLateNotes().problems }
     }
@@ -100,6 +102,7 @@ struct NotesPanel: View {
                     }
                 }
             },
+            give: { place, project in change { try $0.give(place, to: project) } },
             putBack: { place in change { try $0.putBack(place) } },
             removeOldCopies: { place in change { try $0.removeOldCopies(place) } },
             delete: { note, place in change { try $0.delete(note.file, from: place) } },

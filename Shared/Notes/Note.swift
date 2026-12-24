@@ -14,12 +14,16 @@ struct Note: Equatable, Sendable {
     var savedBy: String?
     let file: URL
     let changed: Date
+    /// The file from the folder the notes are in, when it's in a folder of its own there.
+    var inside: String?
+    /// What its line in the index leads to.
+    var path: String { inside ?? file.lastPathComponent }
 
     /// About the owner or how they like things done, rather than about the project.
     var isAboutYou: Bool { kind == "user" || kind == "feedback" }
 
     /// Never fails: what can't be made sense of is still listed, by its file's name.
-    static func read(_ file: URL) -> Note {
+    static func read(_ file: URL, path: String? = nil) -> Note {
         let whole = String(decoding: FileManager.default.contents(atPath: file.path) ?? Data(), as: UTF8.self)
         let (fields, text) = parts(of: whole)
         func field(_ name: String) -> String? { fields[name].flatMap { $0.isEmpty ? nil : $0 } }
@@ -30,13 +34,14 @@ struct Note: Equatable, Sendable {
             text: text.trimmingCharacters(in: .whitespacesAndNewlines),
             savedBy: field("savedBy"),
             file: file,
-            changed: (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date ?? .distantPast
+            changed: (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date ?? .distantPast,
+            inside: path
         )
     }
 
     /// Every note in a folder, the one that changed last first.
     static func all(in folder: URL) -> [Note] {
-        ClaudeNotes.files(in: folder).filter(isNote).map { read(folder.appendingPathComponent($0)) }.sorted { ($1.changed, $0.name) < ($0.changed, $1.name) }
+        ClaudeNotes.files(in: folder).filter(isNote).map { read(folder.appendingPathComponent($0), path: $0) }.sorted { ($1.changed, $0.name) < ($0.changed, $1.name) }
     }
 
     static func isNote(_ file: String) -> Bool { file.hasSuffix(".md") && file != NotesIndex.fileName }
@@ -112,7 +117,7 @@ struct NotesIndex: Equatable, Sendable {
 
     /// Adds a line for a note that has none.
     mutating func add(_ note: Note) {
-        let file = note.file.lastPathComponent
+        let file = note.path
         guard !notes.contains(file) else { return }
         func plain(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
         // A bracket in the name would end the link early.
@@ -123,15 +128,30 @@ struct NotesIndex: Equatable, Sendable {
     mutating func remove(_ file: String) { lines.removeAll { Self.note(on: $0) == file } }
 
     /// Adds another index's lines, for notes that join these. `renamed` is by the name each file had.
-    /// Headings aren't repeated, and any other line that's here already isn't either.
+    /// Any other line stays under its heading, because that can be what it means, and isn't added again
+    /// when it's there.
     mutating func join(_ other: NotesIndex, renamed: [String: String]) {
-        for line in other.lines where !line.isEmpty && !line.hasPrefix("#") {
-            if let file = Self.note(on: line) {
+        var heading: String?
+        for line in other.lines where !line.isEmpty {
+            if line.hasPrefix("#") {
+                heading = line
+            } else if let file = Self.note(on: line) {
                 let now = renamed[file] ?? file
                 if !notes.contains(now) { lines.append(line.replacingOccurrences(of: "](\(file))", with: "](\(now))").replacingOccurrences(of: "](./\(file))", with: "](\(now))")) }
-            } else if !lines.contains(line) {
-                lines.append(line)
+            } else {
+                add(line, under: heading)
             }
         }
+    }
+
+    private mutating func add(_ line: String, under heading: String?) {
+        func next(_ start: Int) -> Int { lines[start...].firstIndex { $0.hasPrefix("#") } ?? lines.count }
+        if let heading, !lines.contains(heading) {
+            lines += (lines.isEmpty || lines.last == "" ? [] : [""]) + [heading, line]
+            return
+        }
+        let start = heading.flatMap(lines.firstIndex).map { $0 + 1 } ?? 0, end = next(start)
+        guard !lines[start..<end].contains(line) else { return }
+        lines.insert(line, at: lines[start..<end].lastIndex { !$0.isEmpty }.map { $0 + 1 } ?? start)
     }
 }

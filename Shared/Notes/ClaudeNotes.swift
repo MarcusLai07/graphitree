@@ -26,6 +26,12 @@ enum ClaudeNotes {
 
         /// The notes among them.
         var notes: [String] { files.filter(Note.isNote) }
+
+        /// Whether a project other than this one is where its sessions ran, so that its notes are that one's.
+        func isAnothers(than project: String) -> Bool {
+            if case .project(let there) = place { return there != project }
+            return false
+        }
     }
 
     static func projectsFolder(home: String) -> URL { URL(fileURLWithPath: home).appendingPathComponent(".claude/projects", isDirectory: true) }

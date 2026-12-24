@@ -17,6 +17,9 @@ struct NotesPlaces: Codable, Equatable, Sendable {
         /// so that putting back undoes only that. See `settingsFolders`.
         var madeSettings: [String] = []
         var excluded: [String] = []
+        /// The notes that were changed here since they came. One that Claude saves later at the old
+        /// place is kept beside such a note, and never takes its place.
+        var edited: [String]?
         /// Set when the notes came from a backup and the repo isn't on this Mac yet. Its line is added
         /// when it is.
         var waitsForRepo: Bool?
@@ -93,12 +96,21 @@ struct NotesPlaces: Codable, Equatable, Sendable {
         return try encoder.encode(self)
     }
 
-    /// Follows a folder moved in Graphitree, with every project in it. Returns how many followed.
+    /// Follows a folder moved in Graphitree, with every project in it. Returns how many followed. Notes
+    /// of a repo that was there before and is gone keep a place of their own.
     static func followMove(from old: String, to new: String, in data: URL) throws -> Int {
         var places = load(from: data)
         let moving = places.places.filter { $0.value.project == old || $0.value.project.hasPrefix(old + "/") }
         guard !moving.isEmpty else { return 0 }
-        for (name, place) in moving { places.places[name]!.project = new + place.project.dropFirst(old.count) }
+        for (name, place) in moving {
+            let project = new + place.project.dropFirst(old.count)
+            if let gone = places.folder(of: project), moving[gone] == nil {
+                var name = project + "-old"
+                while places.folder(of: name) != nil { name += "-old" }
+                places.places[gone]!.project = name
+            }
+            places.places[name]!.project = project
+        }
         try places.save(to: data)
         return moving.count
     }

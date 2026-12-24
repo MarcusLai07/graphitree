@@ -23,6 +23,9 @@ struct NotesReading {
         root = source.rootPath
         self.home = home
         try NotesPlaces.stopIfUnreadable(in: data)
+        // Without what the owner said, nobody can tell whose notes these are.
+        try GraphPlans.stopIfUnreadable(in: data)
+        try FolderFile.stopIfUnreadable(in: data)
         record = NotesPlaces.load(from: data)
         projects = ProjectPlaces(source: source, leftOut: try LeftOut.now(for: source))
         let saved = FolderFile.load(from: data)
@@ -62,7 +65,8 @@ struct NotesReading {
 
     private func isOpen(_ project: String, to here: Standing) -> Bool {
         guard let there = standing(project), there.graph == here.graph else { return false }
-        func isShared(_ folder: String) -> Bool { purpose(folder)?.isShared == true }
+        // A folder nobody labelled can be anyone's.
+        func isShared(_ folder: String) -> Bool { purpose(folder)?.isShared != false }
         return (!isShared(there.main) || there.main == here.main) && (!isShared(there.area) || there.area == here.area)
     }
 

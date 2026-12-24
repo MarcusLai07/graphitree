@@ -122,7 +122,9 @@ struct MarkedBlock {
             var from = text.startIndex
             while let start = text.range(of: marker.start, range: from..<text.endIndex),
                   let end = text.range(of: marker.end, range: start.upperBound..<text.endIndex) {
-                found.append(start.lowerBound..<end.upperBound)
+                // When an end was deleted by hand, what's between two starts is the owner's.
+                let last = text.range(of: marker.start, options: .backwards, range: start.lowerBound..<end.lowerBound) ?? start
+                found.append(last.lowerBound..<end.upperBound)
                 from = end.upperBound
             }
         }

@@ -68,6 +68,22 @@ func rulesBlockChecks() throws {
     expectEqual((RulesBlock.refresh(files: files) { _ in RulesBlock.text(book, command: "graphitree") }).updated, [], "rules: nothing is written when nothing changed")
     expectEqual((RulesBlock.refresh(files: files) { _ in nil }).updated, [claude], "rules: with the last rule gone, the block goes too")
     expectEqual(text(claude), "# Mine\n", "rules: leaving what was there")
+    // Its end was deleted by hand, so what's under it is the owner's, whatever is added after.
+    let cut = "# Mine\n" + RulesBlock.startMarker + "\nOld.\n\nMy own words.\n\n"
+    try cut.write(toFile: claude, atomically: true, encoding: .utf8)
+    try RulesBlock.applying(block, to: cut).write(toFile: claude, atomically: true, encoding: .utf8)
+    _ = RulesBlock.refresh(files: [claude]) { _ in RulesBlock.text(book, command: "graphitree") }
+    check(text(claude)?.contains("My own words.") == true && text(claude)?.contains("- Don't guess.") == true, "rules: with an end that's missing, the owner's words stay")
+    try "# Mine\n".write(toFile: claude, atomically: true, encoding: .utf8)
+
+    // One file for two tools, through a link.
+    let person = folder.appendingPathComponent("person").path
+    for name in [".claude", ".gemini"] { try FileManager.default.createDirectory(atPath: person + "/" + name, withIntermediateDirectories: true) }
+    try "# Both\n".write(toFile: person + "/.claude/CLAUDE.md", atomically: true, encoding: .utf8)
+    try FileManager.default.createSymbolicLink(atPath: person + "/.gemini/GEMINI.md", withDestinationPath: person + "/.claude/CLAUDE.md")
+    let shared = RulesBlock.texts(for: [person + "/.claude/CLAUDE.md", person + "/.gemini/GEMINI.md"], book, command: "graphitree", hasNotes: true, home: person)
+    check(Set(shared.values).count == 1 && shared.values.first?.contains("graphitree notes") == true, "rules: a file two tools share has one text, for the one that has to be told")
+
     let damaged = folder.appendingPathComponent("damaged.md").path
     FileManager.default.createFile(atPath: damaged, contents: Data(block.utf8) + Data([0xff, 0xfe]))
     let unread = FileManager.default.contents(atPath: damaged)

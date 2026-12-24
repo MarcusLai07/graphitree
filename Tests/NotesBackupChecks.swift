@@ -72,6 +72,8 @@ func notesBackupChecks() throws {
     check(left.contains { $0.hasPrefix("garden/key.md") && $0.contains("key or password") } && left.contains { $0.hasPrefix("garden/other.md") && $0.contains("another graph") } && left.contains { $0.hasPrefix("garden/bare.md") } && left.contains { $0.hasPrefix("garden/link.md") } && left.contains { $0.hasPrefix("garden/photo.png") }, "notes backup: each is named, with why: \(left)")
     expectEqual(text(careful, "notes/garden/MEMORY.md"), "# Garden\n- [garden-deploy](garden-deploy.md) — on Sundays\n", "notes backup: the list has only the lines of what's in it")
     check(!whole(careful).contains(key) && !whole(careful).contains("work/shop") && !left.joined().contains(key), "notes backup: nothing of those is anywhere in it")
+    try made.write("1. [key](key.md) the title of it\n| [other](other.md) | its title |\n- [plain](plain.md), and see [bare](bare.md)\n- [roses](roses.md) after [[other]]\n- [garden-deploy](garden-deploy.md)\n", to: garden.appendingPathComponent(NotesIndex.fileName))
+    expectEqual(text(try bundle("h"), "notes/garden/MEMORY.md"), "- [garden-deploy](garden-deploy.md)\n", "notes backup: no line that leads to one left out goes in, whatever its shape")
     for file in ["key.md", "other.md", "bare.md", "link.md", "photo.png"] { try FileManager.default.removeItem(at: garden.appendingPathComponent(file)) }
 
     // MARK: Whose
@@ -89,6 +91,15 @@ func notesBackupChecks() throws {
     try FolderFile.save(map, to: made.data)
     let strayed = try bundle("h")
     check(!strayed.files.keys.contains { $0.contains("till") } && strayed.notesLeftOut.contains { $0.contains("work/till") }, "notes backup: a project of a work folder that you put at home keeps its notes here, and it says so")
+    try set([:])
+    try check(bundle("h").notesLeftOut.contains { $0.contains("work/till") }, "notes backup: also with nothing ticked, because no tick is offered for it")
+    try kept.label([("jobs", .client), ("home", .personal)])
+    var bare = FolderFile.load(from: made.data)!
+    bare.placement["work/till"] = .area("home")
+    try FolderFile.save(bare, to: made.data)
+    try set(["h": ["home"]])
+    let unlabelled = try bundle("h")
+    check(!unlabelled.files.keys.contains { $0.contains("till") } && unlabelled.notesLeftOut.contains { $0.contains("work has no label") }, "notes backup: nor from a folder without a label, which can be anyone's: \(unlabelled.notesLeftOut)")
     map.placement["work/till"] = nil
     map.placement["home/blog"] = .area("work")
     try FolderFile.save(map, to: made.data)
@@ -100,6 +111,15 @@ func notesBackupChecks() throws {
     let owners = DecisionOwners(arrangement: BackupJob.arrangement(outDirectory: made.data), map: map, plans: GraphPlans.load(from: made.data))
     expectEqual(NotesBackup.folders(for: GraphPlans.load(from: made.data)![0], owners: owners, data: made.data).map { "\($0.id) \($0.title) \($0.count)" }, ["home home 5", "/general General 1"], "notes backup: a backup offers its own folders with notes, and the general ones")
     expectEqual(NotesBackup.folders(for: GraphPlans.load(from: made.data)![1], owners: owners, data: made.data).map(\.id), ["jobs", "work", "/general"], "notes backup: each its own")
+
+    // Notes that went missing aren't no notes, because that would take them out of a good backup.
+    let blog = kept.folder("home/blog"), aside = made.base.appendingPathComponent("blog")
+    try FileManager.default.moveItem(at: blog, to: aside)
+    check((try? bundle("h")) == nil && (try? bundle("w")) != nil, "notes backup: a folder that has gone stops the backup it was in")
+    try FileManager.default.moveItem(at: aside, to: blog)
+    try FileManager.default.moveItem(at: record, to: parked)
+    check((try? bundle("h")) == nil && (try? bundle("w")) != nil, "notes backup: and so does a record that has")
+    try FileManager.default.moveItem(at: parked, to: record)
 
     // A record that can't be read stops a backup that should have notes, and no other.
     try FileManager.default.moveItem(at: record, to: parked)
@@ -158,6 +178,24 @@ private func notesTickChecks() throws {
     arrangement.merge()
     expectEqual(arrangement.graphs.map(\.backup.notesFrom), [[]], "notes tick: when two graphs become one, all are off")
 
+    // By dragging in Arrange, which has no button of its own for it.
+    try GraphPlans.save(plans(["h": ["home", NotesBackup.general], "l": ["lab"], "w": ["work"]], ["h": ["home"], "l": ["lab"], "w": ["work", "jobs"]]), to: data)
+    var both = FolderFile.load(from: data)!
+    both.folders.append(FolderLabel(path: "lab", purpose: .personal, name: "Lab"))
+    try FolderFile.save(both, to: data)
+    for (folders, expected) in [(["lab"], ["h": [], "w": ["work"]]), (["work", "jobs"], ["h": []])] as [([String], [String: [String]])] {
+        let before = BackupJob.arrangement(outDirectory: data)
+        var dragged = before
+        for folder in folders { dragged.moveArea(folder, to: .graph("h")) }
+        try GraphPlans.change(in: data) { GraphPlans.saving(dragged.graphs, shown: before.graphs, saved: $0) }
+        expectEqual(ticks(), expected, "notes tick: a graph that took in all of another has none left")
+        try GraphPlans.change(in: data) { ($0 ?? []).map { var graph = $0; if graph.id == "h" { graph.backup.notesFrom = ["home"] }; return graph } }
+    }
+    // One whose folders aren't on this Mac isn't shown, and can have the tick too.
+    let hidden = plans(["w": ["work", NotesBackup.general]])
+    let shown = [GraphPlan(id: "h", name: "h", areaIDs: ["home"], backup: BackupPlan(destination: .local, notesFrom: [NotesBackup.general]), isHome: true)]
+    expectEqual(GraphPlans.updating(hidden, with: shown).map(\.backup.notesFrom), [[NotesBackup.general], ["work"]], "notes tick: the general notes leave a backup that isn't shown when another gets them")
+
     try GraphPlans.save([GraphPlan(id: "one", name: "One", areaIDs: ["home", "work", "jobs"], backup: BackupPlan(destination: .local, notesFrom: ["home", "work"]), isHome: true)], to: data)
     let opened = BackupJob.arrangement(outDirectory: data)
     var split = opened
@@ -197,6 +235,10 @@ private func notesRoundTripChecks() throws {
         return try BackupRestore.decisions(from: folder, index: { throw PlaybookError(message: "Only an old backup needs it.") }())
     }
     expectEqual(try backUp(), [], "notes round trip: both graphs back up")
+    try made.write("As work/shop has it.", to: kept.folder("home/garden").appendingPathComponent("same.md"))
+    let said = try BackupJob.run(outDirectory: made.data, options: .init(), store: store, confirmed: [:]).map(\.message)
+    check(said[0].contains("1 note stays on this Mac") && !said[1].contains("stay"), "notes round trip: without the page, it still says that one was left out: \(said)")
+    try FileManager.default.removeItem(at: kept.folder("home/garden").appendingPathComponent("same.md"))
     expectEqual(try fetched(0).notes.map(\.project), ["home/blog", "home/garden"], "notes round trip: home's has its notes")
     expectEqual(try fetched(1).notes, [], "notes round trip: work's has none")
     try made.write("---\nname: roses\ndescription: Cut in March\n---\nHard.", to: kept.folder("home/garden").appendingPathComponent("roses.md"))
@@ -211,7 +253,7 @@ private func notesRoundTripChecks() throws {
 }
 
 /// For made-up arrangements: a note is in a backup exactly when its project's place is in that graph and
-/// ticked there, and never when it's a work or client folder's project that was put somewhere else.
+/// ticked there, and never when it was put somewhere else from a work or client folder, or one without a label.
 private func notesBackupRandomChecks() throws {
     let made = try MadeUpNotes(), mains = ["work", "jobs", "home", "side"], projects = mains.flatMap { ["\($0)/a", "\($0)/b"] }
     for project in projects { try made.project(project) }
@@ -236,7 +278,7 @@ private func notesBackupRandomChecks() throws {
             let expected = projects.filter { project in
                 let main = ProjectPlaces.mainFolder(of: project), place = said.put[project] ?? said.left[project] ?? main
                 guard said.purpose[place] != nil, ticked.contains(place) else { return false }
-                if said.purpose[main]?.isShared == true, place != main { return false }
+                if said.purpose[main]?.isShared != false, place != main { return false }
                 return said.plans.count < 2 || said.graph[place].map { "g\($0)" } == plan.id
             } + (ticked.contains(NotesBackup.general) ? [""] : [])
             let held = try NotesBackup.files(for: saved[index], owners: owners, data: made.data)
@@ -254,10 +296,11 @@ private func notesBackupRandomChecks() throws {
 /// only the project's name.
 private func notesNameChecks() throws {
     let kept = try KeptNotes(), made = kept.made
-    for project in ["work/stock-api", "work/OrderKit", "work/site-kit", "home/site-kit", "jobs/blue-door"] { try made.project(project) }
+    for project in ["work/stock-api", "work/OrderKit", "work/site-kit", "home/site-kit", "jobs/blue-door", "jobs/Café-Noir", "jobs/PineTree", "northwind/portal"] { try made.project(project) }
+    try kept.label([("work", .work), ("jobs", .client), ("home", .personal), ("northwind", .client)])
     // One that isn't on this Mac any more, and is only known by its notes.
     try kept.keep("work/old-till", [("gone", "A repo that's gone", "Its own words.")])
-    try GraphPlans.save([GraphPlan(id: "h", name: "Home", areaIDs: ["home"], backup: BackupPlan(destination: .local, notesFrom: ["home"]), isHome: true), GraphPlan(id: "w", name: "Work", areaIDs: ["work", "jobs"])], to: made.data)
+    try GraphPlans.save([GraphPlan(id: "h", name: "Home", areaIDs: ["home"], backup: BackupPlan(destination: .local, notesFrom: ["home"]), isHome: true), GraphPlan(id: "w", name: "Work", areaIDs: ["work", "jobs", "northwind"])], to: made.data)
     let texts: [(text: String, isIn: Bool)] = [
         ("Go to the shop, then the till, and home.", true), ("The site-kit here is mine.", true), ("Runs on Node 22, see src/work/queue.ts and app/jobs/mail.rb.", true),
         ("A shopkeeper and a tillage.", true), ("Look in ~/Code/home/garden.", true),
@@ -265,14 +308,16 @@ private func notesNameChecks() throws {
         ("From ~/.claude/projects/\(ClaudeNotes.folderName(for: "/Users/ann/Code/work/shop"))/memory.", false),
         ("Everything in work/ does.", false), ("ls ~/Code/work", false), ("The folder ~/Code/jobs.", false),
         ("Copied from stock-api.", false), ("git@github.com:someone/stock-api.git", false), ("OrderKit has it.", false), ("As old-till had.", false),
-        ("Acme wants it on Friday.", false), ("The Blue Door's logo.", false), ("work/site-kit has the other one.", false),
+        ("Acme wants it on Friday.", false), ("The Blue Door's logo.", false), ("Branch acme-checkout.", false), ("https://acme-staging.example.com", false), ("select * from acme_orders", false),
+        ("AcmeCorp pays late.", false), ("orders_acme", false), ("toAcmeOrder()", false), ("Northwind wants a report.", false), ("Caf\u{E9} Noir's menu.", false), ("Cafe\u{301}-Noir", false), ("The pine-tree logo.", false),
+        ("The pacme and the acmes.", true), ("Two cron jobs.", true), ("work/site-kit has the other one.", false),
     ]
     let folder = kept.folder("home/garden")
     for (number, text) in texts.enumerated() { try made.write(text.text, to: folder.appendingPathComponent("n\(number).md")) }
     let held = try BackupContents.build(graphID: "h", arrangement: BackupJob.arrangement(outDirectory: made.data), outDirectory: made.data)
     let wrong = texts.enumerated().filter { (held.files["notes/garden/n\($0).md"] != nil) != $1.isIn }.map(\.element.text)
     expectEqual(wrong, [], "notes backup: a note that names another graph's project stays, however it's written, and an ordinary word doesn't count")
-    try kept.graphs([("one", ["home", "work", "jobs"])])
+    try kept.graphs([("one", ["home", "work", "jobs", "northwind"])])
     try GraphPlans.change(in: made.data) { ($0 ?? []).map { var graph = $0; graph.backup = BackupPlan(destination: .local, notesFrom: ["home"]); return graph } }
     let one = try BackupContents.build(graphID: "one", arrangement: BackupJob.arrangement(outDirectory: made.data), outDirectory: made.data)
     check(one.notesLeftOut.isEmpty && !one.files.keys.contains { $0.contains("notes/shop") }, "notes backup: with one graph no name is another's, and only what's ticked goes in: \(one.notesLeftOut)")
@@ -368,6 +413,13 @@ private func notesRestoreChecks() throws {
     func record(_ places: [String: String]) throws -> String { String(decoding: try NotesPlaces(places: places.mapValues { .init(project: $0) }).encoded(), as: UTF8.self) }
     let sly = try fetched(["notes/places.json": record(["garden": "../../elsewhere", "..": "home/up", "blog": "/etc", "general": "home/.hidden/x"])])
     check(sly.notes.isEmpty && sly.lost.count == 4, "notes restore: a record that leads out of its folder or yours is refused: \(sly.lost)")
+    // Folders that are here and aren't projects.
+    let plain = try MadeUpNotes()
+    try plain.project("home/garden")
+    try FileManager.default.createDirectory(atPath: plain.root + "/home/garden/src", withIntermediateDirectories: true)
+    try FolderFile.save(FolderMap(folders: [FolderLabel(path: "home", purpose: .personal, holdsProjects: true)]), to: plain.data)
+    let wide = try restore([fetched(["notes/places.json": record(["garden": "home", "blog": "home/garden/src", "general": plain.data.lastPathComponent])])], plain)
+    check(wide.lost.count == 3 && ["home", "home/garden/src", plain.data.lastPathComponent].allSatisfy { !FileManager.default.fileExists(atPath: plain.root + "/" + $0 + "/.claude") }, "notes restore: a folder that isn't a project gets no settings file: \(wide.lost)")
     let folder = index.appendingPathComponent("links", isDirectory: true)
     for (file, data) in bundle.files { try from.made.write(String(decoding: data, as: UTF8.self), to: folder.appendingPathComponent(file)) }
     try Data([0xff, 0xfe]).write(to: folder.appendingPathComponent("notes/garden/garden-deploy.md"))

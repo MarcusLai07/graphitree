@@ -134,6 +134,12 @@ func notesReadChecks() throws {
     check(server.call("get_notes", [:]).0.contains("till-deploy"), "read: the MCP tool lists them")
     check(server.call("get_notes", ["words": "deploy"]).0.contains("The till's own words."), "read: finds them")
     check(server.call("get_notes", ["words": "deploy", "everywhere": true]).0.contains("crash-after-deploy"), "read: and looks across")
+    for file in [GraphPlans.fileName, FolderFile.fileName] {
+        let url = made.data.appendingPathComponent(file), was = try Data(contentsOf: url)
+        try "{".write(to: url, atomically: true, encoding: .utf8)
+        check(server.call("get_notes", ["everywhere": true]).1, "read: with \(file) damaged, nobody can say whose they are")
+        try was.write(to: url)
+    }
     try "{".write(to: NotesPlaces.url(made.data), atomically: true, encoding: .utf8)
     check(server.call("get_notes", [:]).1, "read: a record that can't be read is an error, not no notes")
     try notesInAnswersChecks()
@@ -200,12 +206,13 @@ private func notesVisibleRandomChecks() throws {
             let (from, to) = (put[other] ?? main(other), put[here] ?? main(here))
             guard isKnown(here), isKnown(other), plans.count < 2 || graph[from] == graph[to] else { return false }
             if purpose[from]!.isShared, from != to { return false }
-            return !(purpose[main(other)]?.isShared ?? false) || main(other) == main(here)
+            // A folder nobody labelled can be anyone's.
+            return !(purpose[main(other)]?.isShared ?? true) || main(other) == main(here)
         }
         for here in projects {
             // In a folder nobody labelled there are no projects to tell apart.
-            let own = purpose[main(here)] == nil ? [] : record.folder(of: here).map { [$0] } ?? []
-            let expected = Set(own + projects.filter { $0 != here && maySee($0, from: here) }.compactMap(record.folder(of:)))
+            let isLabelled = purpose[main(here)] != nil, own = isLabelled ? record.folder(of: here).map { [$0] } ?? [] : []
+            let expected = Set(own + projects.filter { isLabelled && $0 != here && maySee($0, from: here) }.compactMap(record.folder(of:)))
             let all = reading.visible(at: made.root + "/" + here, all: true)
             seen += expected.count - own.count
             hidden += record.places.count - expected.count
@@ -308,7 +315,7 @@ struct MadeUpSay {
             graph[folder] = Int(dice.next() % UInt64(plans.count))
             plans[graph[folder]!].areaIDs.append(folder)
         }
-        for project in projects where dice.chance(20) && purpose[ProjectPlaces.mainFolder(of: project)] != nil {
+        for project in projects where dice.chance(20) {
             let target = dice.pick(purpose.keys.sorted())
             if dice.chance(25) { left[project] = target } else { put[project] = target }
             map.placement[project] = left[project] == nil ? .area(target) : .leftOut(reason: "Old", from: target)

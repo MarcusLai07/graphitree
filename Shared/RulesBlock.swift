@@ -20,11 +20,12 @@ enum RulesBlock {
     }
 
     /// The block for each tool's file, less the ones with nothing to say. Once some notes are kept in
-    /// Graphitree, every tool but Claude Code is told about them.
+    /// Graphitree, every tool but Claude Code is told about them. Two tools can share one file through a link.
     static func texts(for files: [String], _ playbook: Playbook, command: String?, hasNotes: Bool, home: String) -> [String: String] {
         let claude = AICatalog.codingTools.first { $0.id == "claude-code" }?.instructionsFile(home: home)
+        let told = Set(files.filter { $0 != claude }.map(FolderMoves.realPath))
         return Dictionary(files.compactMap { file in
-            text(playbook, command: command, usesNotes: hasNotes && file != claude).map { (file, $0) }
+            text(playbook, command: command, usesNotes: hasNotes && told.contains(FolderMoves.realPath(file))).map { (file, $0) }
         }) { first, _ in first }
     }
 

@@ -22,7 +22,7 @@ struct NotesLook: Sendable {
         }
         let folders = ClaudeNotes.folders(root: root, home: mover.home, map: map, moves: FolderMoves.load(from: data))
         return NotesLook(
-            rows: NotesPage.rows(places: places, folders: folders, data: data, problem: problem),
+            rows: NotesPage.rows(places: places, folders: folders, data: data, elsewhere: mover.elsewhere(), problem: problem),
             notes: Dictionary(uniqueKeysWithValues: places.places.keys.map { ($0, Note.all(in: NotesPlaces.folder($0, in: data))) }),
             projects: ProjectPlaces.every(root: root, map: map).filter { WorkflowServing.mainCheckout(of: root + "/" + $0) == nil }.sorted(),
             brokenLines: broken,

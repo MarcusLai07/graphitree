@@ -617,13 +617,15 @@ struct DecisionOwners {
     // MARK: Notes
 
     /// The main folder or area whose tick a project's notes go by in a graph's backup. Nil when the
-    /// project isn't in that graph, or nobody has labelled its folder. It's a stray when it's in a work
-    /// or client folder and was put somewhere else: its notes can still be the job's or the client's.
+    /// project isn't in that graph, or nobody has labelled its folder. It's a stray when it was put there from
+    /// a work or client folder, or one without a label: its notes can still be the job's or the client's.
     func notesPlace(of project: String, in graph: String) -> (folder: String, isStray: Bool)? {
         let main = ProjectPlaces.mainFolder(of: project), place = map?.placement[project], folder = place?.areaID ?? place?.leftOutFrom ?? main
         guard !project.isEmpty, purpose(of: folder) != nil, !isSplit || self.graph(ofProject: project) == graph else { return nil }
-        return (folder, folder != main && purpose(of: main)?.isShared == true)
+        return (folder, folder != main && purpose(of: main)?.isShared != false)
     }
+
+    func isLabelled(_ folder: String) -> Bool { purpose(of: folder) != nil }
 
     func folderName(_ folder: String) -> String { map?.arrangedAreas.first { $0.id == folder }?.name ?? folder }
 
@@ -640,13 +642,21 @@ struct DecisionOwners {
         let known = names.values.reduce(into: Set(also.filter { !$0.isEmpty })) { $0.formUnion($1) }
         let own = known.filter { self.graph(ofProject: $0) == graph }, ownNames = Set(own.map { last($0).lowercased() })
         let root = (projectsRoot as NSString).lastPathComponent
-        var parts: [String] = []
-        for name in known.subtracting(own).sorted() {
+        func isClients(_ folder: String?) -> Bool { folder.flatMap(purpose).map { $0.isShared && $0.id != FolderPurpose.work.id } ?? false }
+        var parts: [String] = [], clients: [String] = []
+        /// A client's name counts in every way it's written, also at the start of a longer one: `acme_orders`, `AcmeCorp`.
+        func addClient(_ name: String) {
+            let words = name.replacingOccurrences(of: "(?<=[a-z0-9])(?=[A-Z])", with: "-", options: .regularExpression).split { "-_. ".contains($0) }
+            clients.append(words.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[-_. ]?"))
+        }
+        for name in known.subtracting(own).map(\.precomposedStringWithCanonicalMapping).sorted() {
             let plain = NSRegularExpression.escapedPattern(for: name), isMain = !name.contains("/")
             if isMain {
                 // An ordinary word until a slash follows it, or the projects folder comes before it.
                 parts.append("(?<![/.-])\(plain)/")
                 if !root.isEmpty { parts.append("\(NSRegularExpression.escapedPattern(for: root))/\(plain)(?![\\w-])") }
+                // It can be the client itself.
+                if isClients(name), !Self.wordsForClients.contains(name.lowercased()) { addClient(name) }
             } else {
                 // Also as Claude Code writes a path in its own folder's name.
                 parts += ["\(plain)(?![\\w-])", "\(NSRegularExpression.escapedPattern(for: ClaudeNotes.folderName(for: name)))(?!\\w)"]
@@ -654,13 +664,20 @@ struct DecisionOwners {
             let word = last(name)
             guard !groups.contains(name), !ownNames.contains(word.lowercased()) else { continue }
             // `shop` is a word like any other. `shop-portal` isn't, and any name can be a client's.
-            let isClient = [ProjectPlaces.mainFolder(of: name), map?.placement[name]?.areaID].contains { $0.flatMap(purpose) == .client }
-            if isClient || word.contains(where: { !$0.isLetter }) || word.dropFirst().contains(where: \.isUppercase) {
-                parts.append(NSRegularExpression.escapedPattern(for: word).replacingOccurrences(of: "[-_ ]", with: isClient ? "[-_ ]?" : "$0", options: .regularExpression) + "(?![\\w-])")
+            if isClients(ProjectPlaces.mainFolder(of: name)) || isClients(map?.placement[name]?.areaID) {
+                addClient(word)
+            } else if word.contains(where: { !$0.isLetter }) || word.dropFirst().contains(where: \.isUppercase) {
+                parts.append(NSRegularExpression.escapedPattern(for: word) + "(?![\\w-])")
             }
         }
-        return parts.isEmpty ? nil : try? NSRegularExpression(pattern: "(?<![\\w])(?:\(parts.joined(separator: "|")))", options: .caseInsensitive)
+        var patterns: [String] = []
+        if !parts.isEmpty { patterns.append("(?<!\\w)(?:\(parts.joined(separator: "|")))") }
+        if !clients.isEmpty { patterns.append("(?:(?<![\\p{L}\\d])|(?-i:(?<=\\p{Ll})(?=\\p{Lu})))(?:\(clients.joined(separator: "|")))(?-i:(?!\\p{Ll}))") }
+        return patterns.isEmpty ? nil : try? NSRegularExpression(pattern: patterns.joined(separator: "|"), options: .caseInsensitive)
     }
+
+    /// What a main folder for clients is called when it isn't one client's name.
+    private static let wordsForClients: Set<String> = ["client", "clients", "customer", "customers", "job", "jobs", "gigs", "work", "project", "projects", "contract", "contracts", "freelance", "freelancing", "consulting", "agency", "external", "shared", "team", "other"]
 
     /// Whether a note names a project or a main folder of another graph, as "Duplicate of work/shop" does.
     private func givesAway(_ note: String, from graph: String) -> Bool {
@@ -717,9 +734,10 @@ extension GraphPlans {
     /// graph though nobody has put it there.
     static func updating(_ saved: [GraphPlan]?, with shown: [GraphPlan]) -> [GraphPlan] {
         guard let saved, !saved.isEmpty else { return shown }
+        let ticked = Set(shown.flatMap(\.backup.notesFrom))
         return ownTicks(saved.map { old in
             var new = old
-            if let backup = shown.first(where: { $0.id == old.id })?.backup { new.backup = backup }
+            if let backup = shown.first(where: { $0.id == old.id })?.backup { new.backup = backup } else { new.backup.notesFrom.removeAll(where: ticked.contains) }
             return new
         } + shown.filter { new in !saved.contains { $0.id == new.id } })
     }
@@ -787,6 +805,11 @@ extension GraphPlans {
             if keepsHome { result[index].isHome = result[index].id == home(saved) }
             guard result.count > 1, result[index].name == defaultName, let old = saved.first(where: { $0.id == result[index].id }) else { continue }
             result[index].name = old.name
+        }
+        // Two graphs that became one hold more than what was ticked for, and what named the other one's
+        // projects would go in.
+        for old in saved where result.first(where: { $0.id == old.id })?.areaIDs.isEmpty != false {
+            for index in result.indices where !Set(result[index].areaIDs).isDisjoint(with: old.areaIDs) { result[index].backup.notesFrom = [] }
         }
         return ownTicks(uniquelyNamed(saved.compactMap { old in result.first { $0.id == old.id } } + result.filter { new in !saved.contains { $0.id == new.id } }))
     }
@@ -1142,6 +1165,9 @@ enum BackupMessages {
     static func defaultMessage(graph: GraphPlan, decisions: Int, now: Date = .now) -> String {
         "Back up \(graph.name): \(counted(decisions, "decision")), \(now.formatted(date: .abbreviated, time: .omitted))"
     }
+
+    /// "2 notes stay on this Mac".
+    static func notesLeftOut(_ count: Int) -> String { "\(counted(count, "note")) \(count == 1 ? "stays" : "stay") on this Mac: Back Up says why" }
 
     /// "1 decision is in no backup".
     static func untold(_ count: Int) -> String { "\(counted(count, "decision")) \(count == 1 ? "is" : "are") in no backup" }

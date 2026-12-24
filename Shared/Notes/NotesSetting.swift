@@ -50,40 +50,48 @@ enum NotesSetting {
         if manager.fileExists(atPath: file(folder).path), (try? Data(contentsOf: file(folder))).flatMap(settings) == nil {
             return "\(shown(folder)) can't be read as settings (plain JSON, without comments), so it wasn't changed."
         }
-        let url = URL(fileURLWithPath: folder)
-        guard GitExclude.isInGit(url) else { return nil }
-        guard let tracked = try? GitExclude.git(["ls-files", "--", ":(icase,literal)" + local, ":(icase,literal)" + inside(folder)], in: url) else {
-            return "git can't say whether it tracks \(shown(folder)), so it wasn't changed."
+        let real = inGit(folder)
+        for (place, name) in real.folder == folder ? [real] : [real, (folder, local)] {
+            let url = URL(fileURLWithPath: place)
+            guard GitExclude.isInGit(url) else { continue }
+            guard let tracked = try? GitExclude.git(["ls-files", "--", ":(icase,literal)" + name], in: url) else {
+                return "git can't say whether it tracks \(shown(folder)), so it wasn't changed."
+            }
+            if !tracked.isEmpty { return "git tracks \(shown(folder)), so it wasn't changed." }
         }
-        return tracked.isEmpty ? nil : "git tracks \(shown(folder)), so it wasn't changed."
+        return nil
     }
 
-    /// The file's path from its folder once any link is followed, which is what git goes by.
-    private static func inside(_ folder: String) -> String {
-        let path = file(folder).path
-        let real = manager.fileExists(atPath: path) ? FolderMoves.realPath(path) : FolderMoves.realPath(folder + "/.claude") + "/settings.local.json"
-        let base = FolderMoves.realPath(folder) + "/"
-        return real.hasPrefix(base) ? String(real.dropFirst(base.count)) : local
+    /// Where git sees the file: its name in the folder it's really in. A link can lead to another repo,
+    /// such as the one someone keeps their settings files in.
+    private static func inGit(_ folder: String) -> (folder: String, name: String) {
+        let path = file(folder).path, parent = folder + "/.claude"
+        guard manager.fileExists(atPath: parent) else { return (folder, local) }
+        let real = manager.fileExists(atPath: path) ? FolderMoves.realPath(path) : FolderMoves.realPath(parent) + "/settings.local.json"
+        guard real != FolderMoves.realPath(folder) + "/" + local else { return (folder, local) }
+        return ((real as NSString).deletingLastPathComponent, (real as NSString).lastPathComponent)
     }
 
     static func add(_ notes: URL, to folder: String, copies: URL, now: Date) throws -> (madeFile: Bool, excluded: Bool) {
         if let problem = problem(in: folder, for: notes) { throw PlaybookError(message: problem) }
-        let isNew = !manager.fileExists(atPath: file(folder).path), old = read(folder)
-        guard let before = settings(old), before[key] == nil else { return (false, false) }
-        let new = isNew ? Data("{\n  \(entry(notes.path))\n}\n".utf8) : inserting(notes.path, into: old)
-        let after = NSMutableDictionary(dictionary: before)
-        after[key] = notes.path
-        guard settings(new) == after else { throw PlaybookError(message: "The line couldn't be added to \(shown(folder)) without changing something else, so it wasn't changed.") }
-        // Git is told first, so it never sees the file.
+        guard settings(read(folder))?[key] == nil else { return (false, false) }
+        // Git is told first, so it never sees the file. That takes a moment, and Claude writes the file
+        // too, so it's read after.
         let excluded = try exclude(folder)
         do {
+            let isNew = !manager.fileExists(atPath: file(folder).path), old = read(folder)
+            let new = isNew ? Data("{\n  \(entry(notes.path))\n}\n".utf8) : inserting(notes.path, into: old)
+            let after = NSMutableDictionary(dictionary: settings(old) ?? [:])
+            guard after[key] == nil else { throw PlaybookError(message: "\(shown(folder)) was changed just now. Try again.") }
+            after[key] = notes.path
+            guard settings(new) == after else { throw PlaybookError(message: "The line couldn't be added to \(shown(folder)) without changing something else, so it wasn't changed.") }
             try keepCopy(of: folder, in: copies, now: now)
             try AgentSetup.write(new, to: file(folder).path)
+            return (isNew, excluded)
         } catch {
             if excluded { try? include(folder) }
             throw error
         }
-        return (isNew, excluded)
     }
 
     static func remove(from folder: String, madeFile: Bool, excluded: Bool, copies: URL, now: Date) throws {
@@ -101,7 +109,8 @@ enum NotesSetting {
                 if isGone { try manager.removeItem(at: file(folder)) } else { try AgentSetup.write(new, to: file(folder).path) }
             }
         }
-        if excluded { try include(folder) }
+        // One that Graphitree made and that has other settings by now would show up in git.
+        if excluded, !(madeFile && manager.fileExists(atPath: file(folder).path)) { try include(folder) }
     }
 
     // MARK: The line
@@ -161,17 +170,19 @@ enum NotesSetting {
     // MARK: Git
 
     private static func excludedLines(_ folder: String) throws -> String {
-        header + "\n" + (try GitExclude.line(for: inside(folder), in: URL(fileURLWithPath: folder))) + "\n"
+        let place = inGit(folder)
+        return header + "\n" + (try GitExclude.line(for: place.name, in: URL(fileURLWithPath: place.folder))) + "\n"
     }
 
     /// Hides the file from git where git would see it, and says whether it had to.
     private static func exclude(_ folder: String) throws -> Bool {
-        guard GitExclude.isInGit(URL(fileURLWithPath: folder)) else { return false }
+        let place = inGit(folder)
+        guard GitExclude.isInGit(URL(fileURLWithPath: place.folder)) else { return false }
         // 0 is ignored already and 1 isn't. Anything else is git not working here.
-        let status = try ProcessRunner.run("/usr/bin/git", ["-C", folder, "check-ignore", "-q", inside(folder)], timeout: 20).status
+        let status = try ProcessRunner.run("/usr/bin/git", ["-C", place.folder, "check-ignore", "-q", place.name], timeout: 20).status
         guard status != 0 else { return false }
         guard status == 1 else { throw PlaybookError(message: "git can't say whether it ignores \(shown(folder)), so it wasn't changed.") }
-        let list = try WorkflowServing.excludeURL(repo: folder)
+        let list = try WorkflowServing.excludeURL(repo: place.folder)
         var text = try GitExclude.text(list)
         if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
         try AgentSetup.write(text + excludedLines(folder), to: list.path)
@@ -179,7 +190,7 @@ enum NotesSetting {
     }
 
     private static func include(_ folder: String) throws {
-        let list = try WorkflowServing.excludeURL(repo: folder)
+        let list = try WorkflowServing.excludeURL(repo: inGit(folder).folder)
         let text = try GitExclude.text(list)
         try AgentSetup.write(text.replacingOccurrences(of: excludedLines(folder), with: ""), to: list.path)
     }

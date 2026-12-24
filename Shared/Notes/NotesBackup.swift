@@ -49,28 +49,39 @@ enum NotesBackup {
 
     /// The files for a graph's backup by their path in it, and what was left out of the ticked folders, in words.
     static func files(for graph: GraphPlan, owners: DecisionOwners, data: URL) throws -> (files: [String: Data], leftOut: [String]) {
-        let ticked = Set(graph.backup.notesFrom)
-        guard !ticked.isEmpty else { return ([:], []) }
-        // One that can't be read never counts as empty, because that would go over a good backup.
+        let ticked = Set(graph.backup.notesFrom), places = NotesPlaces.load(from: data).places
+        // No tick is offered for these, so they're named whatever is ticked.
+        let strays = places.values.map(\.project).sorted().compactMap { project -> String? in
+            guard let place = owners.notesPlace(of: project, in: graph.id), place.isStray else { return nil }
+            let main = ProjectPlaces.mainFolder(of: project)
+            return "\(project): \(owners.isLabelled(main) ? "it's in \(main)" : "\(main) has no label"), so its notes stay on this Mac, though you put it in \(owners.folderName(place.folder))"
+        }
+        guard !ticked.isEmpty else { return ([:], strays) }
+        // What can't be read or isn't there never counts as empty, because that would go over a good backup.
         try NotesPlaces.stopIfUnreadable(in: data)
-        let places = NotesPlaces.load(from: data).places
+        if !manager.fileExists(atPath: NotesPlaces.url(data).path), !ClaudeNotes.files(in: NotesPlaces.folder(in: data)).isEmpty {
+            throw PlaybookError(message: "\(NotesPlaces.folderName)/\(NotesPlaces.fileName) isn't there, so nobody can tell whose notes are whose, and nothing was backed up. The last backup stays as it is.")
+        }
         let others = owners.namesOfOthers(than: graph.id, also: places.values.map(\.project))
-        var files: [String: Data] = [:], leftOut: [String] = [], own = NotesPlaces()
+        var files: [String: Data] = [:], leftOut = strays, own = NotesPlaces()
 
         for (name, place) in places.sorted(by: { $0.key < $1.key }) {
-            if let found = owners.notesPlace(of: place.project, in: graph.id), found.isStray, ticked.contains(found.folder) {
-                leftOut.append("\(place.project): it's in \(ProjectPlaces.mainFolder(of: place.project)), so its notes stay on this Mac, though you put it in \(owners.folderName(found.folder))")
-            }
             guard let tick = tick(for: place.project, in: graph.id, owners), ticked.contains(tick) else { continue }
             let folder = NotesPlaces.folder(name, in: data)
+            guard manager.fileExists(atPath: folder.path) else {
+                throw PlaybookError(message: "The notes on \(place.project.isEmpty ? "general" : place.project) aren't in \(NotesPlaces.folderName)/\(name) any more, so nothing was backed up. The last backup stays as it is. Get the folder back from the Trash, or press Put Back in Notes to let them go.")
+            }
             guard isPlain(folder, .typeDirectory) else {
-                leftOut.append("\(name): its folder isn't there, or it's a link")
+                leftOut.append("\(name): its folder is a link")
                 continue
             }
-            var texts: [String: String] = [:]
+            var texts: [String: String] = [:], held: [String] = []
             for file in ClaudeNotes.files(in: folder) {
                 let url = folder.appendingPathComponent(file)
-                func leave(_ why: String) { leftOut.append("\(name)/\(file): \(why)") }
+                func leave(_ why: String) {
+                    leftOut.append("\(name)/\(file): \(why)")
+                    held.append(file)
+                }
                 guard isPlain(url, .typeRegular) else { leave("it's a link to another file"); continue }
                 guard let bytes = try? Data(contentsOf: url) else { throw PlaybookError(message: "The note \(name)/\(file) can't be read, so nothing was backed up. The last backup stays as it is.") }
                 guard let text = String(data: bytes, encoding: .utf8) else { leave("it isn't text"); continue }
@@ -86,7 +97,7 @@ enum NotesBackup {
             let index = texts.removeValue(forKey: NotesIndex.fileName)
             guard !texts.isEmpty else { continue }
             if let index {
-                files["\(NotesPlaces.folderName)/\(name)/\(NotesIndex.fileName)"] = Data(kept(of: NotesIndex(text: index), notes: Set(texts.keys), others).text.utf8)
+                files["\(NotesPlaces.folderName)/\(name)/\(NotesIndex.fileName)"] = Data(kept(of: NotesIndex(text: index), notes: Set(texts.keys), held: held, others).text.utf8)
             }
             own.places[name] = .init(project: place.project)
         }
@@ -142,16 +153,20 @@ enum NotesBackup {
     }
 
     private static func isNaming(_ text: String, _ others: NSRegularExpression?) -> Bool {
-        others?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        // An accent can be a letter of its own in one and not in the other.
+        let text = text.precomposedStringWithCanonicalMapping
+        return others?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
-    /// The index with only the lines of the notes that go in, and its own words. A key can go over
-    /// several lines, so when there's one anywhere, only the lines of notes are kept.
-    private static func kept(of index: NotesIndex, notes: Set<String>, _ others: NSRegularExpression?) -> NotesIndex {
+    /// The index with only the lines of the notes that go in, and its own words, less any that lead to one
+    /// that's held back. A key can go over several lines, so when there's one anywhere, only the lines
+    /// of notes are kept.
+    private static func kept(of index: NotesIndex, notes: Set<String>, held: [String], _ others: NSRegularExpression?) -> NotesIndex {
         var index = index
         let isClean = !SessionDigest.hasSecret(index.text)
+        let links = held.flatMap { [$0, "[[\(($0 as NSString).deletingPathExtension)]]"] }
         index.lines = index.lines.filter { line in
-            guard problem(line, others) == nil else { return false }
+            guard problem(line, others) == nil, !links.contains(where: { line.localizedCaseInsensitiveContains($0) }) else { return false }
             return NotesIndex.note(on: line).map(notes.contains) ?? isClean
         }
         return index

@@ -27,6 +27,8 @@ struct NotesView: View {
         /// The project is the row's own, or the one picked for notes from a folder that moved.
         var move: (NotesRow, _ project: String) -> Void
         var moveAll: () -> Void
+        /// Says that a place's notes are the project's that has their line now.
+        var give: (_ place: String, _ project: String) -> Void
         var putBack: (_ place: String) -> Void
         var removeOldCopies: (_ place: String) -> Void
         var delete: (Note, _ place: String) -> Void
@@ -251,6 +253,15 @@ struct NotesView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 34)
                     .padding([.trailing, .bottom], 12)
+            }
+            if let place, let project = row.movedTo {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(NotesPage.movedTo(project)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    if canChange { Button(NotesPage.give(project)) { actions.give(place, project) }.buttonStyle(SoftButtonStyle()) }
+                }
+                .padding(.leading, 34)
+                .padding([.trailing, .bottom], 12)
             }
             if question == .move(row.id), let project = NotesPage.project(of: row) {
                 confirmation(NotesPage.askMove(row, to: project), confirm: "Move") { actions.move(row, project) }

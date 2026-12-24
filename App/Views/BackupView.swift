@@ -155,7 +155,7 @@ struct BackupView: View {
                     Text(note).font(.caption).foregroundStyle(.secondary).padding(.leading, 112).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if plan.destination != .none, let bundle, !bundle.notesRows.isEmpty { notesFields(graph, bundle) }
+            if plan.destination != .none, let bundle, !bundle.notesRows.isEmpty || !bundle.notesLeftOut.isEmpty { notesFields(graph, bundle) }
             ForEach(BackupWarnings.warnings(graph: graph, arrangement: arrangement, accounts: accounts, root: root, newFolders: newFolders[graph.id] ?? [], visibility: visibility[graph.id], holdsOthersFiles: holdsOthersFiles.contains(graph.id), dismissed: dismissed)) { warning in
                 warningRow(warning, graph: graph)
             }
@@ -164,6 +164,8 @@ struct BackupView: View {
                     fileColumns(bundle, graph: graph)
                 } else if let error = bundleErrors[graph.id] {
                     Text(error).font(.caption).foregroundStyle(Palette.coral)
+                    // The ticks aren't shown now, and notes can be what stops it.
+                    if !plan.notesFrom.isEmpty { Button("Leave Notes Out") { setNotes(plan.notesFrom, false, graph: graph) }.buttonStyle(SoftButtonStyle()) }
                 } else {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
@@ -227,7 +229,7 @@ struct BackupView: View {
         field("Include notes") {
             FlowLayout(spacing: 14) {
                 ForEach(bundle.notesRows) { row in
-                    Toggle(isOn: Binding(get: { graph.backup.notesFrom.contains(row.id) }, set: { setNotes(row.id, $0, graph: graph) })) {
+                    Toggle(isOn: Binding(get: { graph.backup.notesFrom.contains(row.id) }, set: { setNotes([row.id], $0, graph: graph) })) {
                         HStack(spacing: 4) {
                             Text(row.title).font(.caption)
                             Text("\(row.count)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
@@ -586,10 +588,10 @@ struct BackupView: View {
     }
 
     /// Notes go in one backup at most, so a tick here can take one off another card.
-    private func setNotes(_ folder: String, _ isOn: Bool, graph: GraphPlan) {
+    private func setNotes(_ folders: [String], _ isOn: Bool, graph: GraphPlan) {
         guard var arrangement else { return }
         let before = arrangement.graphs
-        arrangement.setNotes(folder, isOn, forGraph: graph.id)
+        for folder in folders { arrangement.setNotes(folder, isOn, forGraph: graph.id) }
         self.arrangement = arrangement
         message = model.saveGraphPlans(arrangement.graphs)
         let changed = zip(before, arrangement.graphs).filter { $0 != $1 && $1.backup.destination != .none }.map(\.1.id)

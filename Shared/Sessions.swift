@@ -409,12 +409,19 @@ enum SessionDigest {
 
     /// Whether a note has a key, token or password in it. Notes are full of long names, dates and the
     /// number of the session they're from, so of the long runs above only one with a long mixed part counts,
-    /// and not the name macOS gives its folder for temporary files.
+    /// or with several shorter ones, as a key with dashes has. Not the name macOS gives its folder for
+    /// temporary files, nor a whole commit. `tokens` are what a design or a model has.
     static func hasSecret(_ text: String) -> Bool {
+        let text = text.replacing(/(?i:\b[\w-]*tokens\b)/, with: "")
         if secretPatterns.dropLast().contains(where: { text.range(of: $0.pattern, options: .regularExpression) != nil }) { return true }
-        let made = /\b[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b|\/var\/folders\/\w+\/\w+/
-        return text.replacing(made, with: "").matches(of: /[A-Za-z0-9]{20,}/).contains { run in
-            run.output.contains(where: \.isNumber) && run.output.contains(where: \.isLetter)
+        // Only now, because a key can be such a number too, and then it's named as one.
+        let rest = text.replacing(/\b[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b|\/var\/folders\/\w+\/\w+|\b[Cc]ommit [0-9a-f]{40}\b/, with: "")
+        func isMixed(_ part: Substring) -> Bool { part.contains(where: \.isNumber) && part.contains(where: \.isLetter) }
+        if rest.matches(of: /[A-Za-z0-9]{20,}/).contains(where: { isMixed($0.output) }) { return true }
+        return rest.matches(of: /[A-Za-z0-9_-]{32,}/).contains { run in
+            // `phase2` and `24h` are words.
+            let parts = run.output.split { "-_".contains($0) }.filter { isMixed($0) && $0.count > 3 && $0.wholeMatch(of: /[a-z]+\d{1,3}|\d{1,3}[a-z]{1,3}/) == nil }
+            return parts.count > 1 || parts.contains { $0.count > 16 }
         }
     }
 

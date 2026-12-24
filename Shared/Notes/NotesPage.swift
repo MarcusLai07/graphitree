@@ -34,6 +34,8 @@ struct NotesRow: Equatable, Identifiable, Sendable {
     var hasOldCopies = false
     /// Why it can't move, or what's wrong with where it's kept.
     var problem: String?
+    /// The project that has its line, when its own repo isn't there any more.
+    var movedTo: String?
 }
 
 /// What the Notes page shows, and its words.
@@ -43,9 +45,9 @@ enum NotesPage {
     /// Every line, in the order they're shown: the projects, the general notes, then those from
     /// folders that moved, then the ones that stay. `problem` says what's wrong with a project's
     /// settings file, by its path under the projects folder.
-    static func rows(places: NotesPlaces, folders: [ClaudeNotes.Folder], data: URL, problem: (String) -> String? = { _ in nil }) -> [NotesRow] {
-        let known = Set(places.places.values.flatMap(\.cameFrom))
-        let waiting = folders.filter { !known.contains($0.name) }
+    static func rows(places: NotesPlaces, folders: [ClaudeNotes.Folder], data: URL, elsewhere: [String: String] = [:], problem: (String) -> String? = { _ in nil }) -> [NotesRow] {
+        func isOld(_ folder: ClaudeNotes.Folder, of place: NotesPlaces.Place) -> Bool { place.cameFrom.contains(folder.name) && !folder.isAnothers(than: place.project) }
+        let waiting = folders.filter { folder in !places.places.values.contains { isOld(folder, of: $0) } }
         func title(_ project: String) -> String { project.isEmpty ? generalTitle : project }
         func project(of folder: ClaudeNotes.Folder) -> String? {
             switch folder.place {
@@ -66,8 +68,8 @@ enum NotesPage {
                 id: "kept:" + name, title: title(place.project), state: .kept(name), count: notes.count, changed: notes.first?.changed,
                 sources: waiting.filter { project(of: $0) == place.project }, indexLines: index.lines.count, isIndexNearLimit: index.isNearLimit,
                 new: notes.filter { $0.changed > place.seenAt }.count,
-                unlisted: notes.filter { !index.notes.contains($0.file.lastPathComponent) }.count,
-                hasOldCopies: folders.contains { place.cameFrom.contains($0.name) }, problem: problem(place.project)
+                unlisted: notes.filter { !index.notes.contains($0.path) }.count,
+                hasOldCopies: folders.contains { isOld($0, of: place) }, problem: problem(place.project), movedTo: elsewhere[name]
             )
         }
         for (project, folders) in Dictionary(grouping: waiting.filter { project(of: $0) != nil }, by: { project(of: $0)! }) where places.folder(of: project) == nil {
@@ -257,6 +259,12 @@ extension NotesPage {
         let file = project(of: row) == "" ? "the personal settings files \(bothFolders)" : "the repo's personal settings file"
         return "The notes are copied back to Claude's folder, and the line comes out of \(file), so Claude reads and saves them there again. The copies kept here go to the Trash."
     }
+
+    /// Beside the button that gives a moved repo its notes.
+    static func movedTo(_ project: String) -> String {
+        "\(project) has the line for these notes. If it's the same project, say so here: sessions there find them then, and they go in a backup with the rest of \(ProjectPlaces.mainFolder(of: project))'s."
+    }
+    static func give(_ project: String) -> String { "They're \(project)'s Now" }
 
     static func askRemoveCopies(_ row: NotesRow) -> String {
         "Claude's own copies of \(name(row).name)'s notes go to the Trash. The ones kept here stay."

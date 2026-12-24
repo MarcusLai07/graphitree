@@ -235,6 +235,7 @@ enum BackupJob {
                     var text = "\(counted(bundle.decisions, "decision")) in \(counted(bundle.files.count, "file")), \(size), to \(target)"
                     text += "; signs as \(identity(for: current, accounts: accounts)?.display ?? "git's own identity")"
                     if !bundle.untold.isEmpty { text += "; \(BackupMessages.untold(bundle.untold.count))" }
+                    if !bundle.notesLeftOut.isEmpty { text += "; \(BackupMessages.notesLeftOut(bundle.notesLeftOut.count))" }
                     lines.append(Line(graph: current.name, message: text))
                     let newFolders = DecisionOwners(arrangement: arrangement, map: FolderFile.load(from: outDirectory), plans: saved).newFolders(in: current)
                     for warning in BackupWarnings.warnings(graph: current, arrangement: arrangement, accounts: accounts, root: root, newFolders: newFolders, dismissed: []) {
@@ -249,7 +250,8 @@ enum BackupJob {
                 )
                 // One can drop out of a backup by itself, as when the only folder of its name has gone.
                 let untold = bundle.untold.isEmpty ? "" : " \(BackupMessages.untold(bundle.untold.count))."
-                lines.append(Line(graph: current.name, message: outcome.message + untold))
+                let left = bundle.notesLeftOut.isEmpty ? "" : " \(BackupMessages.notesLeftOut(bundle.notesLeftOut.count))."
+                lines.append(Line(graph: current.name, message: outcome.message + untold + left))
             } catch is BackupBusy {
                 lines.append(Line(graph: current.name, message: "Skipped: another backup is running."))
             } catch {

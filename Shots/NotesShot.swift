@@ -48,6 +48,9 @@ func notesShot() -> some View {
         (rows[1].indexLines, rows[1].isIndexNearLimit, rows[1].unlisted, rows[1].new) = (171, true, 2, 0)
         rows[1] = withSources(rows[1], waiting(3))
         rows[0].problem = "git tracks ~/Code/work/menu/.claude/settings.local.json, so it wasn't changed."
+        if let kept = rows.lastIndex(where: { if case .kept = $0.state { true } else { false } }) {
+            (rows[kept].problem, rows[kept].movedTo) = ("~/Code/\(rows[kept].title) isn't there.", "personal/moved-here")
+        }
         status.rows = rows
         status.brokenLines = ["work/shop", "personal/till"]
         status.problems = ["The copy of ~/.claude/projects/-made-up/memory/deploy.md isn't the same as the file, so nothing was moved."]
@@ -57,7 +60,7 @@ func notesShot() -> some View {
         status.unavailable = "Notes can't be kept here until Graphitree's files have moved out of graphify's folder."
     default: status.rows = rows
     }
-    let nothing = NotesView.Actions(move: { _, _ in }, moveAll: {}, putBack: { _ in }, removeOldCopies: { _ in }, delete: { _, _ in }, open: { _ in },
+    let nothing = NotesView.Actions(move: { _, _ in }, moveAll: {}, give: { _, _ in }, putBack: { _ in }, removeOldCopies: { _ in }, delete: { _, _ in }, open: { _ in },
                                     showInFinder: { _ in }, fixLines: {}, addMissingLines: { _ in }, addToPlaybook: { _, _ in nil }, opened: { _ in })
     return NotesView(status: status, actions: nothing).background(Palette.panel)
 }
