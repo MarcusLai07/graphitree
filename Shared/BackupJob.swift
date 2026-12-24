@@ -170,6 +170,7 @@ enum BackupJob {
     /// is a line in the result.
     static func run(outDirectory named: URL, options: Options, store: URL = BackupStore.folder, now: Date = .now, confirmed: [String: String], log: (String) -> Void = { _ in }) throws -> [Line] {
         let outDirectory = DataFolder.named(named.path) ?? named
+        try GraphPlans.stopIfUnreadable(in: outDirectory)
         guard let saved = GraphPlans.load(from: outDirectory) else {
             if options.ifDue { return [] }
             throw PlaybookError(message: "No backups are set up for \(AgentGuide.abbreviate(outDirectory.path)). Set them up in Graphitree: Folders › Back Up.")

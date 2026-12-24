@@ -202,6 +202,6 @@ enum GraphLocator {
     }
 
     static func passedOverNote(_ folder: URL) -> String {
-        "passed over \(AgentGuide.abbreviate(folder.path)), which has never been opened in Graphitree. If it's yours, open it there once."
+        "passed over \(AgentGuide.abbreviate(folder.path)), which Graphitree doesn't know. If it's yours, open it there once."
     }
 }

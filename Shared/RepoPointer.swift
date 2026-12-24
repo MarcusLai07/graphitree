@@ -91,7 +91,7 @@ enum RepoPointer {
             throw PlaybookError(message: "\(name) is a link to a file outside this repo, so it wasn't changed.")
         }
         let path = (repo as NSString).appendingPathComponent(real)
-        guard FileManager.default.fileExists(atPath: path) else { throw PlaybookError(message: "\(name) is a link to \(real), which isn't there, so it wasn't changed.") }
+        guard FileManager.default.fileExists(atPath: path) else { throw PlaybookError(message: "\(name) is a link to a file that isn't there, so it wasn't changed.") }
         return path
     }
 
@@ -104,12 +104,13 @@ enum RepoPointer {
         try updated.write(toFile: file, atomically: true, encoding: .utf8)
     }
 
-    /// Removes the pointer. A file Graphitree created and that holds nothing else is removed too.
+    /// Removes the pointer. A file Graphitree created and that holds nothing else is removed too, but not
+    /// one that AGENTS.md links to: that was there first.
     static func remove(repo: String) throws {
         let file = try fileToChange(repo: repo)
         guard let text = try AgentSetup.text(at: file), existingBlock(in: text) != nil else { return }
         let updated = removing(from: text)
-        if updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if file == targetFile(repo: repo), updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try FileManager.default.removeItem(atPath: file)
         } else {
             try updated.write(toFile: file, atomically: true, encoding: .utf8)

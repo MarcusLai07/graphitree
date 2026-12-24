@@ -17,9 +17,16 @@ struct GitMirror {
     let remote: String?
     private var environment: [String: String] = ["GIT_TERMINAL_PROMPT": "0"]
     private var credential: [String] = []
-    /// The copy is Graphitree's own, so how the person signs, checks and ignores files in their repos
-    /// doesn't apply: signing or a hook could stop a backup, and an ignored name would be left out of it.
-    private static let settings = ["commit.gpgSign=false", "push.gpgSign=false", "core.hooksPath=/dev/null", "core.excludesFile=/dev/null"].flatMap { ["-c", $0] }
+    /// The copy is Graphitree's own, so how the person signs, checks and converts files in their repos
+    /// doesn't apply: any of it could stop a backup, or change what's in it.
+    private static let settings = ["commit.gpgSign=false", "push.gpgSign=false", "merge.verifySignatures=false", "core.hooksPath=/dev/null",
+                                   "core.attributesFile=/dev/null", "core.autocrlf=false"].flatMap { ["-c", $0] }
+
+    /// Keeps the address as it is where the person's git rewrites GitHub's to SSH: the account picked for
+    /// a backup is signed in over HTTPS, and an SSH key can be another account's.
+    static func asWritten(_ remote: String) -> [String] {
+        ["-c", "url.\(remote).insteadOf=\(remote)", "-c", "url.\(remote).pushInsteadOf=\(remote)"]
+    }
 
     init(directory: URL, remote: String?, login: String?) throws {
         self.directory = directory
@@ -27,7 +34,7 @@ struct GitMirror {
         if let login, let remote, remote.hasPrefix("https://"), let gh = PlaybookBackup.gh() {
             environment["GH_TOKEN"] = try PlaybookBackup.token(for: login)
             // Push with this account's token, whichever SSH key or account is active.
-            credential = ["-c", "credential.helper=", "-c", "credential.helper=!\(gh) auth git-credential"]
+            credential = ["-c", "credential.helper=", "-c", "credential.helper=!\(gh) auth git-credential"] + Self.asWritten(remote)
         }
     }
 
@@ -130,7 +137,8 @@ struct GitMirror {
     /// Commits whatever changed. Returns the new commit, or nil when nothing did. With no identity,
     /// git's own is used, and Graphitree's only when git has none.
     func commit(message: String, identity: GitIdentity?) throws -> String? {
-        try git(["add", "-A"])
+        // Forced, so that a name the person's git ignores everywhere is still backed up.
+        try git(["add", "-A", "-f"])
         guard !(try git(["status", "--porcelain"]).output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) else { return nil }
         var signing: [String] = []
         if let identity {

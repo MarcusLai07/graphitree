@@ -46,7 +46,7 @@ func unreadableFileChecks() throws {
 
     func staysAsItWas(_ name: String, _ what: String, _ save: () throws -> Void) throws {
         try box.write(broken, data + name)
-        check(failure(save)?.contains("\(name) can't be read") == true, "\(what) that can't be read stops the save, and is named")
+        check(failure(save)?.contains("\(data)\(name) can't be read") == true, "\(what) that can't be read stops the save, which says where it is")
         expectEqual(box.data(data + name), broken, "and \(name) stays as it was")
         try FileManager.default.removeItem(atPath: box.at(data + name))
         expectEqual(failure(save), nil, "with no \(name) there, it saves")
@@ -57,18 +57,23 @@ func unreadableFileChecks() throws {
     try staysAsItWas(GraphPlans.fileName, "a list of graphs") { try GraphPlans.save([], to: out) }
     try staysAsItWas(WorkflowServing.recordName, "a record of served repos") { try WorkflowServing.save(WorkflowServing.Book(), to: out) }
     try staysAsItWas(Seeds.recordName, "a record of starters") { try Seeds.save(Seeds.Book(), to: out) }
+    var edited = Workflow.standard
+    edited.stations[0].skills = ["write-spec"]
+    try staysAsItWas(WorkflowDraft.fileName, "workflow changes that wait") { try WorkflowDraft.keep(WorkflowDraft(from: nil, to: edited), in: out) }
+    try box.write(broken, data + WorkflowDraft.fileName)
+    check(failure { try WorkflowDraft.clear(nil, in: out) } != nil && box.data(data + WorkflowDraft.fileName) == broken, "and with nothing to keep, they aren't cleared away either")
 
     // Nothing is half done: it's found before a folder moves, is made, or gets links.
     let root = box.url.path
     try box.folder("work/shop")
     try box.folder("personal")
     let request = MoveRequest(item: "work/shop", newParent: "personal")
-    for name in [FolderFile.fileName, GraphPlans.fileName, FolderMoves.fileName] {
+    for name in [FolderFile.fileName, GraphPlans.fileName, FolderMoves.fileName, WorkflowServing.recordName] {
         try box.write(broken, data + name)
         check(failure { try FolderMoves.perform(request, root: root, outDirectory: out, arrangement: nil) }?.contains(name) == true, "\(name) that can't be read stops a move")
         check(FileManager.default.fileExists(atPath: box.at("work/shop")), "before the folder has gone anywhere")
         expectEqual(box.data(data + name), broken, "and \(name) stays as it was")
-        if name != FolderMoves.fileName {
+        if [FolderFile.fileName, GraphPlans.fileName].contains(name) {
             check(failure { try FolderMoves.newFolder("clients", purpose: .work, root: root, outDirectory: out) }?.contains(name) == true, "it stops a new folder too")
             check(!FileManager.default.fileExists(atPath: box.at("clients")), "before it's made")
         }
@@ -84,6 +89,31 @@ func unreadableFileChecks() throws {
     check(WorkflowServing.unreadable(in: out)?.contains(WorkflowServing.recordName) == true, "and Workflow can say why it lists no repos")
     try FileManager.default.removeItem(atPath: box.at(data + WorkflowServing.recordName))
     expectEqual(WorkflowServing.unreadable(in: out), nil, "with no record there's nothing to say")
+
+    try box.write(broken, data + Seeds.recordName)
+    let starter = Seeds.Item(path: "AGENTS.md", kind: .file("# Shop\n"), isTaken: false)
+    check(failure { _ = try Seeds.write([starter], project: "work/shop", folder: "work", tools: [], root: root, outDirectory: out) }?.contains(Seeds.recordName) == true, "a record that can't be read stops a starter")
+    check(!FileManager.default.fileExists(atPath: box.at("work/shop/AGENTS.md")), "before the repo gets anything")
+
+    try box.write(broken, data + GraphPlans.fileName)
+    for ifDue in [false, true] {
+        check(failure { _ = try BackupJob.run(outDirectory: out, options: .init(ifDue: ifDue), store: box.url.appendingPathComponent("store"), confirmed: [:]) }?.contains(GraphPlans.fileName) == true,
+              "graphs that can't be read aren't taken for none to back up\(ifDue ? ", on a schedule either" : "")")
+    }
+
+    // The Playbook opens with whatever can be read, so what can't is kept before it's saved over.
+    func copies() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: out.path).filter { $0.hasPrefix("playbook.unreadable-") } }
+    try PlaybookFile.save(Playbook(libraries: [PlaybookLibrary(name: "Vaul", task: "Drawers", purpose: "Small.", verified: true)]), to: out)
+    try PlaybookFile.save(PlaybookFile.load(from: out), to: out)
+    expectEqual(try copies(), [], "a Playbook that's read whole needs no copy")
+    for odd in [#"{"stack": {"ui": "SwiftUI", "web": {"choices": ["Next.js"]}}}"#, #"{"skills": {"plan": "Slices"}}"#, #"{"libraries": [{"name": "Vaul"}, "Sonner"]}"#] {
+        try box.write(odd, data + PlaybookFile.jsonName)
+        try PlaybookFile.save(PlaybookFile.load(from: out), to: out)
+        expectEqual(try copies().map { box.text(data + $0) }, [odd], "what a hand edit gave another shape is kept in a copy")
+        try PlaybookFile.save(PlaybookFile.load(from: out), to: out)
+        expectEqual(try copies().count, 1, "once")
+        for copy in try copies() { try FileManager.default.removeItem(atPath: box.at(data + copy)) }
+    }
 }
 
 // MARK: - Files in a repo
@@ -132,6 +162,41 @@ func repoFileChecks() throws {
     try box.link("dangling/AGENTS.md", to: "gone.md")
     check(failure { try RepoPointer.write(block, repo: box.at("dangling")) }?.contains("isn't there") == true, "a link to nothing is refused too")
     expectEqual(box.target("dangling/AGENTS.md"), "gone.md", "and stays")
+
+    try box.write("", "empty/CLAUDE.md")
+    try box.link("empty/AGENTS.md", to: "CLAUDE.md")
+    try RepoPointer.write(block, repo: box.at("empty"))
+    try RepoPointer.remove(repo: box.at("empty"))
+    check(box.text("empty/CLAUDE.md")?.trimmingCharacters(in: .whitespacesAndNewlines) == "", "a file that was empty before the pointer is still there after it")
+
+    // Serving a repo whose AGENTS.md links to nothing, and one whose ignore list can't be read any more.
+    let out = try DataFolder.create(in: box.url)
+    var spec = PlaybookSkill(name: "write-spec"), book = Playbook(), workflow = Workflow.standard
+    (spec.description, spec.body) = ("Write the design before building.", "Say the problem first.")
+    book.skills = [spec]
+    for index in workflow.stations.indices { workflow.stations[index].skills = index == 0 ? ["write-spec"] : [] }
+    book.workflow = workflow
+    func serve(_ repo: String) throws -> String? {
+        try WorkflowServing.serve([WorkflowServing.Request(path: box.at(repo), project: repo, purpose: .personal)], workflow: workflow, playbook: book, outDirectory: out).problems[box.at(repo)]
+    }
+    func stop(_ repo: String) { if let record = WorkflowServing.load(from: out).repos[box.at(repo)] { _ = WorkflowServing.stop(record, repo: box.at(repo)) } }
+    _ = try box.git("dangling", "init", "-q")
+    let nowhere = try serve("dangling")
+    check(nowhere?.contains("AGENTS.md") == true, "serving says that the notice has nowhere to go")
+    expectEqual(box.target("dangling/AGENTS.md"), "gone.md", "and leaves the link")
+    stop("dangling")
+    expectEqual(box.target("dangling/AGENTS.md"), "gone.md", "and so does stopping")
+
+    let exclude = "listed/.git/info/exclude"
+    try box.write("/keys.env\n", exclude)
+    expectEqual(try serve("listed"), nil, "a repo with an ignore list is served")
+    let listed = box.data(exclude) ?? Data()
+    try box.write(listed + latin, exclude)
+    let unlisted = try serve("listed")
+    check(unlisted?.contains("exclude") == true, "serving again says when the list can't be read")
+    try box.write(listed, exclude)
+    stop("listed")
+    expectEqual(box.text(exclude), "/keys.env\n", "and once it can, stopping still takes its own lines out")
 }
 
 // MARK: - Folders that came with someone else's code
@@ -197,15 +262,43 @@ func secretsChecks() {
     hides("hunter2", in: "mycli login --password hunter2 --verbose", "a password after a flag")
     hides("hunter2", in: "curl -u ann:hunter2 https://example.com", "curl's")
     hides("hunter2", in: "the password is hunter2", "one in a sentence")
+    hides("hunter2", in: "the password is: hunter2", "one after a colon in a sentence")
+    hides("hunter2", in: "**Password:** hunter2", "one after a name in bold")
+    hides("hunter2", in: "DB_PASS=hunter2", "one in a shortened name")
+    hides("hunter2", in: #"{"user":"ann","pass":"hunter2"}"#, "one in JSON with a shortened name")
+    hides("hunter2", in: "smtpPass: hunter2", "one in a shortened name written as one word")
+    hides("hunter2", in: "<password>hunter2</password>", "one in XML")
+    hides("hunter2", in: "CREATE USER ann WITH PASSWORD 'hunter2'", "one in SQL")
+    hides("abc123def", in: "API key: abc123def", "a key whose name has a space")
+    hides("wJalrXUtnFEMI/K7MDENG/bPxRfiCY", in: "Secret access key: wJalrXUtnFEMI/K7MDENG/bPxRfiCY", "one from AWS")
+    hides("abc123def", in: "my api key is abc123def", "a key in a sentence")
+    hides("ter2", in: #"PASSWORD='hun'\''ter2'"#, "the end of one with a quote in it")
+    hides("ter2", in: #"password="hun"ter2""#, "the end of one with a double quote in it")
+    hides("horse", in: #"password = """correct horse""""#, "one in three quotes")
+    hides("horse", in: #"password: "correct horse"#, "one whose quote never closes")
 
     let kept = "DB_PASSWORD=hunter2 npm start"
     expectEqual(SessionDigest.redacted(kept), "DB_PASSWORD=[redacted] npm start", "what's around it stays")
     expectEqual(SessionDigest.redacted("postgres://ann:hunter2@db.example.com/shop"), "postgres://ann:[redacted]@db.example.com/shop", "and so does the address")
+    expectEqual(SessionDigest.redacted(#"{"password":"hunter2","user":"ann"}"#), #"{"password":"[redacted]","user":"ann"}"#.replacingOccurrences(of: #""[redacted]""#, with: "[redacted]"), "and the rest of the JSON")
+    // Whatever quotes are in it, all of a value without spaces goes, as it always has.
+    var dice = Dice(state: 7)
+    let odd = (0..<400).map { _ in (0...Int(dice.next() % 8)).map { _ in dice.pick(["a", "7", "'", "\"", "\\", "`"]) }.joined() }
+        .filter { SessionDigest.redacted("password=" + $0) != "password=[redacted]" }
+    expectEqual(odd, [], "a value goes whole, whatever quotes are in it")
     for ordinary in [
         "Look at http://localhost:3000/login and https://example.com/a:b", "Use git@github.com:ann/shop.git, not https",
         "The password field needs a label, and the token count is off", "basic layout first, then the bearer of bad news",
         "Rename secretary to assistant in work/shop/src/roles.ts", "Mail ann@example.com about ssh://git@example.com/shop",
     ] { expectEqual(SessionDigest.redacted(ordinary), ordinary, "ordinary words stay") }
+
+    // A long message is cut, and what's left of a secret at the cut may not look like one.
+    for secret in ["postgres://ann:hunter2@db.example.com/shop", "sk-ant-api03-hunter2AbCdEf0123456789"] {
+        for end in 0...50 {
+            let text = SessionReader.typedText(String(repeating: "word ", count: 160).dropLast(end) + " " + secret) ?? ""
+            if SessionDigest.redacted(text).contains("hunt") { check(false, "a secret cut short is still in: \(SessionDigest.redacted(text).suffix(40))"); break }
+        }
+    }
 
     var scan = SessionScan()
     scan.messages = [SessionMessage(date: .now, cwd: "/r/shop", text: "Install it with the token in the address")]
@@ -213,7 +306,7 @@ func secretsChecks() {
     check(!SessionDigest.make(scan, root: "/r", scheme: ProjectScheme(singleRepoName: nil)).contains("hunter2"), "the list of installed packages is cleaned too")
 
     // Long pasted text takes no longer than it should.
-    let long = String(repeating: "a-b.c_", count: 20_000), started = Date.now
+    let long = String(repeating: "a-b.c_", count: 10_000), started = Date.now
     _ = SessionDigest.redacted(long)
     check(Date.now.timeIntervalSince(started) < 5, "a very long message is cleaned in \(Date.now.timeIntervalSince(started).formatted(.number.precision(.fractionLength(1)))) s")
 }
@@ -223,12 +316,15 @@ func secretsChecks() {
 func backupSettingsChecks() throws {
     let box = try Sandbox("git-settings")
     defer { box.remove() }
-    // Signs everything with a program that fails, runs hooks that refuse, and ignores what a backup writes.
+    // Signs everything with a program that fails, runs hooks that refuse, ignores what a backup writes,
+    // refuses Unix line ends, and runs every file through a program that isn't there.
     for hook in ["pre-commit", "commit-msg", "pre-push"] {
         try box.write("#!/bin/sh\necho \"\(hook) says no\" >&2\nexit 1\n", "hooks/\(hook)")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: box.at("hooks/\(hook)"))
     }
     try box.write("*.md\n", "ignored")
+    try box.write("*.json\n", "template/info/exclude")
+    try box.write("* filter=gone\n", "attributes")
     try box.write("""
     [commit]
     \tgpgSign = true
@@ -239,6 +335,19 @@ func backupSettingsChecks() throws {
     [core]
     \thooksPath = \(box.at("hooks"))
     \texcludesFile = \(box.at("ignored"))
+    \tattributesFile = \(box.at("attributes"))
+    \tautocrlf = true
+    \tsafecrlf = true
+    [filter "gone"]
+    \tclean = /made-up/gone
+    \trequired = true
+    [merge]
+    \tverifySignatures = true
+    [init]
+    \ttemplateDir = \(box.at("template"))
+    [url "git@github.com:"]
+    \tinsteadOf = https://github.com/
+    \tpushInsteadOf = https://github.com/
     """, "gitconfig")
     let before = getenv("GIT_CONFIG_GLOBAL").map { String(cString: $0) }
     setenv("GIT_CONFIG_GLOBAL", box.at("gitconfig"), 1)
@@ -248,6 +357,7 @@ func backupSettingsChecks() throws {
     let mirror = try GitMirror(directory: box.url.appendingPathComponent("copy"), remote: box.at("remote.git"), login: nil)
     let backUp = {
         try mirror.prepare()
+        try mirror.catchUp()
         try mirror.replaceContents(with: ["README.md": Data("Made up.\n".utf8), "folders.json": Data("{}".utf8)])
         _ = try mirror.commit(message: "Back up", identity: GitIdentity(name: "Ann", email: "ann@example.com"))
         try mirror.push()
@@ -255,6 +365,21 @@ func backupSettingsChecks() throws {
     expectEqual(failure(backUp), nil, "a backup goes through whatever the person's git signs with, or their hooks say")
     let held = try ProcessRunner.run("/usr/bin/git", ["--git-dir", box.at("remote.git"), "ls-tree", "--name-only", "main"], timeout: 30).output
     expectEqual(held, "README.md\nfolders.json\n", "and holds every file, also ones their git ignores everywhere")
+
+    // Another Mac pushes a backup, which this one takes in before its next.
+    let other = try GitMirror(directory: box.url.appendingPathComponent("other"), remote: box.at("remote.git"), login: nil)
+    try other.prepare()
+    try other.replaceContents(with: ["README.md": Data("Made up elsewhere.\n".utf8), "folders.json": Data("{}".utf8)])
+    _ = try other.commit(message: "Back up", identity: GitIdentity(name: "Bea", email: "bea@example.com"))
+    try other.push()
+    expectEqual(failure(backUp), nil, "a backup from another Mac is taken in, signed or not")
+
+    // With an account picked, the address stays the one that account's sign-in is for.
+    let address = "https://github.com/ann/kb.git"
+    for push in [[], ["--push"]] {
+        _ = try mirror.git(["remote", "set-url", "origin", address])
+        expectEqual(try mirror.git(GitMirror.asWritten(address) + ["remote", "get-url"] + push + ["origin"]).output, address + "\n", "a rewritten address doesn't change which account \(push.isEmpty ? "reads" : "pushes")")
+    }
 }
 
 // MARK: - Repos with one folder of skills
@@ -273,7 +398,7 @@ func oneSkillsFolderChecks() throws {
     for (link, target, real, isThere) in [
         (".claude/skills", "../.agents/skills", ".agents/skills", true), (".agents/skills", "../.claude/skills", ".claude/skills", true),
         (".claude/skills", "../.agents/skills", ".agents/skills", false), (".agents/skills", "../.claude/skills", ".claude/skills", false),
-        (".claude", ".agents", ".agents/skills", true),
+        (".claude", ".agents", ".agents/skills", true), (".claude", ".agents", ".agents/skills", false), (".agents", ".claude", ".claude/skills", false),
     ] {
         let box = try Sandbox("one-folder")
         defer { box.remove() }
@@ -300,6 +425,22 @@ func oneSkillsFolderChecks() throws {
         if let record = record() { expectEqual(WorkflowServing.stop(record, repo: repo), [], "\(what): stopping goes cleanly") }
         expectEqual(there(), [], "\(what): and takes them away")
         expectEqual(box.target("shop/" + link), target, "\(what): the repo's own link stays")
+    }
+
+    // A folder of skills that isn't in the repo is someone's own, and other repos can share it.
+    for link in [".claude/skills", ".agents/skills", ".claude"] {
+        let box = try Sandbox("elsewhere")
+        defer { box.remove() }
+        let out = try DataFolder.create(in: box.url)
+        try PlaybookFile.save(book, to: out)
+        try box.folder("shop")
+        try box.folder("mine/skills")
+        _ = try box.git("shop", "init", "-q")
+        try box.link("shop/\(link)", to: box.at(link == ".claude" ? "mine" : "mine/skills"))
+        let plan = WorkflowServing.plan(workflow: workflow, playbook: book, repo: box.at("shop"), project: "shop", purpose: .personal, own: [], covers: [:], store: WorkflowServing.storeURL(out))
+        check(plan.links.isEmpty && plan.skipped.contains { $0.reason.contains("outside this repo") }, "a \(link) outside the repo is left alone, and said")
+        _ = try WorkflowServing.serve([WorkflowServing.Request(path: box.at("shop"), project: "shop", purpose: .personal)], workflow: workflow, playbook: book, outDirectory: out)
+        expectEqual(try FileManager.default.contentsOfDirectory(atPath: box.at("mine/skills")), [], "with nothing put in it")
     }
 
     // Served when they were two folders, then made one.

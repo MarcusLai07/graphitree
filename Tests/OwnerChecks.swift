@@ -6,7 +6,7 @@ import Foundation
 // `GRAPHITREE_FIRST_SETUP` starts further on.
 
 /// Dice that fall the same way every time.
-private struct Dice: RandomNumberGenerator {
+struct Dice: RandomNumberGenerator {
     var state: UInt64
 
     mutating func next() -> UInt64 {

@@ -172,6 +172,6 @@ extension DataFolder {
     static func stopIfUnreadable<Contents>(_ name: String, in folder: URL, read: (Data) throws -> Contents) throws {
         let url = folder.appendingPathComponent(name)
         guard FileManager.default.fileExists(atPath: url.path), (try? read(Data(contentsOf: url))) == nil else { return }
-        throw PlaybookError(message: "\(name) can't be read, so it wasn't changed. Put it right by hand, or move it away.")
+        throw PlaybookError(message: "\(AgentGuide.abbreviate(url.path)) can't be read, so it wasn't changed. Put it right by hand, or move it away.")
     }
 }

@@ -80,7 +80,7 @@ enum WorkflowServing {
         return try decoder.decode(Book.self, from: data)
     }
 
-    private static func stopIfUnreadable(in outDirectory: URL) throws {
+    static func stopIfUnreadable(in outDirectory: URL) throws {
         try DataFolder.stopIfUnreadable(recordName, in: outDirectory, read: read)
     }
 
@@ -388,7 +388,7 @@ enum WorkflowServing {
         var plan = Plan()
         plan.hidesNotice = isShared
         let byName = Dictionary(playbook.skills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        let ownNames = Set(own.map(\.name)), onlyFolder = onlySkillsFolder(in: repo)
+        let ownNames = Set(own.map(\.name)), folders = skillsFolders(in: repo)
         var coveredBy: [String: [String]] = [:]
         for (skill, station) in covers where ownNames.contains(skill) && workflow.station(station) != nil {
             coveredBy[station, default: []].append(skill)
@@ -420,8 +420,13 @@ enum WorkflowServing {
                 plan.skipped.append(Skipped(skill: name, reason: reason))
                 continue
             }
+            // It's someone's own, and other repos can share it.
+            if let outside = folders.outside {
+                plan.skipped.append(Skipped(skill: name, reason: "\(outside) is a link to a folder outside this repo."))
+                continue
+            }
             let target = store.appendingPathComponent(name).path
-            let links: [Link] = onlyFolder.map { [Link(path: "\($0)/\(name)", target: target)] } ?? (skill.claudeOnly
+            let links: [Link] = folders.only.map { [Link(path: "\($0)/\(name)", target: target)] } ?? (skill.claudeOnly
                 ? [Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: target)]
                 : [Link(path: "\(Seeds.skillsFolder)/\(name)", target: target),
                    Link(path: "\(Seeds.claudeSkillsFolder)/\(name)", target: "../../\(Seeds.skillsFolder)/\(name)")])
@@ -447,19 +452,24 @@ enum WorkflowServing {
         return plan
     }
 
-    /// The one folder of skills, relative to the repo, where `.claude/skills` and `.agents/skills` are the
-    /// same one because a link joins them. Nil when they're two. A skill gets one link there: a second would
-    /// be in the first one's place, and git only knows the folder by its own path.
-    static func onlySkillsFolder(in repo: String) -> String? {
-        func place(_ folder: String) -> String {
-            let path = (repo as NSString).appendingPathComponent(folder)
-            // In a fresh clone the folder it links to may not be there yet.
-            guard !FileManager.default.fileExists(atPath: path), let target = try? FileManager.default.destinationOfSymbolicLink(atPath: path) else { return realPath(path) }
-            return realPath(target.hasPrefix("/") ? target : ((path as NSString).deletingLastPathComponent as NSString).appendingPathComponent(target))
+    /// How `.agents/skills` and `.claude/skills` are joined by links, if they are. `only` is the one folder
+    /// they both are, relative to the repo: a skill gets one link there, because a second would be in the
+    /// first one's place, and git only knows the folder by its own path. `outside` is one that isn't in the repo.
+    static func skillsFolders(in repo: String) -> (only: String?, outside: String?) {
+        let inside = realPath(repo) + "/", folders = [Seeds.skillsFolder, Seeds.claudeSkillsFolder]
+        let places = folders.map { place((repo as NSString).appendingPathComponent($0)) }
+        if let index = places.firstIndex(where: { !$0.hasPrefix(inside) }) { return (nil, folders[index]) }
+        return (places[0] == places[1] ? String(places[0].dropFirst(inside.count)) : nil, nil)
+    }
+
+    /// Where a folder really is, also through a link to one that isn't there yet, as in a fresh clone.
+    private static func place(_ path: String, through links: Int = 0) -> String {
+        let parent = (path as NSString).deletingLastPathComponent
+        if links < 32, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: path) {
+            return place(target.hasPrefix("/") ? target : (parent as NSString).appendingPathComponent(target), through: links + 1)
         }
-        let shared = place(Seeds.skillsFolder), inside = realPath(repo) + "/"
-        guard shared == place(Seeds.claudeSkillsFolder) else { return nil }
-        return shared.hasPrefix(inside) ? String(shared.dropFirst(inside.count)) : Seeds.skillsFolder
+        if parent == path || FileManager.default.fileExists(atPath: path) { return realPath(path) }
+        return (place(parent, through: links) as NSString).appendingPathComponent((path as NSString).lastPathComponent)
     }
 
     /// Whether the link is already there, pointing where it should.
@@ -654,6 +664,8 @@ enum WorkflowServing {
             text += (text.isEmpty ? "" : "\n") + noticeText + "\n"
             try text.write(to: url, atomically: true, encoding: .utf8)
             outcome.record.notice = file
+        case .create(let file) where exists((repo as NSString).appendingPathComponent(file)):
+            outcome.problems.append("\(file) is a link to a file that isn't there, so the notice wasn't added. Without it, sessions here don't hear of the workflow.")
         case .create(let file):
             try (noticeText + "\n").write(to: URL(fileURLWithPath: repo).appendingPathComponent(file), atomically: true, encoding: .utf8)
             outcome.record.notice = file
@@ -665,6 +677,8 @@ enum WorkflowServing {
             try setExcluded(exclude, previous: previous?.excluded ?? [], repo: repo)
             outcome.record.excluded = exclude
         } catch {
+            // The lines that are there stay on record, so that they can still be taken out.
+            outcome.record.excluded = previous?.excluded ?? []
             outcome.problems.append("Couldn't list the links in .git/info/exclude: \(error.localizedDescription) Keep them out of commits by hand.")
         }
         return outcome

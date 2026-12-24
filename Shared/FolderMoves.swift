@@ -377,6 +377,7 @@ enum FolderMoves {
         let leftOut = try LeftOut.now(for: GraphSource(outDirectory: outDirectory))
         try FolderFile.stopIfUnreadable(in: outDirectory)
         try GraphPlans.stopIfUnreadable(in: outDirectory)
+        try WorkflowServing.stopIfUnreadable(in: outDirectory)
         try DataFolder.stopIfUnreadable(fileName, in: outDirectory, read: read)
         var log = try CurationLog(url: decisionsURL(outDirectory))
         let source = absolute(old, root: root)

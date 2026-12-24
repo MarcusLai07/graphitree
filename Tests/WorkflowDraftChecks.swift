@@ -57,6 +57,8 @@ func workflowDraftChecks() throws {
     check(WorkflowDraft.load(from: out) == nil, "one that can't be read is none, not a reset")
     try Data("{}".utf8).write(to: out.appendingPathComponent(WorkflowDraft.fileName))
     check(WorkflowDraft.load(from: out) == nil, "and neither is an empty one")
+    // It isn't written over: SafetyChecks has that.
+    try manager.removeItem(at: out.appendingPathComponent(WorkflowDraft.fileName))
 
     // Two windows share the file: one with nothing waiting leaves the other's changes there.
     try WorkflowDraft.keep(removal, in: out)

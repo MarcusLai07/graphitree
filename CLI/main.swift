@@ -74,7 +74,7 @@ guard let command = words.first else {
 }
 let text = words.dropFirst().joined(separator: " ")
 
-let noFolder = "couldn't find Graphitree's folder. Open a map in Graphitree, run this inside a folder it maps, or pass --graph <folder>."
+let noFolder = "couldn't find Graphitree's folder. Open a map in Graphitree, then run this again."
 
 /// Graphitree's folder for this command. One that was passed over is told beside the answer, not in it.
 func findFolder() -> URL? {

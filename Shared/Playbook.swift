@@ -547,6 +547,21 @@ extension Playbook {
         self.skills = skills
         workflow = values.value(.workflow, or: nil)
     }
+
+    /// Decodes only when reading a playbook steps over nothing: no list, answer or workflow in it has
+    /// another shape.
+    fileprivate struct Whole: Decodable {
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            _ = try values.decodeIfPresent([PlaybookLibrary].self, forKey: .libraries)
+            _ = try values.decodeIfPresent([String: StackAnswer].self, forKey: .stack)
+            _ = try values.decodeIfPresent([String: String].self, forKey: .habits)
+            _ = try values.decodeIfPresent([String: [String: StackAnswer]].self, forKey: .folderStacks)
+            _ = try values.decodeIfPresent([PlaybookRule].self, forKey: .rules)
+            _ = try values.decodeIfPresent([PlaybookSkill].self, forKey: .skills)
+            _ = try values.decodeIfPresent(Workflow.self, forKey: .workflow)
+        }
+    }
 }
 
 // MARK: - Questions
@@ -753,6 +768,14 @@ enum PlaybookFile {
         (try? read(from: directory)) == nil
     }
 
+    /// Whether something in playbook.json isn't in what was loaded from it, such as stack answers when a
+    /// hand edit made one of them plain text. Saving would lose it.
+    static func hasUnread(in directory: URL) -> Bool {
+        let json = directory.appendingPathComponent(jsonName)
+        guard FileManager.default.fileExists(atPath: json.path) else { return false }
+        return (try? JSONDecoder().decode(Playbook.Whole.self, from: Data(contentsOf: json))) == nil
+    }
+
     /// `mine` as it should be saved, by a screen that has held it since `known` was the workflow in
     /// playbook.json. A workflow saved since then stays: only the Workflow screen's review changes it.
     static func keepingWorkflow(_ mine: Playbook, known: Workflow?, in directory: URL) -> Playbook {
@@ -785,7 +808,7 @@ enum PlaybookFile {
     }
 
     /// Writes the JSON Graphitree reads back and the markdown AI tools read. A playbook.json that
-    /// can't be read is kept as playbook.unreadable-<time>.json first, never written over.
+    /// can't be read, or not all of it, is kept as playbook.unreadable-<time>.json first, never written over.
     static func save(_ playbook: Playbook, to directory: URL, now: Date = .now) throws {
         var stamped = playbook
         stamped.updatedAt = now
@@ -794,7 +817,7 @@ enum PlaybookFile {
         encoder.dateEncodingStrategy = .iso8601
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let json = directory.appendingPathComponent(jsonName)
-        if isUnreadable(in: directory) { try keepAside(in: directory, as: "unreadable", now: now) }
+        if hasUnread(in: directory) { try keepAside(in: directory, as: "unreadable", now: now) }
         try encoder.encode(stamped).write(to: json, options: .atomic)
         try markdown(stamped).write(to: directory.appendingPathComponent(markdownName), atomically: true, encoding: .utf8)
     }

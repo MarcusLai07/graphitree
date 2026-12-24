@@ -1620,28 +1620,23 @@ final class AppModel {
         )
     }
 
-    /// Writes or updates the pointer in each repo. Returns the first error, or nil.
+    /// Writes or updates the pointer in each repo. Returns what went wrong, or nil.
     func writeRepoPointers(_ repos: [String], labels: [FolderLabel]) -> String? {
         let places = ProjectPlaces(source: GraphSource(outDirectory: outDirectory), leftOut: LeftOut(lines: []))
-        for repo in repos {
-            do {
-                try RepoPointer.write(repoPointerBlock(for: repo, labels: labels, places: places), repo: (graphRoot as NSString).appendingPathComponent(repo))
-            } catch {
-                return "Couldn't write the pointer in \(repo): \(error.localizedDescription)"
-            }
-        }
-        return nil
+        return changePointers(repos, "write the pointer in") { try RepoPointer.write(repoPointerBlock(for: $0, labels: labels, places: places), repo: $1) }
     }
 
     func removeRepoPointers(_ repos: [String]) -> String? {
-        for repo in repos {
-            do {
-                try RepoPointer.remove(repo: (graphRoot as NSString).appendingPathComponent(repo))
-            } catch {
-                return "Couldn't remove the pointer from \(repo): \(error.localizedDescription)"
-            }
+        changePointers(repos, "remove the pointer from") { try RepoPointer.remove(repo: $1) }
+    }
+
+    /// One repo that can't be changed doesn't stop the rest.
+    private func changePointers(_ repos: [String], _ what: String, _ change: (_ repo: String, _ path: String) throws -> Void) -> String? {
+        let problems = repos.compactMap { repo -> String? in
+            do { try change(repo, (graphRoot as NSString).appendingPathComponent(repo)) } catch { return "Couldn't \(what) \(repo): \(error.localizedDescription)" }
+            return nil
         }
-        return nil
+        return problems.isEmpty ? nil : problems.joined(separator: "\n")
     }
 
     // MARK: - Graph list

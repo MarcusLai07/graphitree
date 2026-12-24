@@ -17,6 +17,8 @@ struct ArrangeView: View {
     @State private var selectedGraph: String?
     @State private var message: String?
     @State private var isSaving = false
+    /// The projects are being looked at again, and what's found replaces what's here.
+    @State private var isReloading = false
     @State private var dropTarget: String?
     @State private var renaming: Renaming?
     @State private var renameText = ""
@@ -47,6 +49,7 @@ struct ArrangeView: View {
                     sideColumn(draft)
                         .frame(width: 290)
                 }
+                .disabled(isReloading)
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -503,7 +506,7 @@ struct ArrangeView: View {
                     .disabled(!isDirty)
                 Spacer(minLength: 4)
                 if isDirty, model.moveBusyReason != nil { Text("Save once the refresh is done").font(.caption).foregroundStyle(.secondary) }
-                if isSaving { ProgressView().controlSize(.small) }
+                if isSaving || isReloading { ProgressView().controlSize(.small) }
                 Button("Save Arrangement") { Task { await save() } }
                     .buttonStyle(GoldButtonStyle())
                     .disabled(!isDirty || isSaving || model.moveBusyReason != nil)
@@ -632,9 +635,12 @@ struct ArrangeView: View {
                     Text("Also updated \(fixed.joined(separator: ", ")).").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(problems, id: \.self) { Text($0).font(.caption).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true) }
+                // As for a move: what's unsaved still has the project where it is now.
+                if isDirty { Text("To undo this, save or revert your changes first.").font(.caption).foregroundStyle(.secondary) }
             }
             Spacer(minLength: 8)
             Button("Undo") {
+                isReloading = true
                 Task {
                     if let failure = await model.undoLastMove() {
                         message = "Couldn't undo: \(failure)"
@@ -646,9 +652,7 @@ struct ArrangeView: View {
                 }
             }
             .buttonStyle(SoftButtonStyle())
-            // As for a move: what's unsaved still has the project where it is now.
             .disabled(model.lastFolderMove != move || isDirty)
-            .help(isDirty ? "Save the arrangement to undo the move" : "Move the folder back")
             Button("Dismiss", systemImage: "xmark") { moved = nil }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
@@ -658,13 +662,18 @@ struct ArrangeView: View {
     }
 
     private func load() async {
+        isReloading = true
+        defer { isReloading = false }
         let result = await model.scanFolders()
         let arrangement = await model.loadArrangement(scan: result)
         scan = result
         saved = arrangement
         draft = arrangement
         history = []
-        do { try FolderFile.stopIfUnreadable(in: model.outDirectory) } catch { message = "Your labels and areas aren't shown. \(error.localizedDescription)" }
+        do {
+            try FolderFile.stopIfUnreadable(in: model.outDirectory)
+            try GraphPlans.stopIfUnreadable(in: model.outDirectory)
+        } catch { message = "Your labels, areas or graphs aren't shown. \(error.localizedDescription)" }
     }
 
     private func save() async {

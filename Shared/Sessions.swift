@@ -116,7 +116,10 @@ enum SessionReader {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("<"), !trimmed.hasPrefix("Caveat:"), !trimmed.hasPrefix("[Request interrupted"),
               !trimmed.hasPrefix("This session is being continued") else { return nil }
-        return String(trimmed.prefix(800))
+        let cut = trimmed.prefix(800)
+        guard cut.endIndex < trimmed.endIndex else { return trimmed }
+        // The word at the cut goes too: a secret cut short may not look like one any more.
+        return String(cut.reversed().drop { $0.isASCII && !$0.isWhitespace }.reversed())
     }
 
     private static func resultText(_ content: Any?) -> String {
@@ -356,11 +359,15 @@ enum SessionDigest {
     /// Shapes of keys, tokens and passwords people paste into a session. The digest can go to a
     /// different provider than the session did, so these never leave the Mac.
     private static let secretPatterns: [(pattern: String, keep: String)] = {
-        // `password`, and names with it in them: `DB_PASSWORD`, `clientSecret`, `aws_secret_access_key`.
+        // `password`, and names with it in them: `DB_PASS`, `clientSecret`, `aws_secret_access_key`, `API key`.
         // How much of what's around it is looked at is limited, so that a long text without spaces stays quick.
-        let name = #"[A-Za-z0-9_.-]{0,40}(?:password|passwd|passphrase|passcode|pwd|secret|token|credential|(?:api|access|private|account)[_-]?key)[A-Za-z0-9_-]{0,40}"#
-        // In quotes it can have spaces, and the quotes can be escaped, as in JSON inside a string.
-        let value = #"(?:\\"(?:(?!\\").)*\\"|"(?:\\.|[^"\\])*"|'[^']*'|`[^`]*`|\S+)"#
+        let key = #"(?:api|access|private|account|secret|encryption|signing)[ _-]?key"#
+        let pass = #"(?-i:(?<![A-Za-z])pass(?![a-z])|Pass(?![a-z])|(?<![A-Z])PASS(?![A-Z]))"#
+        let name = #"[A-Za-z0-9_.-]{0,40}(?:password|passwd|passphrase|passcode|pwd|secret|token|credential|"# + key + "|" + pass + #")[A-Za-z0-9_-]{0,40}"#
+        // In quotes it can have spaces, and the quotes can be escaped, as in JSON inside a string. A quote
+        // that never closes takes the rest, and what's right behind one that does goes too.
+        let quoted = #"(?:"{3}.*?(?:"{3}|$)|\\"(?:(?!\\").)*(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$)|`[^`]*(?:`|$))"#
+        let value = "(?:" + quoted + #"[^\s,;}]*|\S+)"#
         return [
             (#"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)"#, ""),
             (#"\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}"#, ""),
@@ -376,11 +383,14 @@ enum SessionDigest {
             (#"(://[^\s/:@]*:)\S+@"#, "$1[redacted]@"),
             (#"(://)[^\s/:@]{16,}@"#, "$1[redacted]@"),
             (#"(?i)\b(bearer|basic)\s+(?=\S*[0-9=])[A-Za-z0-9._~+/=-]{6,}"#, "$1 [redacted]"),
-            // After a name, however it's set: `=`, `:`, `:=`, `=>`, with the name in quotes or not.
-            (#"(?i)("# + name + #"[\\"'`\]]{0,3}\s*(?::=|=>|[:=])\s*)"# + value, "$1[redacted]"),
+            // After a name, however it's set: `=`, `: `, `:=`, `=>`, `is:`, with the name in quotes, in bold or not.
+            (#"(?i)("# + name + #"[\\"'`\]*]{0,3}(?:\s+is)?\s*(?::=|=>|->|[:=])[\s*]*)"# + value, "$1[redacted]"),
+            (#"(?i)(<"# + name + #">)[^<]+"#, "$1[redacted]"),
             (#"(?i)(?<![A-Za-z0-9_.-])(--?"# + name + #"\s+)(?!\[redacted\])"# + value, "$1[redacted]"),
             (#"((?:^|\s)(?:-u|--user)\s+[^\s:]+:)\S+"#, "$1[redacted]"),
-            (#"(?i)\b((?:password|passphrase|passcode|pwd)\s+(?:is|was|to)\s+)(?!\[redacted\])"# + value, "$1[redacted]"),
+            // In a sentence, or in SQL. After a key's name only what has a digit in it, as sentences go on.
+            (#"(?i)\b((?:password|passphrase|passcode|pwd)\s+(?:(?:is|was|to)\s+|(?=['"])))(?!\[redacted\])"# + value, "$1[redacted]"),
+            (#"(?i)\b((?:token|secret|"# + key + #")\s+(?:is|was)\s+)(?=\S*\d)\S+"#, "$1[redacted]"),
             // Any other long run of letters and digits, such as a token from a service not named above.
             (#"\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}"#, ""),
         ].map { ($0.0, $0.1.isEmpty ? "[redacted]" : $0.1) }

@@ -388,6 +388,8 @@ enum Seeds {
         let manager = FileManager.default
         let repo = (root as NSString).appendingPathComponent(project)
         guard FolderScan.isRepo(repo) else { throw SeedError(message: "\(project) isn't a git repo any more.") }
+        // Without the record, what it writes would pass for the repo's own.
+        try DataFolder.stopIfUnreadable(recordName, in: outDirectory, read: read)
         var result = WriteResult()
         let copies = copiesURL(for: project, outDirectory: outDirectory)
         // What was written before a failure is still recorded, so it's never mistaken for the repo's own.
