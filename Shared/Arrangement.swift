@@ -101,16 +101,29 @@ struct BackupPlan: Codable, Hashable, Sendable {
     /// The repo's name under that login.
     var repo = ""
     var when: When = .manual
+    /// The main folders and made areas whose notes go in it, and `NotesBackup.general`. None until you
+    /// tick one.
+    var notesFrom: [String] = []
 
-    init(destination: Destination = .none, login: String? = nil, repo: String = "", when: When = .manual) {
+    init(destination: Destination = .none, login: String? = nil, repo: String = "", when: When = .manual, notesFrom: [String] = []) {
         self.destination = destination
         self.login = login
         self.repo = repo
         self.when = when
+        self.notesFrom = notesFrom
     }
 
     private enum CodingKeys: String, CodingKey {
-        case destination, login, repo, when
+        case destination, login, repo, when, notesFrom
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(destination, forKey: .destination)
+        try container.encodeIfPresent(login, forKey: .login)
+        try container.encode(repo, forKey: .repo)
+        try container.encode(when, forKey: .when)
+        if !notesFrom.isEmpty { try container.encode(notesFrom, forKey: .notesFrom) }
     }
 
     init(from decoder: Decoder) throws {
@@ -119,6 +132,7 @@ struct BackupPlan: Codable, Hashable, Sendable {
         login = try container.decodeIfPresent(String.self, forKey: .login)
         repo = try container.decodeIfPresent(String.self, forKey: .repo) ?? ""
         when = try container.decodeIfPresent(When.self, forKey: .when) ?? .manual
+        notesFrom = try container.decodeIfPresent([String].self, forKey: .notesFrom) ?? []
     }
 }
 
@@ -623,10 +637,12 @@ struct Arrangement: Equatable, Sendable {
         normalise()
     }
 
-    /// Everything back into one graph, which keeps the home graph's backup.
+    /// Everything back into one graph, which keeps the home graph's backup. No notes go in it until
+    /// they're ticked again, because it holds more folders than it did.
     mutating func merge() {
         guard graphs.count > 1 else { return }
-        let home = graphs.first(where: \.isHome) ?? graphs[0]
+        var home = graphs.first(where: \.isHome) ?? graphs[0]
+        home.backup.notesFrom = []
         graphs = [GraphPlan(id: home.id, name: GraphPlans.defaultName, areaIDs: graphs.flatMap(\.areaIDs), backup: home.backup, isHome: true)]
         isOneGraph = true
         normalise()
@@ -774,6 +790,14 @@ struct Arrangement: Equatable, Sendable {
     mutating func setBackup(_ backup: BackupPlan, forGraph id: String) {
         guard let index = graphs.firstIndex(where: { $0.id == id }) else { return }
         graphs[index].backup = backup
+    }
+
+    /// Ticks a main folder's notes for a graph's backup, or takes the tick off. Notes go in one backup at most.
+    mutating func setNotes(_ folder: String, _ isOn: Bool, forGraph id: String) {
+        for index in graphs.indices where isOn || graphs[index].id == id {
+            graphs[index].backup.notesFrom.removeAll { $0 == folder }
+            if isOn, graphs[index].id == id { graphs[index].backup.notesFrom = (graphs[index].backup.notesFrom + [folder]).sorted() }
+        }
     }
 
     mutating func makeHome(_ id: String) {

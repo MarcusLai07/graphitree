@@ -30,6 +30,8 @@ struct NavigationRail: View {
                     .help("How work moves from idea to production, and prompts for skills")
                 row("Folders", symbol: "folder", target: .folders(nil), isOn: isFoldersOpen)
                     .help("Browse every item, arrange folders and back them up")
+                row("Notes", symbol: "note.text", target: .notes)
+                    .help(NotesPage.subtitle)
                 row("AI Models", symbol: "brain.head.profile", target: .agents) { chatLogo }
                     .help(chatHelp)
                 row("Usage", symbol: "gauge.with.dots.needle.33percent", target: .usage) { usageBadge }

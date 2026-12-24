@@ -49,6 +49,8 @@ struct MoveFixups: Codable, Hashable, Sendable {
     var folderStack = false
     /// Repos inside that follow the workflow, whose record followed.
     var servedRepos: Int?
+    /// Projects inside whose notes are kept in Graphitree, and whose record followed.
+    var notes: Int?
     /// What couldn't be fixed, in words.
     var problems: [String] = []
 
@@ -61,6 +63,7 @@ struct MoveFixups: Codable, Hashable, Sendable {
         if !worktrees.isEmpty { lines.append(worktrees.count == 1 ? "a worktree link" : "\(worktrees.count) worktree links") }
         if folderStack { lines.append("its stack in the playbook") }
         if let servedRepos, servedRepos > 0 { lines.append(servedRepos == 1 ? "its place in Workflow › Repos" : "\(servedRepos) places in Workflow › Repos") }
+        if let notes { lines.append(notes == 1 ? "its notes" : "\(notes) projects' notes") }
         if remoteAfter != nil { lines.append("its remote") }
         return lines
     }
@@ -302,7 +305,8 @@ enum FolderMoves {
             check.yours.append("direnv asks you to approve its .envrc again in the new place (direnv allow).")
         }
         if let sessions = claudeProjectFolder(for: source) {
-            check.yours.append("Claude Code keeps its sessions and memory for it in \(AgentGuide.abbreviate(sessions)), named after the old path. Sessions in the new place start without them; Graphitree leaves that folder alone.")
+            let what = NotesPlaces.load(from: outDirectory).folder(of: request.item) == nil ? "sessions and memory" : "sessions"
+            check.yours.append("Claude Code keeps its \(what) for it in \(AgentGuide.abbreviate(sessions)), named after the old path. Sessions in the new place start without them; Graphitree leaves that folder alone.")
         }
         if oldMain != newMain, RepoPointer.existingBlock(in: (try? String(contentsOfFile: RepoPointer.targetFile(repo: source), encoding: .utf8)) ?? "") != nil {
             check.yours.append("Its \((RepoPointer.targetFile(repo: source) as NSString).lastPathComponent) has Graphitree's pointer, written for \(oldMain)/. Update it from Pointers after the move; it's committed with the repo.")
@@ -315,11 +319,11 @@ enum FolderMoves {
     /// Moves or renames a folder under the root, then fixes what pointed at the old path. Never
     /// replaces anything. `arrangement` is the saved one; nil leaves `folders.json` alone.
     @discardableResult
-    static func perform(_ request: MoveRequest, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String? = nil, now: Date = .now) throws -> FolderMove {
+    static func perform(_ request: MoveRequest, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String? = nil, notes: NotesMover? = nil, now: Date = .now) throws -> FolderMove {
         let found = blockers(request, root: root, labels: arrangement?.labels ?? [])
         guard found.isEmpty else { throw PlaybookError(message: found.joined(separator: " ")) }
         guard !request.changesNothing else { throw PlaybookError(message: "That's where it already is.") }
-        let fixups = try relocate(from: request.item, to: request.target, root: root, outDirectory: outDirectory, arrangement: arrangement, remote: newRemote, restoring: nil, now: now)
+        let fixups = try relocate(from: request.item, to: request.target, root: root, outDirectory: outDirectory, arrangement: arrangement, remote: newRemote, restoring: nil, notes: notes, now: now)
         let move = FolderMove(from: request.item, to: request.target, at: now, fixups: fixups)
         try save(load(from: outDirectory) + [move], to: outDirectory)
         return move
@@ -351,7 +355,7 @@ enum FolderMoves {
 
     /// Puts the last move back, if nothing has taken its old place, and undoes its fix-ups.
     @discardableResult
-    static func undoLast(root: String, log outDirectory: URL, arrangement: Arrangement? = nil, now: Date = .now) throws -> FolderMove? {
+    static func undoLast(root: String, log outDirectory: URL, arrangement: Arrangement? = nil, notes: NotesMover? = nil, now: Date = .now) throws -> FolderMove? {
         var moves = load(from: outDirectory)
         guard let last = moves.popLast() else { return nil }
         let fileManager = FileManager.default
@@ -365,19 +369,20 @@ enum FolderMoves {
         if let before = last.fixups?.remoteBefore, let after = last.fixups?.remoteAfter, originURL(repo: absolute(last.to, root: root)) == after {
             remote = before
         }
-        _ = try relocate(from: last.to, to: last.from, root: root, outDirectory: outDirectory, arrangement: last.fixups == nil ? nil : arrangement, remote: remote, restoring: last.fixups, now: now)
+        _ = try relocate(from: last.to, to: last.from, root: root, outDirectory: outDirectory, arrangement: last.fixups == nil ? nil : arrangement, remote: remote, restoring: last.fixups, notes: notes, now: now)
         try save(moves, to: outDirectory)
         return last
     }
 
     /// The move itself and every fix-up. Fix-ups that fail are noted, not thrown: the folder has
     /// already moved by then, and the note says what to do by hand.
-    private static func relocate(from old: String, to new: String, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String?, restoring: MoveFixups?, now: Date) throws -> MoveFixups {
+    private static func relocate(from old: String, to new: String, root: String, outDirectory: URL, arrangement: Arrangement?, remote newRemote: String?, restoring: MoveFixups?, notes: NotesMover?, now: Date) throws -> MoveFixups {
         // Read before anything moves, so that a file that can't be read stops it.
         let leftOut = try LeftOut.now(for: GraphSource(outDirectory: outDirectory))
         try FolderFile.stopIfUnreadable(in: outDirectory)
         try GraphPlans.stopIfUnreadable(in: outDirectory)
         try WorkflowServing.stopIfUnreadable(in: outDirectory)
+        try NotesPlaces.stopIfUnreadable(in: outDirectory)
         try DataFolder.stopIfUnreadable(fileName, in: outDirectory, read: read)
         var log = try CurationLog(url: decisionsURL(outDirectory))
         let source = absolute(old, root: root)
@@ -386,6 +391,8 @@ enum FolderMoves {
         let realSource = realPath(source)
         var fixups = MoveFixups()
 
+        // While Claude's folder for the old place is still this project's.
+        _ = notes?.bringLateNotes()
         guard Darwin.rename(source, destination) == 0 else {
             let reason = String(cString: strerror(errno))
             throw PlaybookError(message: "Couldn't move \(old): \(reason).")
@@ -487,6 +494,13 @@ enum FolderMoves {
             if followed > 0 { fixups.servedRepos = followed }
         } catch {
             fixups.problems.append("Workflow still lists its served repos under the old path: \(error.localizedDescription) Stop Serving there and serve them again.")
+        }
+
+        do {
+            let followed = try notes?.followMove(from: old, to: new) ?? NotesPlaces.followMove(from: old, to: new, root: root, in: outDirectory)
+            if followed > 0 { fixups.notes = followed }
+        } catch {
+            fixups.problems.append("Notes still lists its notes under the old path: \(error.localizedDescription)")
         }
 
         // A main folder's own stack answers follow its new name.
@@ -639,8 +653,7 @@ enum FolderMoves {
     /// Claude Code's folder for a project's sessions and memory, when there is one: the path with
     /// every character but letters and digits as `-`.
     static func claudeProjectFolder(for path: String, home: String = NSHomeDirectory()) -> String? {
-        let name = String(path.map { $0.isLetter || $0.isNumber ? $0 : "-" })
-        let folder = (home as NSString).appendingPathComponent(".claude/projects/" + name)
+        let folder = ClaudeNotes.projectsFolder(home: home).appendingPathComponent(ClaudeNotes.folderName(for: path)).path
         return FileManager.default.fileExists(atPath: folder) ? folder : nil
     }
 
@@ -787,6 +800,8 @@ extension Arrangement {
             var seen = Set<String>()
             // A folder that's in no graph can share an area with others now, and doesn't take them along.
             graph.areaIDs = graph.areaIDs.filter { id in !next.isSaved(mapped(id)) || isSaved(id) }.map(mapped).filter { seen.insert($0).inserted }
+            // A main folder's tick for its notes goes with its name, and goes off when it's a main folder no more.
+            graph.backup.notesFrom = graph.backup.notesFrom.compactMap { oldIsMain && $0 == old ? labelPaths[old] : $0 }
             return graph
         }
 

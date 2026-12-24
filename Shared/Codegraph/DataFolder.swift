@@ -24,6 +24,7 @@ enum DataFolder {
         ("The workflow your repos are served", [WorkflowServing.recordName, WorkflowDraft.fileName, "served"]),
         ("What new repos were given", [Seeds.recordName, Seeds.copiesFolder]),
         ("Folders you moved", [FolderMoves.fileName]),
+        ("Notes your AI tools keep", [NotesPlaces.folderName]),
         ("The guide AI tools read", [AgentGuide.fileName]),
     ]
     static let ownFiles = contents.flatMap(\.files)

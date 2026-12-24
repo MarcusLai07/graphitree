@@ -391,7 +391,7 @@ enum SessionDigest {
             (#"(?i)(?<![A-Za-z0-9_.-])(--?"# + name + #"\s+)(?!\[redacted\])"# + value, "$1[redacted]"),
             (#"((?:^|\s)(?:-u|--user)\s+[^\s:]+:)\S+"#, "$1[redacted]"),
             // In a sentence, or in SQL. After a key's name only what has a digit in it, as sentences go on.
-            (#"(?i)\b((?:password|passphrase|passcode|pwd)\s+(?:(?:is|was|to)\s+|(?=['"])))(?!\[redacted\])"# + value, "$1[redacted]"),
+            (#"(?i)\b((?:password|passphrase|passcode|pwd)\s+(?:(?:is|was|to)\s+|(?=['"`])))(?!\[redacted\])"# + value, "$1[redacted]"),
             (#"(?i)\b((?:token|secret|"# + key + #")\s+(?:is|was)\s+)(?=\S*\d)\S+"#, "$1[redacted]"),
             // Any other long run of letters and digits, such as a token from a service not named above.
             (#"\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}"#, ""),
@@ -405,6 +405,27 @@ enum SessionDigest {
             result = result.replacingOccurrences(of: pattern, with: keep, options: .regularExpression)
         }
         return result
+    }
+
+    /// Whether a note has a key, token or password in it. Notes are full of long names, dates and the
+    /// number of the session they're from, so of the long runs above only one with a long mixed part counts,
+    /// or with several shorter ones, as a key with dashes has. Not the name macOS gives its folder for
+    /// temporary files, nor a whole commit, nor a name in code such as `getPresignedS3UploadUrl`. `tokens`
+    /// are what a design or a model has, unless what's behind them is neither a word nor a number.
+    static func hasSecret(_ text: String) -> Bool {
+        let text = text.replacing(/(?i:\b[\w-]*tokens\b(?=[^\w]*(?:\d[\d.,]*[km]?\b|[a-z]+\b|$)))/, with: "")
+        if secretPatterns.dropLast().contains(where: { text.range(of: $0.pattern, options: .regularExpression) != nil }) { return true }
+        // Only now, because a key can be such a number too, and then it's named as one.
+        let rest = text.replacing(/\b[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b|\/var\/folders\/\w+\/\w+|\b[Cc]ommit [0-9a-f]{40}\b/, with: "")
+        func isMixed(_ part: Substring) -> Bool { part.contains(where: \.isNumber) && part.contains(where: \.isLetter) }
+        // Words that each start with a capital, or are all capitals, with short numbers between them.
+        func isName(_ run: Substring) -> Bool { run.wholeMatch(of: /(?:[A-Z]?[a-z]{2,}|[A-Z]{1,4}(?=[A-Z][a-z]|\d|$)|\d{1,2}(?=[A-Z]|$|[a-z]{3}))+/) != nil }
+        if rest.matches(of: /[A-Za-z0-9]{20,}/).contains(where: { isMixed($0.output) && !isName($0.output) }) { return true }
+        return rest.matches(of: /[A-Za-z0-9_-]{32,}/).contains { run in
+            // `phase2` and `24h` are words.
+            let parts = run.output.split { "-_".contains($0) }.filter { isMixed($0) && $0.count > 3 && $0.wholeMatch(of: /[a-z]+\d{1,3}|\d{1,3}[a-z]{1,3}/) == nil }
+            return parts.count > 1 || parts.contains { $0.count > 16 }
+        }
     }
 
     static let instructions = """

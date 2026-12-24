@@ -582,7 +582,7 @@ func answerToolChecks() throws {
 
     // MARK: The MCP tools
 
-    expectEqual(MCPServer.toolList.compactMap { $0["name"] as? String }, ["find_pick", "get_stack", "how_owner_works", "get_workflow", "read_playbook", "ask_graph", "what_depends_on", "list_folders"], "the tools keep their names")
+    expectEqual(MCPServer.toolList.compactMap { $0["name"] as? String }, ["find_pick", "get_stack", "how_owner_works", "get_workflow", "read_playbook", "ask_graph", "what_depends_on", "list_folders", "get_notes"], "the tools keep their names")
     func options(_ name: String) -> [String] {
         let tool = MCPServer.toolList.first { $0["name"] as? String == name }
         return ((tool?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])?.keys.sorted() ?? []
@@ -688,6 +688,11 @@ func answerToolChecks() throws {
     check(!guide.lowercased().contains("graphify") && !guide.contains("saves") && !guide.contains("token"), "the guide names no graphify, and claims no saving")
     check(guide.contains("`graphitree ask \"<the task>\"`") && guide.contains("`graphitree affected \"<name>\"`") && guide.contains("\"everywhere\""), "it says how to ask here, and across projects")
     check(guide.contains("`ask_graph`") && guide.contains("`what_depends_on`") && guide.contains("\"project\""), "by command or by MCP tool")
+    check(!guide.contains("graphitree notes") && !guide.contains("get_notes"), "with no notes kept, there's nothing about them")
+    var withNotes = inputs
+    withNotes.hasNotes = true
+    let noted = AgentGuide.text(withNotes)
+    check(noted.contains("`graphitree notes`") && noted.contains("`graphitree notes save --name <name> --about <line> --kind <kind> --by <your name>`") && noted.contains("`get_notes`"), "with some, it says how to read and save them")
     check(guide.contains("`--all`") && !guide.contains("--in"), "with one graph, across is every project")
     inputs.graphs = [GuideGraph(name: "Work", projects: ["work/shop", "work/till"]), GuideGraph(name: "Home", projects: ["home/notes"])]
     check(AgentGuide.text(inputs).contains("`--in <graph>`") && !AgentGuide.text(inputs).contains("--all"), "with separate ones, it's one graph")

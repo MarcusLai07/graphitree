@@ -17,7 +17,7 @@ struct UninstallPlan: Equatable, Sendable {
     struct Edit: Equatable, Sendable {
         let tool: String
         let file: String
-        /// The MCP settings' format, or nil for an instructions file with Graphitree's block.
+        /// The MCP settings' format, or nil for an instructions file with one of Graphitree's blocks.
         let format: ChatApp.Format?
     }
 
@@ -41,6 +41,8 @@ struct UninstallPlan: Equatable, Sendable {
     var backupCopies: [URL]
     /// The projects and worktrees with an index, or a `codegraph.json` Graphitree wrote.
     var indexes: [URL] = []
+    /// Graphitree's folders that keep notes, which go back to where Claude Code has them.
+    var notes: [URL] = []
     /// Graphitree's folders that are there, the open one first.
     var dataFolders: [URL]
     /// Repos the workflow is served to, whose links and notice stay.
@@ -73,7 +75,7 @@ struct UninstallPlan: Equatable, Sendable {
             + customFiles.map(AgentSetup.customTarget).map { ($0.name, $0.file) }
         for (tool, file) in instructionFiles where !files.contains(file) {
             files.append(file)
-            if let text = try? String(contentsOfFile: file, encoding: .utf8), AgentSetup.isConnected(text) {
+            if let text = try? String(contentsOfFile: file, encoding: .utf8), AgentSetup.isConnected(text) || RulesBlock.isIn(text) {
                 edits.append(Edit(tool: tool, file: file, format: nil))
             }
         }
@@ -149,6 +151,7 @@ struct UninstallPlan: Equatable, Sendable {
             trash: trash,
             backupCopies: copies.sorted { $0.path < $1.path },
             indexes: indexes(of: folders),
+            notes: folders.filter { NotesPlaces.problem(in: $0) != nil || !NotesPlaces.load(from: $0).places.isEmpty },
             dataFolders: folders,
             servedRepos: folders.reduce(0) { $0 + WorkflowServing.load(from: $1).repos.count },
             keepsGraphify: keepsGraphify,
@@ -209,6 +212,7 @@ struct UninstallPlan: Equatable, Sendable {
         if hasClaudeSignIn {
             lines.append("Delete Graphitree's own sign-in to Claude from the Keychain. Claude Code's sign-in stays.")
         }
+        if !notes.isEmpty { lines.append("Put the notes kept in Graphitree back with Claude Code") }
         if !indexes.isEmpty {
             lines.append("Delete the index in \(indexes.count) project\(indexes.count == 1 ? "" : "s and worktrees") (\(ProjectIndex.folderName)), and any codegraph.json Graphitree wrote there")
         }
@@ -295,6 +299,8 @@ enum Uninstaller {
         var removeDefaults: (String) -> Void
         /// Waits for an index that's being written, and gives up after a while.
         var removeIndex: (URL) throws -> Void
+        /// Returns what couldn't be put back.
+        var putBackNotes: (URL) -> [String]
 
         static let live = Effects(
             trash: { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
@@ -304,7 +310,8 @@ enum Uninstaller {
                 UserDefaults.standard.removePersistentDomain(forName: domain)
                 CFPreferencesAppSynchronize(domain as CFString)
             },
-            removeIndex: { try ProjectIndex(folder: $0, program: .at(CodegraphSetup.programPath(support: AppSupport.root)), locks: AppSupport.locks).remove() }
+            removeIndex: { try ProjectIndex(folder: $0, program: .at(CodegraphSetup.programPath(support: AppSupport.root)), locks: AppSupport.locks).remove() },
+            putBackNotes: { NotesMover.live($0).putBackAll() }
         )
     }
 
@@ -321,7 +328,8 @@ enum Uninstaller {
             do { try manager.removeItem(atPath: link) } catch { problems.append("Couldn't remove \(abbreviate(link)): \(error.localizedDescription)") }
         }
 
-        // Before Graphitree's own folder goes, because that's where projects are locked.
+        // Before Graphitree's own folder goes, because that's where projects and notes are locked.
+        for folder in plan.notes { problems += effects.putBackNotes(folder) }
         for folder in plan.indexes {
             do { try effects.removeIndex(folder) } catch { problems.append("Couldn't remove the index in \(abbreviate(folder.path)): \(error.localizedDescription)") }
         }
@@ -349,7 +357,7 @@ enum Uninstaller {
                     if let format = edit.format {
                         try AgentSetup.write(AgentSetup.mcpConfigRemovingServer(data, format: format), to: edit.file)
                     } else {
-                        let updated = AgentSetup.removing(from: try AgentSetup.text(at: edit.file) ?? "")
+                        let updated = RulesBlock.removing(from: AgentSetup.removing(from: try AgentSetup.text(at: edit.file) ?? ""))
                         // A file that held nothing but Graphitree's block goes; its copy is kept.
                         if updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             try manager.removeItem(atPath: edit.file)

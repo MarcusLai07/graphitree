@@ -264,7 +264,7 @@ extension GraphIndex {
     }
 
     /// The words worth looking for: three letters or more, each once, without the ones any question has.
-    private static func words(of question: String) -> [String] {
+    static func words(of question: String) -> [String] {
         let words = question.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
         return Set(words.filter { $0.count >= 3 && !commonWords.contains($0) }).sorted()
     }

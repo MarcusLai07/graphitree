@@ -165,6 +165,7 @@ final class Workspace: @unchecked Sendable {
             playbookSummary: hasPlaybook ? PlaybookFile.guideSummary(PlaybookFile.load(from: source.outDirectory)) : [],
             folders: guideFolders(),
             graphs: places.graphs.map { GuideGraph(name: $0.name, projects: $0.projects) },
+            hasNotes: NotesPlaces.hasSome(in: source.outDirectory),
             command: CommandLineTool.shellCommand(home: NSHomeDirectory())
         ))
     }

@@ -21,6 +21,16 @@ graphitree: your code knowledge base and playbook, for you and your AI tools.
       --budget <tokens>            About how much to return
   graphitree affected "<name>"     Where a function, class or file is used, such as Cart.add. Takes
                                    the same options
+  graphitree notes [words]         What's been learned about the project you're in: the list, or the
+                                   notes that fit the words, in full
+      --all                        Also name the notes of projects that go with it
+  graphitree notes save            Save a note on the project you're in, with its text on standard
+                                   input. It can't have keys or passwords in it
+      --name <name>                A short name, such as round-once
+      --about <line>               What it's about, in a line
+      --kind <kind>                project, feedback, reference or user
+      --by <tool>                  Which AI tool is saving it
+      --replace                    Put it in place of the note with that name
   graphitree folders               What each main folder is for
   graphitree guide                 The agent guide
   graphitree where                 What a question asked here would be about
@@ -49,14 +59,14 @@ var index = 0
 while index < arguments.count {
     let argument = arguments[index]
     switch argument {
-    case "--graph", "--project", "--folder", "--budget", "--update", "--in":
+    case "--graph", "--project", "--folder", "--budget", "--update", "--in", "--name", "--about", "--kind", "--by":
         guard index + 1 < arguments.count else {
             FileHandle.standardError.write(Data("\(argument) needs a value.\n".utf8))
             exit(2)
         }
         options[argument] = arguments[index + 1]
         index += 2
-    case "--all", "--json", "--if-due", "--dry-run", "--scheduled", "--yes", "--setup", "--rebuild":
+    case "--all", "--json", "--if-due", "--dry-run", "--scheduled", "--yes", "--setup", "--rebuild", "--replace":
         flags.insert(argument)
         index += 1
     case "-h", "--help", "help":
@@ -215,6 +225,17 @@ do {
     case "affected":
         guard !text.isEmpty else { fail("name a function, class or file") }
         print(try tools.affected(text, asked))
+    case "notes":
+        // `notes save` alone looks for the word.
+        if let name = options["--name"] {
+            guard text == "save" else { fail("to save a note, run: graphitree notes save --name \(name) --about <line> --kind <kind>, with the text on standard input") }
+            guard isatty(STDIN_FILENO) == 0 else { fail("give the note's text on standard input, such as: echo \"...\" | graphitree notes save --name \(name) …") }
+            let note = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+            print(try tools.saveNote(name: name, about: options["--about"] ?? "", kind: options["--kind"] ?? "", by: options["--by"], text: note, replacing: flags.contains("--replace")))
+        } else {
+            print(try tools.notes(text, all: flags.contains("--all")))
+            if text == "save" { print("\nTo save a note: graphitree notes save --name <name> --about <line> --kind <project|feedback|reference|user> --by <your name>, with its text on standard input") }
+        }
     case "folders":
         print(tools.folders())
     case "guide":

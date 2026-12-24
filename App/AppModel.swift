@@ -50,6 +50,9 @@ final class AppModel {
     /// What was changed in the old folder since the move, until the person has been told.
     private(set) var changedInOldFolder: [String] = []
 
+    /// The notes AI tools keep about each project.
+    let notes = NotesModel()
+
     /// The monthly library check, and when it last ran.
     var freshness = FreshnessSettings() {
         didSet { if freshness != oldValue { freshness.save() } }
@@ -619,6 +622,31 @@ final class AppModel {
         }
     }
 
+    /// Every file an AI tool reads its instructions from, the ones added by hand included.
+    var instructionFiles: [String] {
+        let custom = (UserDefaults.standard.string(forKey: "customAgentFiles") ?? "").split(separator: "\n").map(String.init)
+        return AICatalog.codingTools.map { $0.instructionsFile(home: agentHome) } + custom
+    }
+    /// What went wrong the last time the tools' copies of your rules were brought up to date.
+    private(set) var rulesProblems: [String] = []
+
+    /// Your rules as each tool's file should have them.
+    func rulesTexts(_ playbook: Playbook) -> [String: String] {
+        RulesBlock.texts(for: instructionFiles, playbook, command: CommandLineTool.shellCommand(home: agentHome), hasNotes: NotesPlaces.hasSome(in: outDirectory), home: agentHome)
+    }
+
+    /// Brings the tools' copies of your rules up to date, in the files that have them.
+    func refreshRules(_ playbook: Playbook) {
+        let texts = rulesTexts(playbook)
+        rulesProblems = RulesBlock.refresh(files: instructionFiles) { texts[$0] }.problems
+    }
+
+    /// The first notes were moved here, or the last ones went back to Claude.
+    func notesCameOrWent() {
+        refreshAgentGuideIfPresent()
+        refreshRules(loadPlaybook())
+    }
+
     /// Keeps an existing guide in step with the graph. A guide nobody asked for is never created.
     func refreshAgentGuideIfPresent() {
         guard FileManager.default.fileExists(atPath: guidePath) else { return }
@@ -724,6 +752,7 @@ final class AppModel {
 
     /// Coming back to the app, such as after signing in in Terminal, checks what was wrong again.
     func appBecameActive() {
+        notes.appBecameActive(model: self)
         let problems = connectionHealth.filter { $0.value.isProblem }.map(\.key)
         guard !problems.isEmpty, Date.now.timeIntervalSince(lastActiveCheck) > 15 else { return }
         lastActiveCheck = .now
@@ -777,7 +806,10 @@ final class AppModel {
         }
         // Repos the workflow is served to link to these skills, so they change with the playbook.
         WorkflowServing.refreshStore(outDirectory: directory)
-        if directory.standardizedFileURL == playbookDirectory.standardizedFileURL { refreshAgentGuideIfPresent() }
+        if directory.standardizedFileURL == playbookDirectory.standardizedFileURL {
+            refreshAgentGuideIfPresent()
+            refreshRules(playbook)
+        }
         return nil
     }
 
@@ -1177,11 +1209,11 @@ final class AppModel {
         if let busy = moveBusyReason { return busy }
         let root = graphRoot
         let out = outDirectory
-        let arrangement = await loadArrangement()
+        let arrangement = await loadArrangement(), notes = NotesMover.live(out, home: agentHome)
         let failure: String? = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    try FolderMoves.undoLast(root: root, log: out, arrangement: arrangement)
+                    try FolderMoves.undoLast(root: root, log: out, arrangement: arrangement, notes: notes)
                     continuation.resume(returning: nil)
                 } catch {
                     continuation.resume(returning: error.localizedDescription)
@@ -1218,11 +1250,11 @@ final class AppModel {
         let arrangement = await loadArrangement()
         if let busy = moveBusyReason { return .failure(PlaybookError(message: busy)) }
         let root = graphRoot
-        let out = outDirectory
+        let out = outDirectory, notes = NotesMover.live(out, home: agentHome)
         let result: Result<FolderMove, PlaybookError> = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    continuation.resume(returning: .success(try FolderMoves.perform(request, root: root, outDirectory: out, arrangement: arrangement, remote: remote)))
+                    continuation.resume(returning: .success(try FolderMoves.perform(request, root: root, outDirectory: out, arrangement: arrangement, remote: remote, notes: notes)))
                 } catch let error as PlaybookError {
                     continuation.resume(returning: .failure(error))
                 } catch {
@@ -1474,7 +1506,7 @@ final class AppModel {
         guard !isRestoring, !isMoving else { return }
         finishRestore()
         isRestoring = true
-        let out = outDirectory, cache = Self.indexDirectory
+        let out = outDirectory, cache = Self.indexDirectory, home = agentHome
         let result: Result<BackupRestore.Added, PlaybookError> = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let log: (String) -> Void = { line in Task { @MainActor [weak self] in self?.restoreLog += line + "\n" } }
@@ -1489,7 +1521,7 @@ final class AppModel {
                         found.append(try BackupRestore.decisions(from: folder, index: GraphIndex.openCombined(source: GraphSource(outDirectory: out), cacheDirectory: cache)))
                     }
                     log("Adding what isn't here yet")
-                    continuation.resume(returning: .success(try BackupRestore.add(found, to: out, now: .now)))
+                    continuation.resume(returning: .success(try BackupRestore.add(found, to: out, now: .now, mover: { .live($0, home: home) })))
                 } catch {
                     log("Stopped")
                     continuation.resume(returning: .failure(PlaybookError(message: error.localizedDescription)))
@@ -1498,7 +1530,9 @@ final class AppModel {
         }
         isRestoring = false
         lastRestore = (out, result)
-        guard case .success = result, out == outDirectory else { return }
+        guard case .success(let added) = result, out == outDirectory else { return }
+        // Other tools are told about notes once some are kept.
+        if added.notes > 0 { refreshRules(loadPlaybook()) }
         FolderScan.forgetDetectedGroups(root: graphRoot)
         settingsRevision += 1
         syncBackgroundJob()

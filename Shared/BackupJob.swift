@@ -49,7 +49,13 @@ struct QuietBackups {
 
     /// When a decision was last saved. The same content saved again counts too.
     static func lastSaved(in folder: URL) -> Date {
-        BackupContents.fileNames.compactMap { (try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent($0).path))?[.modificationDate] as? Date }.max() ?? .distantPast
+        var files = BackupContents.fileNames.map(folder.appendingPathComponent)
+        // Notes count once some are ticked. A folder's own date changes when a note in it is deleted.
+        if (GraphPlans.load(from: folder) ?? []).contains(where: { !$0.backup.notesFrom.isEmpty }) {
+            let notes = NotesPlaces.folder(in: folder)
+            files += [notes] + ((FileManager.default.enumerator(at: notes, includingPropertiesForKeys: nil)?.allObjects ?? []) as? [URL] ?? [])
+        }
+        return files.compactMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date }.max() ?? .distantPast
     }
 
     /// The graphs that may be due.
@@ -229,6 +235,7 @@ enum BackupJob {
                     var text = "\(counted(bundle.decisions, "decision")) in \(counted(bundle.files.count, "file")), \(size), to \(target)"
                     text += "; signs as \(identity(for: current, accounts: accounts)?.display ?? "git's own identity")"
                     if !bundle.untold.isEmpty { text += "; \(BackupMessages.untold(bundle.untold.count))" }
+                    if !bundle.notesLeftOut.isEmpty { text += "; \(BackupMessages.notesLeftOut(bundle.notesLeftOut.count))" }
                     lines.append(Line(graph: current.name, message: text))
                     let newFolders = DecisionOwners(arrangement: arrangement, map: FolderFile.load(from: outDirectory), plans: saved).newFolders(in: current)
                     for warning in BackupWarnings.warnings(graph: current, arrangement: arrangement, accounts: accounts, root: root, newFolders: newFolders, dismissed: []) {
@@ -243,7 +250,8 @@ enum BackupJob {
                 )
                 // One can drop out of a backup by itself, as when the only folder of its name has gone.
                 let untold = bundle.untold.isEmpty ? "" : " \(BackupMessages.untold(bundle.untold.count))."
-                lines.append(Line(graph: current.name, message: outcome.message + untold))
+                let left = bundle.notesLeftOut.isEmpty ? "" : " \(BackupMessages.notesLeftOut(bundle.notesLeftOut.count))."
+                lines.append(Line(graph: current.name, message: outcome.message + untold + left))
             } catch is BackupBusy {
                 lines.append(Line(graph: current.name, message: "Skipped: another backup is running."))
             } catch {
@@ -341,6 +349,8 @@ enum BackupRestore {
         var graphs: [GraphPlan] = []
         /// Only a home graph's backup from before 0.12 has one.
         var playbook: Playbook?
+        /// By project, where the owner ticked them for the backup.
+        var notes: [NotesBackup.Saved] = []
         /// Whether the folder it's from had more graphs than this one.
         var isOneOfSeveral = false
         /// What can't come back, in words.
@@ -368,6 +378,9 @@ enum BackupRestore {
         if !FileManager.default.fileExists(atPath: url(LeftOut.fileName).path), let map = found.map {
             found.leftOutByLabels = (map.folders.filter { !$0.isIncluded }.map(\.path) + map.placement.filter(\.value.isLeftOut).keys).sorted().map(LeftOut.whole)
         }
+        let notes = NotesBackup.saved(in: folder)
+        found.notes = notes.notes
+        found.lost += notes.lost
         found.isOneOfSeveral = read(BackupContents.readmeName) { try String(contentsOf: $0, encoding: .utf8) }?.contains(BackupContents.severalMark) == true
 
         guard let log = read(BackupContents.rulesName, { try CurationLog(url: $0) }) else { return found }
@@ -420,6 +433,9 @@ enum BackupRestore {
 
         var rules = 0
         var leftOut = 0
+        var notes = 0
+        /// The repos with restored notes that aren't on this Mac yet.
+        var waiting = 0
         var labels = Setting.none
         var graphs = Setting.none
         var playbook = Setting.none
@@ -431,9 +447,9 @@ enum BackupRestore {
         /// What was done, for the person to read.
         var summary: [String] {
             var lines: [String] = []
-            let counts = [(rules, "cleanup decision"), (leftOut, "left-out path")].filter { $0.0 > 0 }.map { counted($0.0, $0.1) }
+            let counts = [(rules, "cleanup decision"), (leftOut, "left-out path"), (notes, "note")].filter { $0.0 > 0 }.map { counted($0.0, $0.1) }
             if !counts.isEmpty {
-                lines.append("Added \(counts.joined(separator: " and ")).")
+                lines.append("Added \(counts.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))).")
             } else if labels != .taken, graphs != .taken, playbook != .taken {
                 lines.append(lost.isEmpty ? "Everything in it was here already." : "Nothing was added.")
             }
@@ -441,6 +457,7 @@ enum BackupRestore {
                 lines.append("\(name): \(setting == .taken ? "taken from the backup" : "yours stay as they were").")
             }
             if playbook != .none { lines.append("Your Playbook: \(playbook == .taken ? "taken from the backup." : "yours stays as it was. The backup's isn't restored.")") }
+            if waiting > 0 { lines.append("The notes on \(counted(waiting, "repo")) that \(waiting == 1 ? "isn't" : "aren't") on this Mac wait in Notes. Claude reads them once the repo is where it was.") }
             if hasRest { lines.append("Folders that aren't in the backup go in a graph called \(restName), which isn't backed up.") }
             return lines
         }
@@ -451,8 +468,8 @@ enum BackupRestore {
     private static let restID = "everything-else"
 
     /// Adds what backups have to the folder in use. Nothing that's there is replaced or taken away,
-    /// and what's there already isn't added again.
-    static func add(_ backups: [Decisions], to folder: URL, now: Date) throws -> Added {
+    /// and what's there already isn't added again. `mover` puts the notes back.
+    static func add(_ backups: [Decisions], to folder: URL, now: Date, mover: (URL) -> NotesMover = { .live($0) }) throws -> Added {
         guard !backups.isEmpty else { throw PlaybookError(message: "Pick at least one backup to restore.") }
         guard DataFolder.isOne(folder) else { throw PlaybookError(message: "\(BackupContents.notMoved(folder)) Move them first, then restore.") }
         func isMissing(_ name: String) -> Bool { !FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) }
@@ -491,6 +508,19 @@ enum BackupRestore {
         let lines = unique(backups.flatMap(\.leftOut) + byLabels).filter { !here.contains($0) }
         _ = try LeftOut.change(in: source, adding: lines)
         added.leftOut = lines.count
+
+        // After the labels, which say what a project is. It stops nothing else when they can't come.
+        if backups.contains(where: { !$0.notes.isEmpty }) {
+            do {
+                if let problem = NotesMover.unavailable(folder) { throw PlaybookError(message: problem) }
+                let notes = try mover(folder).restore(backups.flatMap(\.notes))
+                (added.notes, added.waiting) = (notes.added, notes.waiting)
+                added.lost += notes.problems
+            } catch { added.lost.append("The notes: \(error.localizedDescription)") }
+        } else if added.graphs == .taken, !NotesPlaces.isThere(in: folder), backups.allSatisfy(\.lost.isEmpty) {
+            // With a tick and no notes there were none, so the next backup misses nothing.
+            try NotesPlaces().save(to: folder)
+        }
 
         let known = Set(RuleSet(entries: log.entries).active.compactMap { CurationAction($0)?.meaning })
         let rules = unique(backups.flatMap(\.rules).filter { !known.contains($0.action.meaning) }, by: \.action.meaning)

@@ -15,6 +15,10 @@ struct AgentsView: View {
     @State private var toolStates: [String: CodingToolState] = [:]
     @State private var chatStates: [String: ChatState] = [:]
     @State private var customConnected: [String: Bool] = [:]
+    /// Your Always and Never lines as each tool would get them, or nil when the Playbook has none.
+    /// What each tool's file should have, by its path.
+    @State private var rulesTexts: [String: String] = [:]
+    @State private var rulesStates: [String: RulesBlock.State] = [:]
     @State private var configured: [String: Bool] = [:]
     @State private var savedModels: [String: String] = [:]
     @State private var hasChecked = false
@@ -62,6 +66,9 @@ struct AgentsView: View {
                     .labelsHidden()
                     if let message {
                         Text(message).font(.caption).foregroundStyle(Palette.gold)
+                    }
+                    ForEach(model.rulesProblems, id: \.self) {
+                        Text($0).font(.caption).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true)
                     }
                     ToolChangesView(changes: toFix, apply: { changes in
                         let problems = await model.apply(changes)
@@ -281,6 +288,12 @@ struct AgentsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .modifier(RowCard())
             }
+            if rulesTexts.isEmpty {
+                Text("Write what AI tools should always and never do in Playbook › How You Work, and you can add it to each tool here.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(connected, id: \.self) { connectedRow($0) }
             sectionTitle("Add a model").padding(.top, 10)
             addGroup("With your plan", note: "Uses the plan you already have.", keys: plan.map(toolKey))
@@ -361,6 +374,7 @@ struct AgentsView: View {
                     }
                 }
                 if case .tool(let id, let connect) = pending, id == tool.id { toolConfirmation(tool, connect: connect) }
+                rulesLine(file: tool.instructionsFile(home: home), name: tool.name)
             }
             if let provider {
                 if adding == key {
@@ -549,6 +563,7 @@ struct AgentsView: View {
                 Text(need).font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
             }
             if case .tool(let id, let connect) = pending, id == tool.id, state?.isInstalled == true { toolConfirmation(tool, connect: connect) }
+            if state?.isInstalled == true { rulesLine(file: tool.instructionsFile(home: home), name: tool.name) }
         }
         .padding(12)
         .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -884,6 +899,7 @@ struct AgentsView: View {
                     confirm: connect ? "Add It" : "Remove It"
                 ) { applyPointer(file: target.file, name: target.name, connect: connect) }
             }
+            rulesLine(file: target.file, name: target.name)
         }
         .modifier(RowCard())
     }
@@ -914,6 +930,42 @@ struct AgentsView: View {
         .padding(.vertical, 3)
         .foregroundStyle(isOn ? Palette.jade : Color.secondary)
         .background((isOn ? Palette.jade : Color.white).opacity(isOn ? 0.12 : 0.05), in: Capsule())
+    }
+
+    /// Whether a tool has your Always and Never lines, with adding, updating and removing them. It
+    /// doesn't need the tool to be connected, because the lines don't lead to the guide.
+    @ViewBuilder
+    private func rulesLine(file: String, name: String) -> some View {
+        let state = rulesStates[file] ?? .none, rulesText = rulesTexts[file]
+        if rulesText != nil || state != .none {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Image(systemName: state == .current ? "checkmark" : "text.quote").font(.caption2.weight(.bold))
+                    Text(state == .current ? "Has your rules" : state == .old ? "Has an old copy of your rules" : "Doesn't have your rules yet").font(.caption)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .foregroundStyle(state == .current ? Palette.jade : state == .old ? Palette.gold : Color.secondary)
+                .background((state == .current ? Palette.jade : Color.white).opacity(state == .current ? 0.12 : 0.05), in: Capsule())
+                Spacer(minLength: 8)
+                if state != .none {
+                    Button("Remove Rules") { pending = .rules(file, add: false) }.buttonStyle(SoftButtonStyle())
+                }
+                if state != .current, rulesText != nil {
+                    Button(state == .old ? "Update Rules" : "Add Your Rules") { pending = .rules(file, add: true) }
+                        .buttonStyle(SoftButtonStyle())
+                        .help("Your Always and Never lines from Playbook › How You Work. Shows exactly what changes first.")
+                }
+            }
+            if case .rules(let id, let add) = pending, id == file {
+                confirmation(
+                    add ? "\(name) reads \(AgentGuide.abbreviate(file)) at the start of every session. This puts your rules in it, and saving the Playbook keeps them current:"
+                        : "Removes your rules from \(AgentGuide.abbreviate(file)). Everything else in it stays.",
+                    body: add ? rulesText : nil,
+                    confirm: add ? "Add Them" : "Remove Them"
+                ) { applyRules(file: file, name: name, add: add) }
+            }
+        }
     }
 
     private func confirmation(_ summary: String, body: String?, confirm: String, action: @escaping () -> Void) -> some View {
@@ -948,6 +1000,20 @@ struct AgentsView: View {
             try AgentSetup.backUp(file)
             try AgentSetup.write(updated, to: file)
             message = connect ? "\(name) is connected. From its next session, it asks Graphitree before it reads code." : "Graphitree's lines were removed from \(name)."
+        } catch {
+            message = "Couldn't change \(name): \(error.localizedDescription)"
+        }
+        Task { await refresh() }
+    }
+
+    private func applyRules(file: String, name: String, add: Bool) {
+        pending = nil
+        do {
+            let existing = try AgentSetup.text(at: file) ?? ""
+            let updated = add ? rulesTexts[file].map { RulesBlock.applying($0, to: existing) } ?? existing : RulesBlock.removing(from: existing)
+            try AgentSetup.backUp(file)
+            try AgentSetup.write(updated, to: file)
+            message = add ? "\(name) has your rules from its next session." : "Your rules were removed from \(name)."
         } catch {
             message = "Couldn't change \(name): \(error.localizedDescription)"
         }
@@ -1030,6 +1096,10 @@ struct AgentsView: View {
         }
         customConnected = custom
 
+        let rules = model.rulesTexts(model.loadPlaybook())
+        rulesTexts = rules
+        rulesStates = Dictionary(model.instructionFiles.map { ($0, RulesBlock.state(in: $0, block: rules[$0])) }) { first, _ in first }
+
         let store = AIProviderStore.standard
         var isSetUp: [String: Bool] = [:]
         var models: [String: String] = [:]
@@ -1089,6 +1159,8 @@ private enum Pending: Equatable {
     case tool(String, connect: Bool)
     case chat(String, connect: Bool)
     case custom(String, connect: Bool)
+    /// Your Always and Never lines, by the file they go in.
+    case rules(String, add: Bool)
     case removeProvider(String)
 }
 
