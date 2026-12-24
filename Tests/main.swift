@@ -1191,6 +1191,9 @@ try group("workflowFile") { try workflowFileChecks() }
 // MARK: - AI connections
 
 try group("rulesBlock") { try rulesBlockChecks() }
+try group("notesPlaces") { try notesPlacesChecks() }
+try group("notesMove") { try notesMoveChecks() }
+try group("notesPage") { try notesPageChecks() }
 try group("connection") { try connectionChecks() }
 try group("usage") { try usageChecks() }
 group("usageWeeklyPeriod") { usageWeeklyPeriodChecks() }

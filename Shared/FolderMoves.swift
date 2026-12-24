@@ -639,8 +639,7 @@ enum FolderMoves {
     /// Claude Code's folder for a project's sessions and memory, when there is one: the path with
     /// every character but letters and digits as `-`.
     static func claudeProjectFolder(for path: String, home: String = NSHomeDirectory()) -> String? {
-        let name = String(path.map { $0.isLetter || $0.isNumber ? $0 : "-" })
-        let folder = (home as NSString).appendingPathComponent(".claude/projects/" + name)
+        let folder = ClaudeNotes.projectsFolder(home: home).appendingPathComponent(ClaudeNotes.folderName(for: path)).path
         return FileManager.default.fileExists(atPath: folder) ? folder : nil
     }
 
