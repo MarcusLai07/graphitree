@@ -11,7 +11,8 @@ import SwiftUI
 //
 // `window` renders the whole main window, at `-width 1240 -height 720`, to check how the chrome
 // arranges itself at a size. The map is drawn by a web page, which these pictures leave out, so
-// the canvas is empty there. `map` draws the map alone (Shots/MapShot.swift).
+// the canvas is empty there. `map` draws the map alone (Shots/MapShot.swift), and `film` the
+// front page's film of it, and `card` the picture for shared links (Shots/FrontPage.swift).
 //
 // Panels: build, workflow, folders, notes, playbook, agents, browse, tidy, backup, restore, insights, usage.
 // The panels' own launch options pick the state, such as `-foldersTab arrange`, `-playbookTab stack` or
@@ -86,6 +87,15 @@ func shoot() async throws {
     }
     if arguments[1] == "map" {
         try await shootMap(output: URL(fileURLWithPath: arguments[2]))
+        return
+    }
+    if arguments[1] == "film" {
+        // The map going from every project down to one file, for the front page (see Shots/FrontPage.swift).
+        try await shootFilm(folder: URL(fileURLWithPath: arguments[2], isDirectory: true))
+        return
+    }
+    if arguments[1] == "card" {
+        try shootCard(output: URL(fileURLWithPath: arguments[2]))
         return
     }
     if arguments[1] == "toolcard" {
