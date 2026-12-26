@@ -21,7 +21,7 @@ node_modules/
 .claude/
 
 # Aceternity UI's components: its license doesn't allow sharing their source, so they stay on
-# the Mac that builds the lab. The compiled lab in App/Resources includes them. README › Playbook lab.
+# the Mac that builds the lab. The compiled lab in App/Resources includes them. docs/developing.md › Playbook lab.
 playground/src/components/ui/3d-card.tsx
 playground/src/components/ui/aurora-background.tsx
 playground/src/components/ui/background-beams.tsx

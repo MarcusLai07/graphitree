@@ -83,12 +83,12 @@ func shootMap(output: URL) async throws {
 /// A piece of the window, as wide as the window has it: 216 for its side columns. Glass can't be
 /// drawn this way, so it's on a plain panel.
 @MainActor
-private func drawn(_ piece: some View, width: CGFloat = 216) throws -> NSImage {
-    let panel = piece.background(Palette.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).frame(width: width)
+func drawn(_ piece: some View, width: CGFloat = 216, onPanel: Bool = true) throws -> NSImage {
+    let panel = piece.background(onPanel ? Palette.panel : .clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).frame(width: width)
     let hosting = NSHostingView(rootView: panel.environment(\.colorScheme, .dark))
     hosting.appearance = NSAppearance(named: .darkAqua)
     hosting.frame = NSRect(origin: .zero, size: hosting.fittingSize)
-    let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    let window = SharpWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.contentView = hosting
     window.isReleasedWhenClosed = false
     hosting.layoutSubtreeIfNeeded()
@@ -100,6 +100,12 @@ private func drawn(_ piece: some View, width: CGFloat = 216) throws -> NSImage {
 }
 
 @MainActor
-private func webView(in view: NSView) -> WKWebView? {
+func webView(in view: NSView) -> WKWebView? {
     (view as? WKWebView) ?? view.subviews.lazy.compactMap { webView(in: $0) }.first
+}
+
+/// Draws at `-scale`, whatever display is plugged in: 1 unless it's given.
+final class SharpWindow: NSWindow {
+    static var scale: CGFloat { max(1, UserDefaults.standard.double(forKey: "scale")) }
+    override var backingScaleFactor: CGFloat { Self.scale }
 }
