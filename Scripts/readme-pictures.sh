@@ -29,7 +29,9 @@ for next in 1 2 3 4; do
 done
 ffmpeg -v error -y "${inputs[@]}" -filter_complex \
   "${steps}${from}trim=start=$fade:end=$(echo "$at + $fade" | bc -l),setpts=PTS-STARTPTS,scale=1440:-1:flags=lanczos" -r $rate "$work/film/%03d.png"
-img2webp -loop 0 -lossy -q 78 -m 4 -d 67 "$work/film/"*.png -o "$images/map.webp" >/dev/null
+# Every frame whole (-kmax 1): otherwise the encoder skips changes it takes for too small to see, and
+# the glows leave streaks behind them in the dark.
+img2webp -loop 0 -kmin 0 -kmax 1 -lossy -q 78 -m 4 -d 67 "$work/film/"*.png -o "$images/map.webp" >/dev/null
 for shape in "wide 1676" "tall 840"; do
   read -r name width <<<"$shape"
   python3 Scripts/readme-diagram.py "$name" "$work/$name" "$width"
