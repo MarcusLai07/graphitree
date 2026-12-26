@@ -84,7 +84,7 @@ if [[ -n "$KEY_FILE" ]]; then
   SIGNATURE=$("$TOOLS/sign_update" --ed-key-file "$KEY_FILE" -p "$DMG") || fail "Signing with $KEY_FILE failed."
 else
   echo "Signing the update with the key \"graphitree\" in your login Keychain."
-  SIGNATURE=$("$TOOLS/sign_update" --account graphitree -p "$DMG") || fail "Signing failed. Is the key in this Mac's login Keychain? See README › Make the download."
+  SIGNATURE=$("$TOOLS/sign_update" --account graphitree -p "$DMG") || fail "Signing failed. Is the key in this Mac's login Keychain? See docs/developing.md › Release."
 fi
 # The same check Sparkle makes, with the public key inside the app being released.
 APP_KEY=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "$APP/Contents/Info.plist")

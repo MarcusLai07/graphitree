@@ -4,7 +4,7 @@
 # The same disk image is what Graphitree › Check for Updates… installs (Scripts/release.sh).
 #
 # The team is the free Personal Team, so the build isn't notarized: macOS blocks a downloaded
-# copy until the person clicks Open Anyway in Privacy & Security once (README › Install). Its
+# copy until the person clicks Open Anyway in Privacy & Security once (README › Download). Its
 # signature names the team's Apple Development certificate, which anyone can read with codesign.
 #
 # It only builds and checks. It never opens Graphitree or publishes anything.
@@ -162,4 +162,4 @@ echo "Made $DMG ($(du -h "$DMG" | cut -f1 | tr -d ' '))"
 echo "  Signed by $SIGNER, team $TEAM. Not notarized."
 echo "  For Apple silicon and Intel, macOS $(info LSMinimumSystemVersion) or later."
 echo "  SHA-256: $(cut -d' ' -f1 "$DMG.sha256")"
-echo "Nothing was published. People who download it open it once with Open Anyway (README › Install)."
+echo "Nothing was published. People who download it open it once with Open Anyway (README › Download)."

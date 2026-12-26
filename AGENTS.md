@@ -8,7 +8,7 @@ The skills linked into `.agents/skills/` and `.claude/skills/` are Graphitree's 
 
 ## Workflow in this repo
 
-A public, MIT-licensed Mac app that updates through Sparkle, so what's pushed or released reaches strangers. The README has the build detail.
+A public, MIT-licensed Mac app that updates through Sparkle, so what's pushed or released reaches strangers. `docs/developing.md` has the build detail.
 
 **Commands**
 
@@ -26,7 +26,7 @@ A public, MIT-licensed Mac app that updates through Sparkle, so what's pushed or
 - Ask before adding a dependency: its licence notice ships with the app.
 - Work on a branch and commit as you go, one commit per phase, each with the `Co-Authored-By` trailer.
 - No pull requests here, whatever a skill says. On the owner's yes to that push, bring the main checkout level with GitHub, merge the branch into `main` there and push `main`, never the branch itself. A yes covers one push. Never force-push.
-- Release with the `mac-release` skill and README › Release. Notes go in `notes/release-<version>.md`.
+- Release with the `mac-release` skill and `docs/developing.md` › Release. Notes go in `notes/release-<version>.md`.
 
 **Never**
 
