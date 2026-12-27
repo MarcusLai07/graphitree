@@ -200,14 +200,17 @@ enum GraphLocator {
         return (open.first ?? DataFolder.inside(usual), passedOver)
     }
 
-    /// Whether a folder of Graphitree's has been open on this Mac, or is in the usual place. Any other can
-    /// have come with someone's repo, so the app asks before it opens one.
+    /// Whether a folder of Graphitree's has been open on this Mac, or is the one in the usual place. Any
+    /// other can have come with someone's repo, so the app asks before it opens one. A repo can also be
+    /// such a folder itself, so knowing the folder it's in isn't enough.
     static func knows(
         _ folder: URL, home: String = NSHomeDirectory(),
         saved: (String) -> String? = { graphitreeSettings?.string(forKey: $0) },
         mapped: () -> [String] = { graphitreeSettings?.stringArray(forKey: UninstallPlan.mappedRootsKey) ?? [] }
     ) -> Bool {
-        opened(home: home, open: open(saved), mapped: mapped()).contains(WorkflowServing.realPath(folder.deletingLastPathComponent().path))
+        let open = open(saved), roots = opened(home: home, open: open, mapped: mapped())
+        let known = open + roots.compactMap { DataFolder.inside(URL(fileURLWithPath: $0, isDirectory: true)) }
+        return known.contains { WorkflowServing.realPath($0.path) == WorkflowServing.realPath(folder.path) }
     }
 
     private static func open(_ saved: (String) -> String?) -> [URL] {

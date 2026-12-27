@@ -37,13 +37,15 @@ struct CodegraphProgram: Sendable {
     /// start over, so it's left to finish.
     static func at(_ path: String) -> CodegraphProgram {
         CodegraphProgram { arguments, project, timeout in
-            // Its own settings can have codegraph go into folders git ignores.
-            try RepoGit.check(project.path, withIgnored: ProjectIndex.hasOwnSettings(project))
+            // Its own settings can have codegraph go into folders git ignores. A question only reads the index.
+            if arguments.first != "explore" { try RepoGit.check(project.path, withIgnored: ProjectIndex.hasOwnSettings(project)) }
             // Files rather than pipes: a run left to finish by itself would die writing to a pipe
             // nobody reads any more.
             let said = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-codegraph-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: said, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: said) }
+            // One left to finish by itself still needs the git in here. macOS clears it away later.
+            var isLeft = false
+            defer { if !isLeft { try? FileManager.default.removeItem(at: said) } }
             func handle(_ name: String) throws -> FileHandle {
                 let url = said.appendingPathComponent(name)
                 try Data().write(to: url)
@@ -60,7 +62,9 @@ struct CodegraphProgram: Sendable {
             var environment = ProcessInfo.processInfo.environment
             // Options meant for someone's own Node would reach the one inside codegraph.
             environment["NODE_OPTIONS"] = nil
-            // It runs git in the project.
+            // It runs git in the project, and in every repo it finds there.
+            try RepoGit.writeGit(in: said)
+            environment["PATH"] = said.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
             process.environment = environment.merging(RepoGit.environment()) { _, ours in ours }.merging(Self.environment) { _, ours in ours }
             // Graphitree's MCP server takes its messages on stdin, which codegraph must not read.
             process.standardInput = FileHandle.nullDevice
@@ -74,6 +78,7 @@ struct CodegraphProgram: Sendable {
                 return CodegraphRun(status: process.terminationStatus, output: text("output"), errors: text("errors"), timedOut: false, isStillRunning: false)
             }
             guard arguments.first != "init" else {
+                isLeft = true
                 return CodegraphRun(status: 0, output: "", errors: "", timedOut: true, isStillRunning: true)
             }
             process.terminate()

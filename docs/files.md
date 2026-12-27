@@ -36,4 +36,8 @@ From a terminal, `graphitree ask "<question>"` answers about the project you're 
 
 codegraph runs with its tracking, update check, background process and file watcher off. Your code stays on this Mac. Parts of it reach an AI model only when a tool of yours asks for them.
 
-A repo can come from anyone, so Graphitree reads it without starting anything it names. Its hooks don't run while Graphitree looks. A repo whose own git settings name a filter, as one set up with git-crypt does, isn't read at all, and neither is one with such a repo inside it: the Build page says which setting it was. The same goes for a `graphitree-data/` that this Mac has never opened: Graphitree asks before it opens one, because what's in it counts as yours from then on.
+A repo can come from anyone, and git runs programs that a repo's own settings name. So while Graphitree looks at a repo, macOS keeps git from starting anything but git: no hooks, no filters. The rest is still read. Where a filter is needed to compare a changed file, as with Git LFS or git-crypt, Tidy Up says git can't read the repo and doesn't offer to delete it. A remote that a repo's settings reach with a program isn't asked. When you choose Commit and Push, git runs as it would by hand, with that repo's hooks, filters and keys.
+
+Inside an AI tool's own sandbox, macOS can't add that limit. There `graphitree ask` looks at the settings first, and answers from the last index when they name a program.
+
+A `graphitree-data/` can come with a repo too. Graphitree asks before it opens one it has no record of opening on this Mac, because what's in it counts as yours from then on. Only the one in `Documents/GitHub` opens without asking.

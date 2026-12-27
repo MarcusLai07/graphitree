@@ -33,13 +33,13 @@ struct RepoCheck: Equatable, Sendable {
     var isWorktree = false
     /// Git couldn't say what's in it.
     var isUnread = false
-    /// The setting of its own that names a program for git to run. Graphitree doesn't run it, so that's
-    /// why it's unread, or why its remote wasn't asked.
+    /// The setting of its own that names a program to reach its remote with. Graphitree doesn't run what a
+    /// repo names, so its remote wasn't asked.
     var program: String?
 
     /// What would be lost, in words. Empty when everything is safe elsewhere.
     var losses: [String] {
-        if isUnread { return [program.map { "its git settings name a program (\($0)), so it wasn't read" } ?? "git can't read it"] }
+        if isUnread { return ["git can't read it"] }
         var lines: [String] = []
         if uncommitted > 0 { lines.append("\(uncommitted) changed file\(uncommitted == 1 ? "" : "s") not committed") }
         func commits(_ count: Int) -> String { "\(count) commit\(count == 1 ? "" : "s")" }
@@ -97,11 +97,6 @@ struct RepoCheck: Equatable, Sendable {
         func lines(_ text: String) -> [String] { text.split(separator: "\n").map(String.init) }
         func names(_ text: String) -> [String] { text.split(separator: "\0").map(String.init) }
         var check = RepoCheck(isWorktree: isWorktree)
-        do { check.program = try RepoGit.program(in: path) } catch { check.isUnread = true }
-        guard check.program == nil, !check.isUnread else {
-            check.isUnread = true
-            return check
-        }
         // A repo with no commits yet has no HEAD to count from.
         let head = git(["rev-parse", "--verify", "--quiet", "HEAD"]).map { [$0] } ?? []
         // Someone can have untracked files turned off in their own settings.
@@ -138,7 +133,7 @@ struct RepoCheck: Equatable, Sendable {
         var pushed = Set(isWorktree ? tips("refs/remotes/") : []), changed: [String: [String: String]] = [:]
         do { check.program = try RepoGit.remoteProgram(in: path) } catch { check.isUnread = true }
         for remote in isWorktree || check.program != nil ? [] : lines(remotes) {
-            guard let listed = git(["ls-remote", "--heads", "--tags", remote], timeout: 15) else { continue }
+            guard let listed = git(["ls-remote", "--heads", "--tags", "--", remote], timeout: 15) else { continue }
             check.isRemoteThere = true
             for line in lines(listed) {
                 let parts = line.split(separator: "\t").map(String.init)
@@ -159,8 +154,8 @@ struct RepoCheck: Equatable, Sendable {
         // fetched for that, and no branch or remote branch in this repo moves.
         if !changed.isEmpty, commits(head + branches + tags) != 0 {
             for (remote, tips) in changed {
-                let quietly = ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap="]
-                if git(quietly + [remote] + tips.keys.sorted(), timeout: 60) != nil { pushed.formUnion(tips.values) } else { check.isRemoteThere = false }
+                let quietly = ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap="]
+                if git(quietly + ["--", remote] + tips.keys.sorted(), timeout: 60) != nil { pushed.formUnion(tips.values) } else { check.isRemoteThere = false }
             }
         }
         guard let unpushed = commits(head + branches), let onlyTagged = commits(tags, notIn: head + branches), let onNoBranch = commits(head, notIn: branches + tags)

@@ -110,53 +110,82 @@ func repoProgramsChecks() throws {
     _ = index("partial")
     expectEqual(ran(), [], "a repo that's missing something doesn't have its remote asked")
 
-    // A filter reads files as git does, and there's no telling git to leave one out.
-    func isStopped(_ path: String, _ what: String) {
-        check(index(path).hasPrefix("stopped: its git settings name a program (filter.lock.clean)"), "\(what) isn't read, and it says why")
-        expectEqual(ran(), [], "so its filter doesn't start")
+    // There's no telling git to leave out a filter, so macOS keeps it from starting one. Where macOS can't,
+    // as inside the sandbox of an AI tool, the setting is looked for first.
+    func isKept(_ path: String, _ what: String, name: String = "filter.lock.clean", says: String = "") {
+        expectEqual(index(path), says, "\(what) is read")
+        expectEqual(ran(), [], "without starting its filter")
+        expectEqual(try? RepoGit.program(in: box.at(path)), name, "and looking finds the setting")
     }
     try repo("filter")
     try filter("filter", "filter")
-    isStopped("filter", "a repo that names a filter")
+    isKept("filter", "a repo that names a filter")
     try repo("perWorktree")
     _ = try box.git("perWorktree", "config", "extensions.worktreeConfig", "true")
     try filter("perWorktree", "perWorktree", "--worktree")
-    isStopped("perWorktree", "one that names it for this worktree only")
+    isKept("perWorktree", "one that names it for this worktree only")
     try repo("includes")
     try filter("includes", "includes")
     try FileManager.default.moveItem(atPath: box.at("includes/.git/config"), toPath: box.at("includes/.git/more"))
     try box.write("[core]\n\trepositoryformatversion = 0\n[include]\n\tpath = more\n", "includes/.git/config")
-    isStopped("includes", "one that names it in a file its settings include")
+    isKept("includes", "one that names it in a file its settings include")
     try box.folder("filter/src")
-    isStopped("filter/src", "a folder in one")
+    isKept("filter/src", "a folder in one")
+    try box.link("leadsIn", to: "filter/src")
+    isKept("leadsIn", "a link to a folder in one")
+    // A name can be anything, also what a pattern doesn't take for a character.
+    for (path, name) in [("breaks", "a\u{2028}b"), ("joins", "\u{301}x"), ("nameless", "")] {
+        try repo(path)
+        try filter(path, path)
+        try box.write((box.text(path + "/.git/config") ?? "").replacingOccurrences(of: "[filter \"lock\"]", with: "[filter \"\(name)\"]"), path + "/.git/config")
+        try box.write("*.ts filter=\(name)\n", path + "/.git/info/attributes")
+        isKept(path, "one with an odd name for it, as in \(path),", name: "filter.\(name).clean")
+    }
 
     // Git and codegraph go into the repos inside a repo, each with settings of its own.
     try repo("holder")
     try repo("holder/lib/deep")
     try filter("holder/lib/deep", "deep")
-    isStopped("holder", "a repo with one inside it that names a filter")
+    isKept("holder", "a repo with one inside it that names a filter", says: "?? lib/deep/\n")
+    try box.folder("holder/src")
+    isKept("holder/src", "a folder beside that one", says: "?? lib/deep/\n")
     try repo("submodule")
     try repo("submodule/part")
     _ = try box.git("submodule", "-c", "advice.addEmbeddedRepo=false", "add", "part")
     _ = try box.git("submodule", "commit", "-q", "-m", "part")
     expectEqual(index("submodule"), "", "a repo with an ordinary submodule is read")
     try filter("submodule/part", "part")
-    isStopped("submodule", "a repo with a submodule that names a filter")
+    isKept("submodule", "a repo with a submodule that names a filter")
     try repo("ignores")
     try box.write("kept/\n", "ignores/.gitignore")
     try repo("ignores/kept/part")
     try filter("ignores/kept/part", "kept")
     expectEqual(index("ignores"), "?? .gitignore\n", "one in a folder git ignores is never gone into")
     try box.write(#"{"includeIgnored": ["kept/"]}"#, "ignores/codegraph.json")
-    isStopped("ignores", "unless the repo's own codegraph.json asks for that folder, and then it")
+    expectEqual(try? RepoGit.program(in: box.at("ignores"), withIgnored: true), "filter.lock.clean", "unless the repo's own codegraph.json asks for that folder")
+    // Looking can miss one, and what's missed can't start either.
+    try repo("missed")
+    try box.write("kept/\n", "missed/.gitignore")
+    try repo("missed/kept/part")
+    try filter("missed/kept/part", "missed")
+    try script("codegraph", "cd kept/part && git status --porcelain; git -C ../.. status --porcelain")
+    expectEqual(index("missed"), "?? .gitignore\n", "a repo codegraph finds by itself has it go on without that one")
+    expectEqual(ran(), [], "and that one's filter doesn't start")
+    try script("codegraph", "git status --porcelain -uall")
     try box.folder("loose/repo")
     expectEqual(index("loose"), "failed: fatal: not a git repository (or any of the parent directories): .git\n", "a folder with no repo is still handed to codegraph")
 
     // Graphitree asks git things itself too.
     func outdated(_ path: String) throws { try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -9_000)], ofItemAtPath: box.at(path + "/app.ts")) }
     try outdated("filter")
-    expectEqual(RepoCheck.run(box.at("filter")).losses, ["its git settings name a program (filter.lock.clean), so it wasn't read"], "Tidy Up doesn't read a repo that names a filter, so it never offers to delete it")
-    expectEqual(ran(), [], "and its filter doesn't start")
+    check(!RepoCheck.run(box.at("filter")).isUnread, "Tidy Up reads a repo that names a filter")
+    expectEqual(ran(), [], "without starting it")
+    // As git-crypt and Git LFS set theirs up: git gives up on a changed file when it can't be run.
+    try repo("needed")
+    try filter("needed", "needed")
+    _ = try box.git("needed", "config", "filter.lock.required", "true")
+    expectEqual(RepoCheck.run(box.at("needed")).losses, ["git can't read it"], "one whose filter git needs for a changed file is never offered for deletion")
+    expectEqual(ran(), [], "and that filter doesn't start either")
     try outdated("hooks")
     try outdated("watcher")
     check(!RepoCheck.run(box.at("hooks")).isUnread && !RepoCheck.run(box.at("watcher")).isUnread, "it reads one with hooks or a program that watches files")
@@ -166,11 +195,24 @@ func repoProgramsChecks() throws {
     _ = try box.git("remote", "config", "core.sshCommand", program("remote"))
     expectEqual(RepoCheck.run(box.at("remote")).losses, ["its git settings name a program (core.sshcommand), so its remote wasn't asked"], "a remote that's reached with a program the repo names isn't asked")
     expectEqual(ran(), [], "so that program doesn't start")
+    try repo("option")
+    _ = try box.git("option", "init", "-q", "--bare", ".git/there")
+    _ = try box.git("option", "remote", "add", "origin", ".git/there")
+    try box.write((box.text("option/.git/config") ?? "") + "[remote \"--upload-pack=touch '\(box.at("ran-option"))'; git-upload-pack\"]\n\turl = .git/there\n", "option/.git/config")
+    check(!RepoCheck.run(box.at("option")).isUnread, "a remote with a name like one of git's options is only a name")
+    expectEqual(ran(), [], "so what it says doesn't start")
 
-    try outdated("filter")
-    let look = WorkflowCommit.look("AGENTS.md", repo: box.at("filter"))
-    expectEqual(WorkflowCommit.step(look).text, "Not committed: its git settings name a program (filter.lock.clean), and Graphitree doesn't run what a repo names", "the Workflow page says why it doesn't commit there")
-    expectEqual(ran(), [], "and its filter doesn't start")
+    try box.write(WorkflowServing.noticeText, "needed/AGENTS.md")
+    _ = try box.git("needed", "add", "AGENTS.md")
+    _ = try box.git("needed", "commit", "-q", "-m", "notice", "--", "AGENTS.md")
+    _ = ran()
+    try outdated("needed")
+    let look = WorkflowCommit.look("AGENTS.md", repo: box.at("needed"))
+    check(look.head != nil && look.branch == "main" && look.isCommitted, "the Workflow page still knows what's committed there")
+    expectEqual(WorkflowCommit.step(look).text, "The notice is committed already", "and says so")
+    check(look.isDirty, "a file git can't read may hold changes")
+    _ = WorkflowCommit.look("AGENTS.md", repo: box.at("partial"))
+    expectEqual(ran(), [], "neither its filter starts, nor the program another names for its remote")
     try outdated("hooks")
     expectEqual(WorkflowCommit.look("AGENTS.md", repo: box.at("hooks")).branch, "main", "it reads one with hooks")
     expectEqual(ran(), [], "without starting them")
@@ -183,9 +225,28 @@ func repoProgramsChecks() throws {
     _ = try box.git("shared", "add", "-A")
     _ = try box.git("shared", "commit", "-q", "-m", "notice")
     _ = try box.git("partly", "fetch", "-q")
+    // Git tidies up after it got something, over a program it can be told of. A few old loose files bring that on.
+    for number in ["11", "258", "558"] {
+        try box.write("loose \(number)\n", "partly/loose")
+        let name = try box.git("partly", "hash-object", "-w", "loose").trimmingCharacters(in: .newlines)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -5_000_000)], ofItemAtPath: box.at("partly/.git/objects/\(name.prefix(2))/\(name.dropFirst(2))"))
+    }
+    for (key, value) in [("gc.recentObjectsHook", "touch '\(box.at("ran-tidying"))'"), ("gc.auto", "1"), ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false"), ("maintenance.strategy", "gc")] { _ = try box.git("partly", "config", key, value) }
     check(WorkflowCommit.look("AGENTS.md", repo: box.at("partly")).isOnRemote, "a partial clone still says what's on its remote")
+    expectEqual(ran(), [], "and git doesn't tidy up after that")
     let settings = RepoGit.environment(over: ["GIT_CONFIG_COUNT": "2"])
-    check(settings["GIT_CONFIG_COUNT"] == "6" && settings["GIT_CONFIG_KEY_2"] != nil && settings["GIT_CONFIG_KEY_0"] == nil, "settings git was given already stay")
+    check(settings["GIT_CONFIG_COUNT"] == "8" && settings["GIT_CONFIG_KEY_2"] != nil && settings["GIT_CONFIG_KEY_0"] == nil, "settings git was given already stay")
+
+    // What the person asks for in their own repo goes as it would by hand, with their filter and their hooks.
+    try repo("own")
+    try script("own/.git/hooks/pre-commit", "touch '\(box.at("ran-hook"))'; git config --get safe.bareRepository > '\(box.at("told"))'; true")
+    _ = try box.git("own", "config", "filter.lock.clean", "touch '\(box.at("ran-own"))'; tr a-z A-Z")
+    try box.write("*.md filter=lock\n", "own/.git/info/attributes")
+    try box.write(WorkflowServing.noticeText, "own/AGENTS.md")
+    expectEqual(WorkflowCommit.send("AGENTS.md", repo: box.at("own")).didCommit, true, "a commit the person asks for is made")
+    expectEqual(ran(), ["ran-hook", "ran-own"], "with their hook and their filter")
+    expectEqual(try box.git("own", "show", "HEAD:AGENTS.md"), WorkflowServing.noticeText.uppercased(), "so what's committed is what the filter makes of it")
+    expectEqual(box.text("told"), "", "and their hook gets none of Graphitree's settings")
 
     // A signed commit is checked with a program when the settings ask for that on every look.
     try repo("signed")
@@ -466,11 +527,16 @@ func trustedFolderChecks() throws {
     check(!knows(planted, opened: ["Code"]), "one that came with a repo isn't known, though the folder above it is")
     check(knows(planted, opened: ["Code/work/theirs"]), "it is once it's been opened")
     check(knows(own, saved: own), "and so is the open one, with nothing on the list yet")
-    check(knows("home/Documents/GitHub/" + DataFolder.name), "and the one in the usual place")
+    // A repo with that file at its top would be such a folder itself.
+    try box.write(#"{"version": 1}"#, "Code/posing/graphitree.json")
+    check(!knows("Code/posing", opened: ["Code"]), "a repo that is one itself isn't known, with the folder it's in opened")
+    check(knows("Code/posing", saved: "Code/posing"), "unless it's the one that's open")
 
     // The usual place needs no opening, even when another folder is the open one.
     let usual = try DataFolder.create(in: box.url.appendingPathComponent("home/Documents/GitHub"))
     expectEqual(find("home/Documents/GitHub/tool/src", saved: own).folder, "home/Documents/GitHub/" + usual.lastPathComponent, "the folder in Documents/GitHub is the owner's")
+    let inUsual = "home/Documents/GitHub/" + usual.lastPathComponent
+    check(knows(inUsual), "so it's known")
     // Opened through a link, and asked from the real path.
     try box.link("shortcut", to: "Code")
     expectEqual(find("Code/work/shop/src", opened: ["shortcut"], saved: "home/Documents/GitHub").folder, own, "a folder opened through a link is the same folder")
