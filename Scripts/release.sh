@@ -6,7 +6,8 @@
 # is in this Mac's login Keychain under the account "graphitree". It writes the update feed,
 # appcast.xml, then shows what it will publish and asks. Only on a yes does it create the GitHub
 # release v<version> with the disk image and the feed. The release goes to the repo in project.yml's
-# SUFeedURL, the one every copy checks, as that repo's owner.
+# SUFeedURL, the one every copy checks, as that repo's owner. Then Scripts/clean.sh clears the build
+# folder and older disk images.
 #
 # Before it: put the new version in MARKETING_VERSION in project.yml, write what's new in a Markdown
 # file, and commit and push. The release is tagged at the pushed commit.
@@ -61,11 +62,10 @@ if [[ $DRY_RUN -eq 0 ]]; then
   [[ "$(gh_owner repo view "$REPO" --json visibility -q .visibility)" == "PUBLIC" ]] \
     || fail "$REPO is private, so copies of Graphitree can't read its updates. Make it public first."
   ! gh_owner release view "$TAG" --repo "$REPO" >/dev/null 2>&1 || fail "$REPO already has $TAG. Put a new version in MARKETING_VERSION in project.yml."
-  LATEST=$(gh_owner release view --repo "$REPO" --json tagName -q .tagName 2>/dev/null || true)
-  if [[ -n "$LATEST" ]]; then
-    NEWEST=$(printf '%s\n%s\n' "${LATEST#v}" "$VERSION" | sort -V | tail -1)
-    [[ "$NEWEST" == "$VERSION" ]] || fail "$VERSION is older than the latest release, $LATEST, so no copy would update to it."
-  fi
+  # The highest one ever released, not the one marked latest: after going back, copies still have it.
+  HIGHEST=$(gh_owner release list --repo "$REPO" --limit 1000 --json tagName -q '.[].tagName') || fail "Couldn't list the releases of $REPO."
+  NEWEST=$(printf '%s\n%s\n' "${HIGHEST//v/}" "$VERSION" | sort -V | tail -1)
+  [[ "$NEWEST" == "$VERSION" ]] || fail "$VERSION is older than $NEWEST, which was released, so copies that have that one wouldn't update to it."
 fi
 
 Scripts/package.sh
@@ -77,7 +77,7 @@ MINIMUM=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Conte
 [[ "$MINIMUM" == *.*.* ]] || MINIMUM="$MINIMUM.0"
 
 # Sparkle installs an update only when this signature checks out against the key in the app.
-TOOLS="$PWD/build.noindex/package/SourcePackages/artifacts/sparkle/Sparkle/bin"
+TOOLS="$PWD/build.noindex/SourcePackages/artifacts/sparkle/Sparkle/bin"
 [[ -x "$TOOLS/sign_update" ]] || fail "Sparkle's sign_update isn't in $TOOLS."
 if [[ -n "$KEY_FILE" ]]; then
   echo "Signing the update with the key in $KEY_FILE."
@@ -162,6 +162,7 @@ gh_owner release create "$TAG" "$DMG" "$DMG.sha256" "$FEED_FILE" --repo "$REPO" 
 for _ in 1 2 3 4 5 6; do
   if curl -fsSL "$FEED" 2>/dev/null | grep -q "<sparkle:version>$VERSION</sparkle:version>"; then
     echo "Published $PAGE. The update feed now offers $VERSION."
+    Scripts/clean.sh || echo "The release is out, but clearing up after it failed. Run Scripts/clean.sh." >&2
     exit 0
   fi
   sleep 5

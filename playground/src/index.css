@@ -3,6 +3,9 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 
+/* Tailwind skips files git ignores, and Aceternity UI's are: without this, the lab loses their styles. */
+@source "./components/ui/*.tsx";
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {

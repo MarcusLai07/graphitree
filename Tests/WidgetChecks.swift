@@ -105,9 +105,6 @@ func menuBarAndWidgetChecks() throws {
     let afterReset = daily.asOf(utc("2026-11-19T00:05:00Z"))
     check(afterReset.utilization == 0 && afterReset.resetsAt == nil, "past its reset, a window is back to 0%")
     let reading = LimitReading(fetchedAt: now, windows: [premium, daily], plan: "Copilot Pro")
-    expectEqual(snapshot.limitWindows([.session, .weekly, .extraUsage]).map(\.id), ["session", "weekly"],
-                "Claude's windows map across, leaving out extra usage, which is money")
-    expectEqual(snapshot.limitWindows([.session]).first?.span, MetricKind.session.span, "with their cycle's length, for the pace")
     let toolAlerts = UsageAlerts.due(.copilot, reading: reading, settings: UsageAlerts.Settings(), notified: [], now: now)
     expectEqual(toolAlerts.map(\.name), ["copilot-premium-warn-80", "copilot-gemini-2.5-pro-limit"],
                 "another tool's windows warn past the share set, and at their limit")

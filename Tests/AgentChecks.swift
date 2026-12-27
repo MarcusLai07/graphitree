@@ -32,6 +32,7 @@ func agentChecks() throws {
     expectEqual(AgentSetup.applying(pointer, to: ""), pointer + "\n", "an empty file gets only the pointer")
     let customFolder = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-custom-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: customFolder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: customFolder) }
     expectEqual((AgentSetup.customTarget(path: customFolder.path).file as NSString).lastPathComponent, "AGENTS.md", "picking a folder means its AGENTS.md")
     check(!AgentSetup.pastableBlock(guidePath: "/g/AGENT_GUIDE.md", root: "/g").contains("graphitree:"), "the pasteable pointer has no markers")
     let testLaunch = MCPLaunch.graphitree(cli: "/Applications/Graphitree.app/Contents/MacOS/graphitree-cli", outDirectory: "/g/graphify-out")

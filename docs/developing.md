@@ -34,14 +34,32 @@ Scripts/release.sh --notes whats-new.md
 
 It builds the disk image with `Scripts/package.sh` and signs it with the update key. It writes `appcast.xml`, the update feed, then shows what it will publish and asks. On a yes it creates the GitHub release `v<version>` with the disk image and the feed. The feed's address, in `SUFeedURL`, is the newest release's `appcast.xml`, so every copy sees the release right away. `--dry-run` makes everything in `dist/` and publishes nothing. The repo has to be public, and the GitHub CLI signed in as its owner.
 
+Once the release is out, it runs `Scripts/clean.sh`, which clears the build folder, the lab's build output, older disk images and what stopped checks left behind. Run it yourself after building or testing without a release. `--dry-run` says what would go. `dist/` keeps the three newest versions, and an older disk image goes only when GitHub has the same file.
+
 After adding, removing or updating a dependency, run `Scripts/notices.py`. It rewrites `THIRD_PARTY_NOTICES.md` and the copy the app shows in About Graphitree, and `package.sh` won't make a release while they're out of date.
 
 `Scripts/package.sh` alone makes `dist/Graphitree-<version>.dmg` and checks it. The app inside is a clean Release build for Apple silicon and Intel, with Sparkle for updates, signed with the project's Apple team, and with no entitlement that lets other programs debug it. It has to verify inside the disk image. Neither script ever opens Graphitree. The signature names the team's Apple Development certificate, which includes its Apple account's email, and anyone can read it with `codesign -dv`.
 
-**The update key.** Updates are signed with a private key in the owner's login Keychain, under the account `graphitree`. The app holds its public half, `SUPublicEDKey` in `project.yml`. The first time `release.sh` signs, the Keychain asks whether `sign_update` may use the key: choose Always Allow. Keep a backup somewhere safe, such as a password manager. Without the key, copies already out there can't update from inside the app, and people would have to download the next version themselves. To export it:
+The app ships without its debug names. `dist/Graphitree-<version>.symbols.zip` has them, for reading a crash report of that version with `atos`. Don't publish it: it holds the paths of the Mac that built it.
+
+**Going back.** Every release stays on GitHub with its disk image and its feed, its code is at the tag `v<version>`, and `dist/` has the last three disk images. An update only ever goes to a higher version, so a bad release takes two steps:
+
+1. Stop offering it. The feed is the one of the release marked latest, so mark the one before:
+
+   ```bash
+   gh release edit v<the version before> --latest --repo MarcusLai07/graphitree
+   curl -fsSL https://github.com/MarcusLai07/graphitree/releases/latest/download/appcast.xml | grep sparkle:version
+   ```
+
+   The second line shows what copies are offered now, which should be the version before. Copies that haven't updated then stay where they are, and new people download the good version. One that installs updates by itself may already have downloaded the bad one.
+2. Reach the copies that did update: take the bad change out with `git revert`, give it a version higher than the bad one, and release that.
+
+To put one Mac back, quit Graphitree and drag the app from the older disk image into Applications. Do step 1 first, or it offers the bad version again. An older version makes its index again when the layout differs. It may not read other files a newer one saved, so check that before relying on it.
+
+**The update key.** Updates are signed with a private key in the owner's login Keychain, under the account `graphitree`. The app holds its public half, `SUPublicEDKey` in `project.yml`. The first time `release.sh` signs, the Keychain asks whether `sign_update` may use the key: choose Always Allow. Keep a backup somewhere safe, such as a password manager. Without the key, copies already out there can't update from inside the app, and people would have to download the next version themselves. To export it, after a build:
 
 ```bash
-build.noindex/package/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account graphitree -x graphitree-update-key.txt
+build.noindex/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account graphitree -x graphitree-update-key.txt
 ```
 
 On another Mac, import it with `-f` in place of `-x`, or pass the file to `release.sh --key-file`. Delete the exported file once it's stored.

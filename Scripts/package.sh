@@ -28,6 +28,8 @@ done
 # Its own build folder, so it never collides with Scripts/install.sh or Scripts/test.sh.
 # Inside build.noindex, Spotlight doesn't index it, so its copies of the app aren't registered.
 DERIVED="$PWD/build.noindex/package"
+# The downloaded packages are the same ones the other scripts use.
+PACKAGES="$PWD/build.noindex/SourcePackages"
 BUILT="$DERIVED/Build/Products/Release/Graphitree.app"
 LOG="$DERIVED/package.log"
 DIST="$PWD/dist"
@@ -37,6 +39,12 @@ fail() { echo "$1" >&2; exit 1; }
 xcodebuild -version >/dev/null 2>&1 || fail "Packaging needs Xcode. Install it from the App Store, open it once, then run: sudo xcode-select --switch /Applications/Xcode.app"
 command -v xcodegen >/dev/null || fail "Graphitree's Xcode project is made by XcodeGen. Install it with: brew install xcodegen"
 
+# A released disk image is the way back to that version, so another build never takes its place.
+VERSION=$(sed -n 's/^ *MARKETING_VERSION: *//p' project.yml)
+if [[ -f "$DIST/Graphitree-$VERSION.dmg" ]] && git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null 2>&1; then
+  fail "$VERSION is released, and its disk image is in dist/. Put a new version in MARKETING_VERSION in project.yml first."
+fi
+
 # Without the base entitlements, the build leaves out get-task-allow, which would let other
 # programs attach a debugger to Graphitree and read what it holds, such as AI keys. Without
 # required entitlements, the command line tool isn't given an application identifier, which
@@ -45,14 +53,13 @@ SETTINGS=(CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO ENTITLEMENTS_REQUIRED=NO)
 [[ -n "${DEVELOPMENT_TEAM:-}" ]] && SETTINGS+=("DEVELOPMENT_TEAM=$DEVELOPMENT_TEAM")
 
 # Always a clean build: an incremental one can leave an older command line tool inside the app.
-# The downloaded packages stay, in SourcePackages.
 rm -rf "$DERIVED/Build"
 mkdir -p "$DERIVED" "$DIST"
 xcodegen generate --quiet
 echo "Building Graphitree (Release, Apple silicon and Intel). Log: $LOG"
 # generic/platform=macOS builds every architecture, not only this Mac's.
 if ! xcodebuild -project Graphitree.xcodeproj -scheme Graphitree -configuration Release \
-    -destination 'generic/platform=macOS' -derivedDataPath "$DERIVED" -allowProvisioningUpdates \
+    -destination 'generic/platform=macOS' -derivedDataPath "$DERIVED" -clonedSourcePackagesDirPath "$PACKAGES" -allowProvisioningUpdates \
     "${SETTINGS[@]}" build >"$LOG" 2>&1; then
   grep -E 'error:|BUILD FAILED' "$LOG" | sort -u | tail -20 >&2
   if grep -qE 'No Account for Team|No signing certificate|requires a development team|No profiles for' "$LOG"; then
@@ -98,6 +105,7 @@ for exe in "$BUILT/Contents/MacOS/Graphitree" "$BUILT/Contents/MacOS/graphitree-
   [[ -f "$exe" ]] || continue
   archs=" $(lipo -archs "$exe") "
   [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]] || fail "$name is built for$archs only, not for both Apple silicon and Intel."
+  [[ "$(nm -a "$exe" 2>/dev/null | grep -c ' OSO ')" == 0 ]] || fail "$name still has its debug names, which more than double the app's size and give away this Mac's folders."
 done
 # Re-signed as it's copied in, so the same code has the same code directory hash, not the same bytes.
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
@@ -137,8 +145,10 @@ VERSION=$(info CFBundleShortVersionString)
 [[ "$(info CFBundleVersion)" == "$VERSION" ]] || fail "The build number, $(info CFBundleVersion), isn't the version, $VERSION. See CURRENT_PROJECT_VERSION in project.yml."
 [[ "$(info SUFeedURL)" == https://* && -n "$(info SUPublicEDKey)" ]] || fail "The app has no update feed or update key (SUFeedURL, SUPublicEDKey in project.yml)."
 DMG="$DIST/Graphitree-$VERSION.dmg"
+# The names a crash report of this build needs. They stay on this Mac: they hold its folders' paths.
+SYMBOLS="$DIST/Graphitree-$VERSION.symbols.zip"
 ROOT="$DERIVED/dmg-root"
-rm -rf "$ROOT" "$DMG" "$DMG.sha256"
+rm -rf "$ROOT" "$DMG" "$DMG.sha256" "$SYMBOLS"
 mkdir -p "$ROOT"
 ditto "$BUILT" "$ROOT/Graphitree.app"
 ln -s /Applications "$ROOT/Applications"
@@ -158,8 +168,12 @@ rmdir "$MOUNT"
 MOUNT=""
 
 (cd "$DIST" && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")
+NAMES=(Graphitree.app.dSYM graphitree-cli.dSYM GraphitreeWidget.appex.dSYM)
+for name in "${NAMES[@]}"; do [[ -d "$DERIVED/Build/Products/Release/$name" ]] || fail "The build made no $name, so its crash reports couldn't be read."; done
+(cd "$DERIVED/Build/Products/Release" && zip -qr "$SYMBOLS" "${NAMES[@]}")
 echo "Made $DMG ($(du -h "$DMG" | cut -f1 | tr -d ' '))"
 echo "  Signed by $SIGNER, team $TEAM. Not notarized."
 echo "  For Apple silicon and Intel, macOS $(info LSMinimumSystemVersion) or later."
 echo "  SHA-256: $(cut -d' ' -f1 "$DMG.sha256")"
+echo "  Symbols for crash reports, not to publish: $SYMBOLS"
 echo "Nothing was published. People who download it open it once with Open Anyway (README › Download)."

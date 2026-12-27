@@ -12,6 +12,11 @@ settings:
     # Sparkle compares CFBundleVersion to find updates, so it follows the version.
     CURRENT_PROJECT_VERSION: $(MARKETING_VERSION)
     MARKETING_VERSION: 0.15.1
+  configs:
+    Release:
+      # Leaves debug names, and the paths of this Mac in them, out of what ships. They're most of the
+      # app's size. Scripts/package.sh keeps them in dist/, for reading crash reports.
+      DEPLOYMENT_POSTPROCESSING: true
 packages:
   GRDB:
     url: https://github.com/groue/GRDB.swift
