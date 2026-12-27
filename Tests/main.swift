@@ -557,7 +557,7 @@ expectEqual(PlaybookResearch.applying(draftPair("Inkdown"), to: PlaybookLibrary(
 expectEqual(PlaybookResearch.applying(draftPair(""), to: paired.libraries[1]).pairsWith, "inkdown", "an empty pairing keeps what's there")
 expectEqual(PlaybookResearch.applying(draftPair("None"), to: paired.libraries[1]).pairsWith, "", "none unpairs it")
 
-let bookFolder = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-playbook-\(UUID().uuidString)")
+let bookFolder = curationSandbox.appendingPathComponent("playbook")
 try PlaybookFile.save(book, to: bookFolder, now: Date(timeIntervalSince1970: 1_800_000_000))
 let reloaded = PlaybookFile.load(from: bookFolder)
 expectEqual(reloaded.libraries, book.libraries, "the playbook reloads its libraries")
@@ -1216,6 +1216,7 @@ try group("menuBarAndWidget") { try menuBarAndWidgetChecks() }
 try group("codegraphShape") { try codegraphShapeChecks() }
 try group("setup") { try setupChecks() }
 try group("database") { try databaseChecks() }
+try group("oldIndexes") { try oldIndexesChecks() }
 try group("projectIndex") { try projectIndexChecks() }
 try group("projectRefresher") { try projectRefresherChecks() }
 try group("projectPlaces") { try projectPlacesChecks() }

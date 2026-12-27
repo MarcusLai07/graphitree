@@ -416,3 +416,45 @@ func databaseChecks() throws {
         expectEqual(try [result.overview().nodes, result.overview().edges, result.search("copy4").count, result.search("copy3").count], [people * 2, people, people, 0], "with nothing lost or left over (\(round))")
     }
 }
+
+/// Index files that an older version of Graphitree made, which nothing reads any more.
+func oldIndexesChecks() throws {
+    let manager = FileManager.default
+    let cache = try checkFolder("old-indexes")
+    defer { try? manager.removeItem(at: cache) }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let current = GraphIndex.schemaVersion
+
+    func make(_ name: String, daysAgo days: Double) throws {
+        let file = cache.appendingPathComponent(name)
+        try Data("index".utf8).write(to: file)
+        var used = URLResourceValues()
+        used.contentModificationDate = now.addingTimeInterval(-days * 86400)
+        used.contentAccessDate = used.contentModificationDate
+        var url = file
+        try url.setResourceValues(used)
+    }
+    func left() throws -> [String] { try manager.contentsOfDirectory(atPath: cache.path).sorted() }
+
+    // From before 0.12, which named them after the graph alone.
+    try make("0123456789abcdef.sqlite", daysAgo: 8)
+    // From an older layout. The second was written to yesterday, by an AI tool started before the update.
+    for side in ["", "-wal", "-shm"] { try make("combined-0123456789abcdef-\(current - 1).sqlite" + side, daysAgo: 8) }
+    try make("combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite", daysAgo: 30)
+    try make("combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite-wal", daysAgo: 1)
+    // This version's, however long ago it was used, and a newer version's, after going back a release.
+    try make("combined-0123456789abcdef-\(current).sqlite", daysAgo: 90)
+    try make("combined-0123456789abcdef-\(current + 1).sqlite", daysAgo: 90)
+    // Not Graphitree's.
+    for name in ["notes.sqlite", "combined-mine-\(current - 1).sqlite", "0123456789abcdef.sqlite.zip"] { try make(name, daysAgo: 90) }
+
+    let kept = [
+        "0123456789abcdef.sqlite.zip", "combined-0123456789abcdef-\(current).sqlite", "combined-0123456789abcdef-\(current + 1).sqlite",
+        "combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite", "combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite-wal", "combined-mine-\(current - 1).sqlite", "notes.sqlite",
+    ].sorted()
+    GraphIndex.removeOutdated(in: cache, now: now)
+    expectEqual(try left(), kept, "index files of older layouts go once nothing has used them for a week, and nothing else does")
+    GraphIndex.removeOutdated(in: cache, now: now.addingTimeInterval(7 * 86400))
+    expectEqual(try left(), kept.filter { !$0.hasPrefix("combined-aaaa") }, "one that was still in use goes a week after its last use")
+    GraphIndex.removeOutdated(in: cache.appendingPathComponent("none"), now: now)
+}

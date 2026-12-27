@@ -113,9 +113,8 @@ struct UsageSnapshot: Codable, Equatable {
     }
 }
 
-/// One of a plan's limits as any tool reports it: how much of it is used, and when it resets.
-/// Claude's and Codex's windows map into it (`UsageSnapshot.limitWindows`); Gemini CLI,
-/// Antigravity, Copilot and OpenCode report only these.
+/// One of a plan's limits as Gemini CLI, Antigravity, Copilot and OpenCode report it: how much of it
+/// is used, and when it resets. Claude and Codex have `UsageSnapshot`.
 struct LimitWindow: Codable, Equatable, Identifiable, Sendable {
     /// Stable within its tool: "session", "premium", "gemini-2.5-pro".
     var id: String
@@ -151,17 +150,5 @@ struct LimitReading: Codable, Equatable, Sendable {
         var current = self
         current.windows = windows.map { $0.asOf(now) }
         return current
-    }
-}
-
-extension UsageSnapshot {
-    /// The windows of `kinds` this reading has, as provider-neutral windows. Extra usage, which is
-    /// money rather than a share, is left out.
-    func limitWindows(_ kinds: [MetricKind]) -> [LimitWindow] {
-        kinds.filter { $0 != .extraUsage }.compactMap { kind in
-            guard let window = window(for: kind) else { return nil }
-            return LimitWindow(id: kind.rawValue, title: kind.title, utilization: window.utilization,
-                               resetsAt: window.resetsAt, span: kind.span)
-        }
     }
 }

@@ -96,6 +96,8 @@ final class AppModel {
             self?.syncBackgroundJob()
             self?.repointServedLinks()
         }
+        let indexes = Self.indexDirectory
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { GraphIndex.removeOutdated(in: indexes) }
     }
 
     var snapshot: WorkspaceSnapshot? {

@@ -53,6 +53,25 @@ extension GraphIndex {
         return GraphIndex(source: source, queue: queue)
     }
 
+    /// Removes index files of older layouts, which can be hundreds of megabytes. An AI tool's server
+    /// from before an update still uses its own, so a file stays until nothing has used it for a week.
+    static func removeOutdated(in cacheDirectory: URL, now: Date = .now) {
+        // Before 0.12, they were named after the graph alone.
+        let name = #/(?:[0-9a-f]{16}|combined-[0-9a-f]{16}-(?<version>\d+))\.sqlite(?:-wal|-shm)?/#
+        let dates: Set<URLResourceKey> = [.contentModificationDateKey, .contentAccessDateKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: Array(dates))) ?? []
+        let outdated = files.filter { file in
+            guard let match = file.lastPathComponent.wholeMatch(of: name) else { return false }
+            return match.version.flatMap { Int($0) }.map { $0 < schemaVersion } ?? true
+        }
+        // An index and the two files SQLite keeps beside it stay or go together.
+        for index in Dictionary(grouping: outdated, by: { $0.lastPathComponent.components(separatedBy: ".sqlite")[0] }).values {
+            let used = index.compactMap { try? $0.resourceValues(forKeys: dates) }.flatMap { [$0.contentModificationDate, $0.contentAccessDate] }.compactMap { $0 }
+            guard let last = used.max(), now.timeIntervalSince(last) >= 7 * 86400 else { continue }
+            for file in index { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
     private static func openOrCreate(_ url: URL) throws -> DatabaseQueue {
         var configuration = Configuration()
         // The app, the command and AI tools all copy projects in. Each waits for the one before it.
