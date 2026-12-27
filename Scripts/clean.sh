@@ -1,11 +1,12 @@
 #!/bin/bash
 # Clears what building, checking and releasing left on this Mac: the build folder, the lab's build
 # output, older disk images, and what checks that were stopped left behind. All of it can be made or
-# downloaded again. Scripts/release.sh runs this once a release is out.
+# downloaded again, except an older version's symbols, which only its crash reports need.
+# Scripts/release.sh runs this once a release is out.
 #
-# dist/ keeps the newest release and the one before it, with their symbols, so there's a way back
-# without GitHub (docs/developing.md › Going back). An older disk image goes only when GitHub has the
-# same file.
+# dist/ keeps the three newest versions, with their symbols, so there's a way back without GitHub
+# (docs/developing.md › Going back). Three, because a bad release and its fix take two. An older disk
+# image goes only when GitHub has the same file.
 #
 # Usage:
 #   Scripts/clean.sh             clear them
@@ -25,8 +26,12 @@ esac
 clear_away() { # <what it is> <path>...
   local what="$1" size; shift
   [[ $# -gt 0 ]] || return 0
-  size=$(du -shc "$@" 2>/dev/null | tail -1 | cut -f1 | tr -d ' ')
-  if [[ $DRY_RUN -eq 0 ]]; then rm -rf "$@"; fi
+  size=$(du -shc "$@" 2>/dev/null | tail -1 | cut -f1 | tr -d ' ' || true)
+  if [[ $DRY_RUN -eq 0 ]]; then
+    # Some checks make folders nobody can write in.
+    chmod -R u+rwX "$@" 2>/dev/null || true
+    rm -rf "$@" || { echo "  Couldn't clear all of: $what" >&2; return 0; }
+  fi
   echo "  $size  $what"
 }
 echo "$([[ $DRY_RUN -eq 1 ]] && echo "Would clear" || echo "Cleared"):"
@@ -37,11 +42,11 @@ done
 
 REPO=$(sed -n 's#^ *SUFeedURL: *https://github\.com/\([^/]*/[^/]*\)/releases/.*#\1#p' project.yml)
 kept=()
-older=0
+seen=0
 for version in $(ls dist 2>/dev/null | sed -n 's/^Graphitree-\([0-9.]*\)\.dmg$/\1/p' | sort -Vr); do
   image="dist/Graphitree-$version.dmg"
-  older=$((older + 1))
-  if [[ $older -le 2 ]]; then kept+=("$version"); continue; fi
+  seen=$((seen + 1))
+  if [[ $seen -le 3 ]]; then kept+=("$version"); continue; fi
   there=$(gh release view "v$version" --repo "$REPO" --json assets -q ".assets[] | select(.name == \"$(basename "$image")\") | .digest" 2>/dev/null || true)
   if [[ "$there" != "sha256:$(shasum -a 256 "$image" | cut -d' ' -f1)" ]]; then
     kept+=("$version (GitHub doesn't have the same file, or couldn't be asked)")

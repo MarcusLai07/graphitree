@@ -39,6 +39,12 @@ fail() { echo "$1" >&2; exit 1; }
 xcodebuild -version >/dev/null 2>&1 || fail "Packaging needs Xcode. Install it from the App Store, open it once, then run: sudo xcode-select --switch /Applications/Xcode.app"
 command -v xcodegen >/dev/null || fail "Graphitree's Xcode project is made by XcodeGen. Install it with: brew install xcodegen"
 
+# A released disk image is the way back to that version, so another build never takes its place.
+VERSION=$(sed -n 's/^ *MARKETING_VERSION: *//p' project.yml)
+if [[ -f "$DIST/Graphitree-$VERSION.dmg" ]] && git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null 2>&1; then
+  fail "$VERSION is released, and its disk image is in dist/. Put a new version in MARKETING_VERSION in project.yml first."
+fi
+
 # Without the base entitlements, the build leaves out get-task-allow, which would let other
 # programs attach a debugger to Graphitree and read what it holds, such as AI keys. Without
 # required entitlements, the command line tool isn't given an application identifier, which
@@ -162,7 +168,9 @@ rmdir "$MOUNT"
 MOUNT=""
 
 (cd "$DIST" && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")
-(cd "$DERIVED/Build/Products/Release" && zip -qr "$SYMBOLS" Graphitree.app.dSYM graphitree-cli.dSYM GraphitreeWidget.appex.dSYM)
+NAMES=(Graphitree.app.dSYM graphitree-cli.dSYM GraphitreeWidget.appex.dSYM)
+for name in "${NAMES[@]}"; do [[ -d "$DERIVED/Build/Products/Release/$name" ]] || fail "The build made no $name, so its crash reports couldn't be read."; done
+(cd "$DERIVED/Build/Products/Release" && zip -qr "$SYMBOLS" "${NAMES[@]}")
 echo "Made $DMG ($(du -h "$DMG" | cut -f1 | tr -d ' '))"
 echo "  Signed by $SIGNER, team $TEAM. Not notarized."
 echo "  For Apple silicon and Intel, macOS $(info LSMinimumSystemVersion) or later."

@@ -28,7 +28,7 @@ A public, MIT-licensed Mac app that updates through Sparkle, so what's pushed or
 - Work on a branch and commit as you go, one commit per phase, each with the `Co-Authored-By` trailer.
 - No pull requests here, whatever a skill says. On the owner's yes to that push, bring the main checkout level with GitHub, merge the branch into `main` there and push `main`, never the branch itself. A yes covers one push. Never force-push.
 - Release with the `mac-release` skill and `docs/developing.md` › Release. Notes go in `notes/release-<version>.md`.
-- After a release, nothing temporary stays. `Scripts/release.sh` ends with `Scripts/clean.sh`; also delete the scratch copies and test builds you made. The last two disk images in `dist/` stay, as the way back (`docs/developing.md` › Going back).
+- After a release, nothing temporary stays. `Scripts/release.sh` ends with `Scripts/clean.sh`; also delete the scratch copies and test builds you made. The last three disk images in `dist/` stay, as the way back (`docs/developing.md` › Going back).
 
 **Never**
 

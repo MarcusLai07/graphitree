@@ -437,24 +437,26 @@ func oldIndexesChecks() throws {
     func left() throws -> [String] { try manager.contentsOfDirectory(atPath: cache.path).sorted() }
 
     // From before 0.12, which named them after the graph alone.
-    try make("0123456789abcdef.sqlite", daysAgo: 8)
+    try make("0123456789abcdef.sqlite", daysAgo: 31)
     // From an older layout. The second was written to yesterday, by an AI tool started before the update.
-    for side in ["", "-wal", "-shm"] { try make("combined-0123456789abcdef-\(current - 1).sqlite" + side, daysAgo: 8) }
-    try make("combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite", daysAgo: 30)
+    for side in ["", "-wal", "-shm"] { try make("combined-0123456789abcdef-\(current - 1).sqlite" + side, daysAgo: 31) }
+    try make("combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite", daysAgo: 60)
     try make("combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite-wal", daysAgo: 1)
     // This version's, however long ago it was used, and a newer version's, after going back a release.
     try make("combined-0123456789abcdef-\(current).sqlite", daysAgo: 90)
     try make("combined-0123456789abcdef-\(current + 1).sqlite", daysAgo: 90)
+    // Used 8 days ago.
+    try make("fedcba9876543210.sqlite", daysAgo: 8)
     // Not Graphitree's.
     for name in ["notes.sqlite", "combined-mine-\(current - 1).sqlite", "0123456789abcdef.sqlite.zip"] { try make(name, daysAgo: 90) }
 
     let kept = [
         "0123456789abcdef.sqlite.zip", "combined-0123456789abcdef-\(current).sqlite", "combined-0123456789abcdef-\(current + 1).sqlite",
-        "combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite", "combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite-wal", "combined-mine-\(current - 1).sqlite", "notes.sqlite",
+        "combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite", "combined-aaaaaaaaaaaaaaaa-\(current - 1).sqlite-wal", "combined-mine-\(current - 1).sqlite", "fedcba9876543210.sqlite", "notes.sqlite",
     ].sorted()
     GraphIndex.removeOutdated(in: cache, now: now)
-    expectEqual(try left(), kept, "index files of older layouts go once nothing has used them for a week, and nothing else does")
-    GraphIndex.removeOutdated(in: cache, now: now.addingTimeInterval(7 * 86400))
-    expectEqual(try left(), kept.filter { !$0.hasPrefix("combined-aaaa") }, "one that was still in use goes a week after its last use")
+    expectEqual(try left(), kept, "index files of older layouts go once nothing has used them for 30 days, and nothing else does")
+    GraphIndex.removeOutdated(in: cache, now: now.addingTimeInterval(30 * 86400))
+    expectEqual(try left(), kept.filter { !$0.hasPrefix("combined-aaaa") && !$0.hasPrefix("fedc") }, "one that was still in use goes 30 days after its last use")
     GraphIndex.removeOutdated(in: cache.appendingPathComponent("none"), now: now)
 }

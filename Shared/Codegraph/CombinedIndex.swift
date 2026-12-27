@@ -54,7 +54,8 @@ extension GraphIndex {
     }
 
     /// Removes index files of older layouts, which can be hundreds of megabytes. An AI tool's server
-    /// from before an update still uses its own, so a file stays until nothing has used it for a week.
+    /// from before an update still uses its own, so a file stays for 30 days after its last known use.
+    /// macOS doesn't note every read, so one that's only read can look unused sooner than it is.
     static func removeOutdated(in cacheDirectory: URL, now: Date = .now) {
         // Before 0.12, they were named after the graph alone.
         let name = #/(?:[0-9a-f]{16}|combined-[0-9a-f]{16}-(?<version>\d+))\.sqlite(?:-wal|-shm)?/#
@@ -67,7 +68,7 @@ extension GraphIndex {
         // An index and the two files SQLite keeps beside it stay or go together.
         for index in Dictionary(grouping: outdated, by: { $0.lastPathComponent.components(separatedBy: ".sqlite")[0] }).values {
             let used = index.compactMap { try? $0.resourceValues(forKeys: dates) }.flatMap { [$0.contentModificationDate, $0.contentAccessDate] }.compactMap { $0 }
-            guard let last = used.max(), now.timeIntervalSince(last) >= 7 * 86400 else { continue }
+            guard let last = used.max(), now.timeIntervalSince(last) >= 30 * 86400 else { continue }
             for file in index { try? FileManager.default.removeItem(at: file) }
         }
     }
