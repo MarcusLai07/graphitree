@@ -35,3 +35,5 @@
 From a terminal, `graphitree ask "<question>"` answers about the project you're in, and `graphitree affected "<name>"` says where something is used. Your AI tools ask the same things with that command or Graphitree's MCP server. In a git worktree the answer is about the worktree. In a folder that holds projects, such as `work/`, it's names and places across those, and anywhere else across all of them, with your cleanup decisions applied.
 
 codegraph runs with its tracking, update check, background process and file watcher off. Your code stays on this Mac. Parts of it reach an AI model only when a tool of yours asks for them.
+
+A repo can come from anyone, so Graphitree reads it without starting anything it names. Its hooks don't run while Graphitree looks. A repo whose own git settings name a filter, as one set up with git-crypt does, isn't read at all, and neither is one with such a repo inside it: the Build page says which setting it was. The same goes for a `graphitree-data/` that this Mac has never opened: Graphitree asks before it opens one, because what's in it counts as yours from then on.

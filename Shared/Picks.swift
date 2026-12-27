@@ -185,9 +185,8 @@ enum GraphLocator {
         mapped: () -> [String] = { graphitreeSettings?.stringArray(forKey: UninstallPlan.mappedRootsKey) ?? [] }
     ) -> (folder: URL?, passedOver: URL?) {
         if let explicit { return (DataFolder.named(explicit), nil) }
-        let open = [DataFolder.settingsKey, DataFolder.oldSettingsKey].compactMap { saved($0).flatMap(DataFolder.named) }
-        let usual = URL(fileURLWithPath: home + "/Documents/GitHub", isDirectory: true)
-        let opened = Set((mapped() + [usual.path] + open.map { $0.deletingLastPathComponent().path }).map(WorkflowServing.realPath))
+        let open = open(saved), usual = usual(home)
+        let opened = opened(home: home, open: open, mapped: mapped())
         var passedOver: URL?
         // As it's written: tidying it would drop the `/private` some folders start with.
         var folder = cwd
@@ -199,6 +198,27 @@ enum GraphLocator {
             folder = (folder as NSString).deletingLastPathComponent
         }
         return (open.first ?? DataFolder.inside(usual), passedOver)
+    }
+
+    /// Whether a folder of Graphitree's has been open on this Mac, or is in the usual place. Any other can
+    /// have come with someone's repo, so the app asks before it opens one.
+    static func knows(
+        _ folder: URL, home: String = NSHomeDirectory(),
+        saved: (String) -> String? = { graphitreeSettings?.string(forKey: $0) },
+        mapped: () -> [String] = { graphitreeSettings?.stringArray(forKey: UninstallPlan.mappedRootsKey) ?? [] }
+    ) -> Bool {
+        opened(home: home, open: open(saved), mapped: mapped()).contains(WorkflowServing.realPath(folder.deletingLastPathComponent().path))
+    }
+
+    private static func open(_ saved: (String) -> String?) -> [URL] {
+        [DataFolder.settingsKey, DataFolder.oldSettingsKey].compactMap { saved($0).flatMap(DataFolder.named) }
+    }
+
+    private static func usual(_ home: String) -> URL { URL(fileURLWithPath: home + "/Documents/GitHub", isDirectory: true) }
+
+    /// The folders of projects whose folder of Graphitree's is the owner's, by their true paths.
+    private static func opened(home: String, open: [URL], mapped: [String]) -> Set<String> {
+        Set((mapped + [usual(home).path] + open.map { $0.deletingLastPathComponent().path }).map(WorkflowServing.realPath))
     }
 
     static func passedOverNote(_ folder: URL) -> String {

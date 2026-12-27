@@ -459,12 +459,22 @@ func trustedFolderChecks() throws {
     expectEqual(find("Code/work/theirs/src", saved: own).folder, own, "the one that's open counts, with nothing on the list yet")
     expectEqual(find("Code/work/theirs/src").folder, nil, "when nothing was ever opened, there's no guessing")
 
+    // The app asks before it opens one this Mac has never opened.
+    func knows(_ folder: String, opened: [String] = [], saved: String? = nil) -> Bool {
+        GraphLocator.knows(URL(fileURLWithPath: box.at(folder), isDirectory: true), home: box.at("home"), saved: { $0 == DataFolder.settingsKey ? saved.map(box.at) : nil }, mapped: { opened.map(box.at) })
+    }
+    check(!knows(planted, opened: ["Code"]), "one that came with a repo isn't known, though the folder above it is")
+    check(knows(planted, opened: ["Code/work/theirs"]), "it is once it's been opened")
+    check(knows(own, saved: own), "and so is the open one, with nothing on the list yet")
+    check(knows("home/Documents/GitHub/" + DataFolder.name), "and the one in the usual place")
+
     // The usual place needs no opening, even when another folder is the open one.
     let usual = try DataFolder.create(in: box.url.appendingPathComponent("home/Documents/GitHub"))
     expectEqual(find("home/Documents/GitHub/tool/src", saved: own).folder, "home/Documents/GitHub/" + usual.lastPathComponent, "the folder in Documents/GitHub is the owner's")
     // Opened through a link, and asked from the real path.
     try box.link("shortcut", to: "Code")
     expectEqual(find("Code/work/shop/src", opened: ["shortcut"], saved: "home/Documents/GitHub").folder, own, "a folder opened through a link is the same folder")
+    check(knows(own, opened: ["shortcut"]), "and it's known by either path")
 }
 
 // MARK: - Secrets in what's sent
