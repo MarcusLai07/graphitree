@@ -11,6 +11,8 @@ final class AppRouter: ObservableObject {
     enum Request: Equatable {
         /// The Usage page, on a provider's plan when given.
         case usage(UsageProvider?)
+        /// The Usage page on what Claude is running now.
+        case running
         /// The Usage page with its menu bar and notification settings open.
         case usageSettings
         /// Just the window.
@@ -18,17 +20,20 @@ final class AppRouter: ObservableObject {
     }
 
     @Published var pending: Request?
+    /// The tab the Usage page goes to next.
+    @Published var usageTab: UsageTab?
     /// The Usage page shows its settings sheet while this is set.
     @Published var showsUsageSettings = false
 
     private init() {}
 
-    /// `graphitree://usage?plan=codex`, `graphitree://usage/settings`, `graphitree://open`.
+    /// `graphitree://usage?plan=codex`, `graphitree://usage/running`, `graphitree://usage/settings`, `graphitree://open`.
     static func request(for url: URL) -> Request? {
         guard url.scheme?.lowercased() == "graphitree" else { return nil }
         switch url.host?.lowercased() {
         case "usage":
             if url.path.lowercased().hasPrefix("/settings") { return .usageSettings }
+            if url.path.lowercased().hasPrefix("/running") { return .running }
             let plan = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first { $0.name == "plan" }?.value
             return .usage(plan.flatMap(UsageProvider.init(rawValue:)))
@@ -46,6 +51,7 @@ final class AppRouter: ObservableObject {
         switch request {
         case .usage(let provider?): return URL(string: "graphitree://usage?plan=\(provider.rawValue)")!
         case .usage(nil): return URL(string: "graphitree://usage")!
+        case .running: return URL(string: "graphitree://usage/running")!
         case .usageSettings: return URL(string: "graphitree://usage/settings")!
         case .window: return URL(string: "graphitree://open")!
         }

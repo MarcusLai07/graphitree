@@ -80,6 +80,10 @@ struct RootView: View {
         case .usage(let provider)?:
             if let provider { UserDefaults.standard.set(provider.rawValue, forKey: ClaudeUsageStore.Key.provider) }
             panel = .usage
+        case .running?:
+            UserDefaults.standard.set(UsageProvider.claude.rawValue, forKey: ClaudeUsageStore.Key.provider)
+            AppRouter.shared.usageTab = .running
+            panel = .usage
         case .usageSettings?:
             panel = .usage
             AppRouter.shared.showsUsageSettings = true

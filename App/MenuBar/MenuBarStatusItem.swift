@@ -19,6 +19,10 @@ final class MenuBarStatusItem: NSObject, NSPopoverDelegate {
     /// When the popover last closed. A click on the item closes an open popover before the item's
     /// own action runs, and that action mustn't open it again.
     private var closedAt: Date = .distantPast
+    /// Watches for clicks in other apps while the popover is open, which close it. macOS does that by
+    /// itself only while Graphitree is the active app, and a click in the menu bar doesn't always make
+    /// it so. Clicks in Graphitree's own windows never come here, so the panel beside the menu is safe.
+    private var clicksElsewhere: Any?
     private var shown: MenuBarLabel.Content?
     private var observers: [AnyCancellable] = []
     private var updateIsPending = false
@@ -49,8 +53,10 @@ final class MenuBarStatusItem: NSObject, NSPopoverDelegate {
     }
 
     /// Closes the popover, for when the main window comes forward.
+    ///
+    /// `close`, not `performClose`, which does nothing while the panel beside the menu is open.
     func closePopover() {
-        popover?.performClose(nil)
+        if let popover, popover.isShown { popover.close() }
     }
 
     // MARK: The item
@@ -113,10 +119,7 @@ final class MenuBarStatusItem: NSObject, NSPopoverDelegate {
 
     @objc private func toggle(_ sender: NSStatusBarButton) {
         // Open, or still closing: a click on the item only closes it.
-        if let popover {
-            popover.performClose(sender)
-            return
-        }
+        guard popover == nil else { return closePopover() }
         guard Date().timeIntervalSince(closedAt) > 0.3 else { return }
         let popover = NSPopover()
         popover.behavior = .transient
@@ -129,6 +132,9 @@ final class MenuBarStatusItem: NSObject, NSPopoverDelegate {
         // Active, so the popover takes the keyboard: its ⌘U, ⌘O, ⌘, and ⌘Q work at once.
         NSApp.activate()
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        clicksElsewhere = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            self?.closePopover()
+        }
         // After the click that opened it, which leaves the button unhighlighted when it ends.
         DispatchQueue.main.async { [weak self] in
             if self?.popover != nil { sender.highlight(true) }
@@ -137,6 +143,8 @@ final class MenuBarStatusItem: NSObject, NSPopoverDelegate {
 
     func popoverWillClose(_ notification: Notification) {
         closedAt = Date()
+        if let clicksElsewhere { NSEvent.removeMonitor(clicksElsewhere) }
+        clicksElsewhere = nil
         item?.button?.highlight(false)
     }
 

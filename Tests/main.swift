@@ -242,6 +242,32 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--sessions" {
     exit(0)
 }
 
+// `--running` prints what Usage › Running would show on this Mac, read-only, to hold
+// against `top`. The Claude app is found by its name here, since the checks don't have AppKit's list.
+if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--running" {
+    let before = ProcessTable.read()
+    Thread.sleep(forTimeInterval: 3)
+    let table = ProcessTable.read()
+    print("read \(table.processes.count) processes in \(Int(Date().timeIntervalSince(table.at) * 1000)) ms")
+    let apps = table.processes.values.filter { $0.name == "Claude" && $0.parent == 1 }.map(\.pid)
+    guard let now = RunningSessions.now(folder: RunningSessions.folder, apps: apps, table: table, before: before) else {
+        print("Claude Code keeps no sessions here.")
+        exit(0)
+    }
+    func line(_ name: String, _ count: Int, _ memory: UInt64, _ processor: Double?) {
+        print("\(name): \(count) process\(count == 1 ? "" : "es"), \(memory / 1_048_576) MB, \(processor.map { String(format: "%.1f", $0) } ?? "–")% of one core")
+    }
+    line("In all", now.count, now.memory, now.processor)
+    for session in now.sessions {
+        line("\(session.id) \(session.title ?? "no title") (\(session.state?.rawValue ?? "no state")\(session.remoteControl ? ", Remote Control" : "")\(session.link == nil ? ", no link" : ""))",
+             session.load.count, session.load.memory, session.load.processor)
+        for part in session.load.parts { line("    \(part.name)", part.count, part.memory, part.processor) }
+    }
+    if let app = now.app { line("The Claude app", app.count, app.memory, app.processor) }
+    if now.unread > 0 { print("\(now.unread) couldn't be read") }
+    exit(0)
+}
+
 var failures = 0
 
 func check(_ condition: @autoclosure () throws -> Bool, _ name: String) rethrows {
@@ -1204,6 +1230,7 @@ group("usageWeeklyPeriod") { usageWeeklyPeriodChecks() }
 try group("usageHistory") { try usageHistoryChecks() }
 group("usageCost") { usageCostChecks() }
 try group("usageSummary") { try usageSummaryChecks() }
+try group("runningSessions") { try runningSessionsChecks(); runningFiguresChecks() }
 try group("codex") { try codexChecks() }
 try group("openCode") { try openCodeChecks() }
 try group("gemini") { try geminiChecks() }

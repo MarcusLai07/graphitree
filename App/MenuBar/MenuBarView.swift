@@ -111,6 +111,7 @@ struct MenuBarView: View {
 
     private var footer: some View {
         VStack(spacing: 1) {
+            if shown.contains(.claude) { RunningNowMenuRow() }
             Button { MainWindow.show(.usage(nil)) } label: {
                 MenuRow(icon: "gauge.with.dots.needle.33percent", title: "Open Usage", shortcut: "⌘U")
             }
@@ -318,7 +319,11 @@ private struct PlanSection: View {
 struct MenuRow: View {
     let icon: String
     let title: String
-    let shortcut: String?
+    var shortcut: String?
+    var detail: String?
+    /// It opens a panel beside the menu, and stays lit while that's open.
+    var opensBeside = false
+    var isOpen = false
     @State private var hovering = false
 
     var body: some View {
@@ -335,9 +340,19 @@ struct MenuRow: View {
                     .font(.system(size: 11, design: .rounded))
                     .foregroundStyle(.tertiary)
             }
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            if opensBeside {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
         }
         .padding(.init(top: 7, leading: 9, bottom: 7, trailing: 9))
-        .background(hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8))
+        .background(hovering || isOpen ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }

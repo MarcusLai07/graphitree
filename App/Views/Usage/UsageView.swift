@@ -1,12 +1,13 @@
 import SwiftUI
 
 enum UsageTab: String, CaseIterable, Identifiable {
-    case overview, requests, sessions, context
+    case overview, running, requests, sessions, context
 
     var id: String { rawValue }
     var title: String {
         switch self {
         case .overview: return "Overview"
+        case .running: return "Running"
         case .requests: return "Requests"
         case .sessions: return "Sessions"
         case .context: return "Context"
@@ -100,11 +101,11 @@ struct UsageView: View {
         }
     }
 
-    /// Context tunes Claude Code's own settings, so Codex has no such tab. A tool whose calls
-    /// Graphitree doesn't read has only its limits.
+    /// Running reads Claude Code's own list of its sessions and Context tunes its settings, so only
+    /// Claude has them. A tool whose calls Graphitree doesn't read has only its limits.
     private var tabs: [UsageTab] {
         if !provider.hasCalls { return [.overview] }
-        return provider == .claude ? UsageTab.allCases : UsageTab.allCases.filter { $0 != .context }
+        return provider == .claude ? UsageTab.allCases : UsageTab.allCases.filter { $0 != .context && $0 != .running }
     }
 
     private var shownTab: UsageTab { tabs.contains(tab) ? tab : .overview }
@@ -161,6 +162,11 @@ struct UsageView: View {
         .onChange(of: provider) { _, new in
             sessionFilter = nil
             if new == .claude, shown.contains(.claude) { refresher.start() }
+        }
+        .onChange(of: router.usageTab, initial: true) { _, wanted in
+            guard let wanted else { return }
+            tab = wanted
+            router.usageTab = nil
         }
         .task(id: reloadKey) { if !shown.providers.isEmpty { await keepCurrent() } }
         .sheet(isPresented: $router.showsUsageSettings) {
@@ -243,7 +249,22 @@ struct UsageView: View {
         }
     }
 
+    @ViewBuilder
     private var callsToolbar: some View {
+        if shownTab == .running {
+            // It's always now, so a period and its cost have nothing to say here.
+            HStack(spacing: 10) {
+                tabPicker
+                Spacer(minLength: 8)
+                limitStatus
+            }
+            .frame(minHeight: 30)
+        } else {
+            periodToolbar
+        }
+    }
+
+    private var periodToolbar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 tabPicker
@@ -406,6 +427,8 @@ struct UsageView: View {
                 }
                 .padding(20)
             }
+        case .running:
+            OwnHostingView { RunningNowView(analytics: analytics).tint(Palette.gold) }
         case .requests:
             ScrollView {
                 RequestsView(analytics: analytics, period: period, sessionFilter: $sessionFilter)

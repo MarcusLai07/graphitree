@@ -168,7 +168,7 @@ private func render(_ view: some View, size: CGSize?, to url: URL) async throws 
 }
 
 /// The menu bar's window: a rounded dark panel.
-private struct PopoverChrome<Content: View>: View {
+struct PopoverChrome<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
