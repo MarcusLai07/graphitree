@@ -6,7 +6,8 @@
 # is in this Mac's login Keychain under the account "graphitree". It writes the update feed,
 # appcast.xml, then shows what it will publish and asks. Only on a yes does it create the GitHub
 # release v<version> with the disk image and the feed. The release goes to the repo in project.yml's
-# SUFeedURL, the one every copy checks, as that repo's owner.
+# SUFeedURL, the one every copy checks, as that repo's owner. Then Scripts/clean.sh clears the build
+# folder and older disk images.
 #
 # Before it: put the new version in MARKETING_VERSION in project.yml, write what's new in a Markdown
 # file, and commit and push. The release is tagged at the pushed commit.
@@ -77,7 +78,7 @@ MINIMUM=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Conte
 [[ "$MINIMUM" == *.*.* ]] || MINIMUM="$MINIMUM.0"
 
 # Sparkle installs an update only when this signature checks out against the key in the app.
-TOOLS="$PWD/build.noindex/package/SourcePackages/artifacts/sparkle/Sparkle/bin"
+TOOLS="$PWD/build.noindex/SourcePackages/artifacts/sparkle/Sparkle/bin"
 [[ -x "$TOOLS/sign_update" ]] || fail "Sparkle's sign_update isn't in $TOOLS."
 if [[ -n "$KEY_FILE" ]]; then
   echo "Signing the update with the key in $KEY_FILE."
@@ -162,6 +163,7 @@ gh_owner release create "$TAG" "$DMG" "$DMG.sha256" "$FEED_FILE" --repo "$REPO" 
 for _ in 1 2 3 4 5 6; do
   if curl -fsSL "$FEED" 2>/dev/null | grep -q "<sparkle:version>$VERSION</sparkle:version>"; then
     echo "Published $PAGE. The update feed now offers $VERSION."
+    Scripts/clean.sh || echo "The release is out, but clearing up after it failed. Run Scripts/clean.sh." >&2
     exit 0
   fi
   sleep 5

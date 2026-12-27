@@ -16,6 +16,7 @@ A public, MIT-licensed Mac app that updates through Sparkle, so what's pushed or
 - `Scripts/test.sh`: every check, in under a minute. There is no CI, so this is the only gate.
 - `Scripts/shot.sh <panel> <out.png>`: draws a screen without a window. The top of `Shots/main.swift` lists the panels.
 - After editing `Web/src/graph.js`: `cd Web && npm install && npm run build`. After editing `playground/`: `cd playground && npm install && npm run build:app`. The app ships the built copies.
+- `Scripts/clean.sh`: clears the build folder, older disk images and what stopped checks left. `--dry-run` says what would go.
 - Before a release that changes codegraph's version: `Scripts/test.sh --codegraph <program>`, because the stand-in the other checks use can't notice a new layout of its database.
 
 **How work goes here**
@@ -27,6 +28,7 @@ A public, MIT-licensed Mac app that updates through Sparkle, so what's pushed or
 - Work on a branch and commit as you go, one commit per phase, each with the `Co-Authored-By` trailer.
 - No pull requests here, whatever a skill says. On the owner's yes to that push, bring the main checkout level with GitHub, merge the branch into `main` there and push `main`, never the branch itself. A yes covers one push. Never force-push.
 - Release with the `mac-release` skill and `docs/developing.md` › Release. Notes go in `notes/release-<version>.md`.
+- After a release, nothing temporary stays. `Scripts/release.sh` ends with `Scripts/clean.sh`; also delete the scratch copies and test builds you made. The last two disk images in `dist/` stay, as the way back (`docs/developing.md` › Going back).
 
 **Never**
 
