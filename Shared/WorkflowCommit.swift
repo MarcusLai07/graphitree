@@ -223,7 +223,7 @@ enum WorkflowCommit {
     static func send(_ file: String, repo: String, wanting: Bool = true) -> Outcome {
         var look = look(file, repo: repo)
         if look.isConnected, let remote = look.remote, step(look, wanting: wanting).pushes || look.behind > 0 {
-            let fetch = git(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", remote, look.main], repo, timeout: 120)
+            let fetch = git(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", remote, look.main], repo, asPerson: true, timeout: 120)
             guard fetch.status == 0 else {
                 let state = look.state(wanting: wanting)
                 return Outcome(state: state, text: "\(state == .notCommitted ? "Not committed" : "Not pushed"): couldn't reach \(look.place). \(reason(fetch))")
@@ -329,11 +329,12 @@ enum WorkflowCommit {
 
     // MARK: Git
 
-    private static func git(_ arguments: [String], _ repo: String, asPerson: Bool = false, asksRemote: Bool = false, timeout: TimeInterval = 30) -> ProcessOutput {
-        // Nothing may stop and wait for an answer that no one sees being asked.
-        let environment = ["GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never", "GIT_EDITOR": "true", "GIT_OPTIONAL_LOCKS": "0"]
+    /// Nothing may stop and wait for an answer that no one sees being asked.
+    private static let neverWait = ["GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never", "GIT_EDITOR": "true", "GIT_OPTIONAL_LOCKS": "0"]
+
+    private static func git(_ arguments: [String], _ repo: String, asPerson: Bool = false, timeout: TimeInterval = 30) -> ProcessOutput {
         do {
-            return try RepoGit.run(arguments, in: repo, environment: environment, asPerson: asPerson, asksRemote: asksRemote, timeout: timeout)
+            return try RepoGit.run(arguments, in: repo, environment: neverWait, asPerson: asPerson, timeout: timeout)
         } catch {
             return ProcessOutput(status: 1, output: "", errors: error.localizedDescription, timedOut: false)
         }
@@ -348,8 +349,15 @@ enum WorkflowCommit {
     private static func exists(_ ref: String, _ repo: String) -> Bool { git(["show-ref", "--verify", "--quiet", ref], repo).status == 0 }
 
     private static func text(_ object: String, _ repo: String) -> String? {
-        let result = git(["show", object], repo, asksRemote: true)
-        return result.status == 0 ? result.output : nil
+        let result = git(["show", object], repo)
+        if result.status == 0 { return result.output }
+        // A partial clone may only not have it yet. What's staged was never anywhere else.
+        guard let split = object.range(of: ":./"), split.lowerBound > object.startIndex, let source = RemoteGit.source(of: repo),
+              let address = RemoteGit.address(of: source, in: repo),
+              let commit = lines(git(["rev-parse", "--verify", "--quiet", object[..<split.lowerBound] + "^{commit}"], repo)).first else { return nil }
+        let folder = lines(git(["rev-parse", "--show-prefix"], repo)).first ?? ""
+        let there = try? RemoteGit(for: repo).run(["cat-file", "blob", "\(commit):\(folder)\(object[split.upperBound...])"], at: address, environment: neverWait, timeout: 30)
+        return there?.status == 0 ? there?.output : nil
     }
 
     /// The text with Graphitree's own notice taken out, as it was written, so what's left is the

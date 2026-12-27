@@ -210,7 +210,8 @@ enum GraphLocator {
     ) -> Bool {
         let open = open(saved), roots = opened(home: home, open: open, mapped: mapped())
         let known = open + roots.compactMap { DataFolder.inside(URL(fileURLWithPath: $0, isDirectory: true)) }
-        return known.contains { WorkflowServing.realPath($0.path) == WorkflowServing.realPath(folder.path) }
+        let path = WorkflowServing.realPath(folder.path)
+        return roots.contains(path) || known.contains { WorkflowServing.realPath($0.path) == path }
     }
 
     private static func open(_ saved: (String) -> String?) -> [URL] {

@@ -128,6 +128,8 @@ final class AppModel {
     /// The yes. From then on it's known.
     func trust(_ directory: URL) {
         folderToTrust = nil
+        // One with a name of its own isn't found from the folder it's in.
+        remember(root: directory.path)
         remember(root: directory.deletingLastPathComponent().path)
         choose(directory)
         refreshCatalog()

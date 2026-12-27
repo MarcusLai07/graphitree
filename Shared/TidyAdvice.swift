@@ -33,9 +33,6 @@ struct RepoCheck: Equatable, Sendable {
     var isWorktree = false
     /// Git couldn't say what's in it.
     var isUnread = false
-    /// The setting of its own that names a program to reach its remote with. Graphitree doesn't run what a
-    /// repo names, so its remote wasn't asked.
-    var program: String?
 
     /// What would be lost, in words. Empty when everything is safe elsewhere.
     var losses: [String] {
@@ -49,7 +46,7 @@ struct RepoCheck: Equatable, Sendable {
             if !hasRemote {
                 lines.append("no remote: this is the only copy")
             } else if !isRemoteThere {
-                lines.append(program.map { "its git settings name a program (\($0)), so its remote wasn't asked" } ?? "its remote doesn't answer, so what's there can't be told")
+                lines.append("its remote doesn't answer, so what's there can't be told")
             } else {
                 if unpushed > 0 { lines.append("\(commits(unpushed)) not pushed") }
                 if onlyTagged > 0 { lines.append("\(commits(onlyTagged)) only a tag holds, and the tag isn't pushed") }
@@ -131,9 +128,15 @@ struct RepoCheck: Equatable, Sendable {
         let branches = tips("refs/heads/"), tags = tips("refs/tags/")
         let names = Set(refs.map { $0[0] }), here = Set(refs.map { $0[1] } + head)
         var pushed = Set(isWorktree ? tips("refs/remotes/") : []), changed: [String: [String: String]] = [:]
-        do { check.program = try RepoGit.remoteProgram(in: path) } catch { check.isUnread = true }
-        for remote in isWorktree || check.program != nil ? [] : lines(remotes) {
-            guard let listed = git(["ls-remote", "--heads", "--tags", "--", remote], timeout: 15) else { continue }
+        let asked = isWorktree || remotes.isEmpty ? nil : try? RemoteGit(for: path, tips: refs.map { ($0[0], $0[1]) })
+        /// With an address, it goes to that remote.
+        func ask(_ arguments: [String], at address: String?, timeout: TimeInterval = 20) -> String? {
+            guard let result = try? asked?.run(arguments, at: address, environment: neverAsk, timeout: timeout), result.status == 0 else { return nil }
+            return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var isFetched = false
+        for remote in isWorktree ? [] : lines(remotes) {
+            guard let address = RemoteGit.address(of: remote, in: path), let listed = ask(["ls-remote", "--heads", "--tags", RemoteGit.name], at: address, timeout: 15) else { continue }
             check.isRemoteThere = true
             for line in lines(listed) {
                 let parts = line.split(separator: "\t").map(String.init)
@@ -148,15 +151,17 @@ struct RepoCheck: Equatable, Sendable {
         /// How many commits only the first ones hold, less what's at a remote.
         func commits(_ from: [String], notIn others: [String] = []) -> Int? {
             guard !from.isEmpty else { return 0 }
-            return git(["rev-list", "--count"] + Set(from).sorted() + ["--not"] + pushed.union(others).sorted()).flatMap(Int.init)
+            let count = ["rev-list", "--count"] + Set(from).sorted() + ["--not"] + pushed.union(others).sorted()
+            return (isFetched ? ask(count, at: nil) : git(count)).flatMap(Int.init)
         }
-        // Only what's in the branches that changed can tell whether they still have the rest. It's
-        // fetched for that, and no branch or remote branch in this repo moves.
+        // Only the commits in the branches that changed can tell whether they still have the rest. They're
+        // fetched for that, and nothing in this repo changes.
         if !changed.isEmpty, commits(head + branches + tags) != 0 {
             for (remote, tips) in changed {
-                let quietly = ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap="]
-                if git(quietly + ["--", remote] + tips.keys.sorted(), timeout: 60) != nil { pushed.formUnion(tips.values) } else { check.isRemoteThere = false }
+                let quietly = ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--filter=tree:0", RemoteGit.name]
+                if ask(quietly + tips.keys.sorted(), at: RemoteGit.address(of: remote, in: path), timeout: 60) != nil { pushed.formUnion(tips.values) } else { check.isRemoteThere = false }
             }
+            isFetched = true
         }
         guard let unpushed = commits(head + branches), let onlyTagged = commits(tags, notIn: head + branches), let onNoBranch = commits(head, notIn: branches + tags)
         else {

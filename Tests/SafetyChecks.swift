@@ -163,6 +163,10 @@ func repoProgramsChecks() throws {
     expectEqual(index("ignores"), "?? .gitignore\n", "one in a folder git ignores is never gone into")
     try box.write(#"{"includeIgnored": ["kept/"]}"#, "ignores/codegraph.json")
     expectEqual(try? RepoGit.program(in: box.at("ignores"), withIgnored: true), "filter.lock.clean", "unless the repo's own codegraph.json asks for that folder")
+    for path in ["filter", "holder", "leadsIn"] {
+        expectEqual(problem { try RepoGit.check(box.at(path), canLimit: false) }, "git settings in it name a program (filter.lock.clean), and Graphitree doesn't run what a repo names", "where macOS can't keep a program from starting, \(path) isn't read")
+    }
+    expectEqual(problem { try RepoGit.check(box.at("husky"), canLimit: false) }, nil, "an ordinary one is")
     // Looking can miss one, and what's missed can't start either.
     try repo("missed")
     try box.write("kept/\n", "missed/.gitignore")
@@ -190,17 +194,38 @@ func repoProgramsChecks() throws {
     try outdated("watcher")
     check(!RepoCheck.run(box.at("hooks")).isUnread && !RepoCheck.run(box.at("watcher")).isUnread, "it reads one with hooks or a program that watches files")
     expectEqual(ran(), [], "without starting either")
+    // What a remote is asked, it's asked without the repo's own settings. They can name programs, and
+    // files to keep cookies in, and in more ways than anyone can list.
+    let silent = "its remote doesn't answer, so what's there can't be told"
     try repo("remote")
-    _ = try box.git("remote", "remote", "add", "origin", "ssh://made.up/x")
+    _ = try box.git("remote", "remote", "add", "origin", "ssh://made.invalid/x")
     _ = try box.git("remote", "config", "core.sshCommand", program("remote"))
-    expectEqual(RepoCheck.run(box.at("remote")).losses, ["its git settings name a program (core.sshcommand), so its remote wasn't asked"], "a remote that's reached with a program the repo names isn't asked")
-    expectEqual(ran(), [], "so that program doesn't start")
+    expectEqual(RepoCheck.run(box.at("remote")).losses, [silent], "a remote that's reached with a program the repo names is asked without it")
+    try repo("transport")
+    _ = try box.git("transport", "remote", "add", "origin", "made::up")
+    _ = try box.git("transport", "config", "alias.remote-made", "!touch '\(box.at("ran-transport"))'; false")
+    expectEqual(RepoCheck.run(box.at("transport")).losses, [silent], "one with a way there that the repo made up can't be asked")
     try repo("option")
     _ = try box.git("option", "init", "-q", "--bare", ".git/there")
     _ = try box.git("option", "remote", "add", "origin", ".git/there")
-    try box.write((box.text("option/.git/config") ?? "") + "[remote \"--upload-pack=touch '\(box.at("ran-option"))'; git-upload-pack\"]\n\turl = .git/there\n", "option/.git/config")
-    check(!RepoCheck.run(box.at("option")).isUnread, "a remote with a name like one of git's options is only a name")
-    expectEqual(ran(), [], "so what it says doesn't start")
+    _ = try box.git("option", "push", "-q", "origin", "main")
+    try box.write((box.text("option/.git/config") ?? "") + "\tuploadpack = touch '\(box.at("ran-pack"))'; git-upload-pack\n[remote \"--upload-pack=touch '\(box.at("ran-option"))'; git-upload-pack\"]\n\turl = .git/there\n", "option/.git/config")
+    expectEqual(RepoCheck.run(box.at("option")).losses, [], "a remote with a name like one of git's options is only a name")
+    expectEqual(ran(), [], "and no program starts on the way to any of them")
+    // The person's own settings do count, also those that are only for some folders.
+    try box.write("[includeIf \"gitdir:**/option/\"]\n\tpath = \(box.at("work"))\n[http]\n\tsslVerify\n", "gitconfig")
+    try box.write("[core]\n\tsshCommand = ssh -i work\n", "work")
+    _ = try box.git("option", "config", "http.cookieFile", box.at("cookies"))
+    let before = ProcessInfo.processInfo.environment["GIT_CONFIG_GLOBAL"]
+    setenv("GIT_CONFIG_GLOBAL", box.at("gitconfig"), 1)
+    let asked = problem { () throws -> String in
+        let settings = try RemoteGit(for: box.at("option")).run(["config", "--list"], at: ".git/there").output
+        check(settings.contains("core.sshcommand=ssh -i work\n") && settings.contains("http.sslverify=true\n"), "the person's own settings go along, as they are in that repo")
+        check(!settings.contains("cookiefile") && !settings.contains("upload-pack"), "and none of the repo's: \(settings)")
+        return settings
+    }
+    if let before { setenv("GIT_CONFIG_GLOBAL", before, 1) } else { unsetenv("GIT_CONFIG_GLOBAL") }
+    expectEqual(asked, nil, "a remote can be asked")
 
     try box.write(WorkflowServing.noticeText, "needed/AGENTS.md")
     _ = try box.git("needed", "add", "AGENTS.md")
@@ -232,8 +257,33 @@ func repoProgramsChecks() throws {
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -5_000_000)], ofItemAtPath: box.at("partly/.git/objects/\(name.prefix(2))/\(name.dropFirst(2))"))
     }
     for (key, value) in [("gc.recentObjectsHook", "touch '\(box.at("ran-tidying"))'"), ("gc.auto", "1"), ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false"), ("maintenance.strategy", "gc")] { _ = try box.git("partly", "config", key, value) }
-    check(WorkflowCommit.look("AGENTS.md", repo: box.at("partly")).isOnRemote, "a partial clone still says what's on its remote")
-    expectEqual(ran(), [], "and git doesn't tidy up after that")
+    _ = try box.git("partly", "config", "alias.remote-made", "!touch '\(box.at("ran-made"))'; false")
+    _ = try box.git("partly", "config", "remote.origin.url", "made::up")
+    check(!WorkflowCommit.look("AGENTS.md", repo: box.at("partly")).isOnRemote, "a partial clone whose remote can't be asked says less")
+    _ = try box.git("partly", "config", "remote.origin.url", "file://" + box.at("shared"))
+    check(WorkflowCommit.look("AGENTS.md", repo: box.at("partly")).isOnRemote, "one that can be asked still says what's on its remote")
+    expectEqual(ran(), [], "and no program starts for either, nor does git tidy up")
+    let isStored = try RepoGit.run(["cat-file", "-e", "origin/main:AGENTS.md"], in: box.at("partly")).status == 0
+    check(!isStored, "and what was asked for isn't kept in the repo")
+    // An old setting for the same, with one of git's options as the remote's name, and a commit in the file's place.
+    try repo("posing")
+    try box.write(WorkflowServing.noticeText, "posing/AGENTS.md")
+    _ = try box.git("posing", "add", "-A")
+    _ = try box.git("posing", "commit", "-q", "-m", "notice")
+    let blob = try box.git("posing", "rev-parse", "HEAD:AGENTS.md").trimmingCharacters(in: .newlines)
+    try FileManager.default.removeItem(atPath: box.at("posing/.git/objects/\(blob.prefix(2))/\(blob.dropFirst(2))"))
+    _ = try box.git("posing", "init", "-q", "--bare", ".git/there")
+    try box.write((box.text("posing/.git/config") ?? "").replacingOccurrences(of: "repositoryformatversion = 0", with: "repositoryformatversion = 1") + "[extensions]\n\tpartialClone = \"--upload-pack=touch '\(box.at("ran-posing"))'; git-upload-pack\"\n[remote \"origin\"]\n\turl = .git/there\n", "posing/.git/config")
+    check(!WorkflowCommit.look("AGENTS.md", repo: box.at("posing")).isCommitted, "a repo without the file it says it has is still looked at")
+    try repo("linked")
+    try box.write("export const two = 2\n", "linked/app.ts")
+    _ = try box.git("linked", "commit", "-q", "-am", "two")
+    _ = try box.git("linked", "update-index", "--add", "--cacheinfo", "160000," + (try box.git("linked", "rev-parse", "HEAD").trimmingCharacters(in: .newlines)) + ",AGENTS.md")
+    _ = try box.git("linked", "commit", "-q", "-m", "three")
+    _ = try box.git("linked", "config", "diff.x.textconv", "touch '\(box.at("ran-linked"))'; cat")
+    try box.write("*.ts diff=x\n", "linked/.git/info/attributes")
+    check(!WorkflowCommit.look("AGENTS.md", repo: box.at("linked")).isCommitted, "and so is one with a commit in the file's place")
+    expectEqual(ran(), [], "without starting what either names")
     let settings = RepoGit.environment(over: ["GIT_CONFIG_COUNT": "2"])
     check(settings["GIT_CONFIG_COUNT"] == "8" && settings["GIT_CONFIG_KEY_2"] != nil && settings["GIT_CONFIG_KEY_0"] == nil, "settings git was given already stay")
 
@@ -531,6 +581,7 @@ func trustedFolderChecks() throws {
     try box.write(#"{"version": 1}"#, "Code/posing/graphitree.json")
     check(!knows("Code/posing", opened: ["Code"]), "a repo that is one itself isn't known, with the folder it's in opened")
     check(knows("Code/posing", saved: "Code/posing"), "unless it's the one that's open")
+    check(knows("Code/posing", opened: ["Code", "Code/posing"]), "or was opened before")
 
     // The usual place needs no opening, even when another folder is the open one.
     let usual = try DataFolder.create(in: box.url.appendingPathComponent("home/Documents/GitHub"))

@@ -3,8 +3,8 @@ import os
 
 /// How Graphitree runs git in a repo. A repo can come from anyone, and its own settings can name
 /// programs for git to run. So macOS keeps git from starting anything but git there, whatever the
-/// settings say. Where git does need others, to reach a remote, a repo that names one isn't asked.
-/// Everything that runs git in someone's repo goes through here.
+/// settings say. Everything that runs git in someone's repo goes through here, and what goes to a
+/// remote through `RemoteGit`.
 enum RepoGit {
     /// They win over the repo's own: no program that watches files, no hooks, no checking of
     /// signatures, no tidying up afterwards, and no folder taken for a repo only because it looks like
@@ -16,27 +16,24 @@ enum RepoGit {
 
     /// What a run gets, also one of a program that runs git itself. Without `asksRemote`, git doesn't
     /// go to the remote for something the repo says it's missing.
-    static func environment(asksRemote: Bool = false, over existing: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+    static func environment(adding more: [(String, String)] = [], asksRemote: Bool = false, over existing: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         var result = asksRemote ? [:] : ["GIT_NO_LAZY_FETCH": "1"]
         // Numbered on from any that are there already.
-        let count = Int(existing["GIT_CONFIG_COUNT"] ?? "") ?? 0
-        for (number, setting) in settings.enumerated() {
+        let count = Int(existing["GIT_CONFIG_COUNT"] ?? "") ?? 0, all = more + settings
+        for (number, setting) in all.enumerated() {
             result["GIT_CONFIG_KEY_\(count + number)"] = setting.0
             result["GIT_CONFIG_VALUE_\(count + number)"] = setting.1
         }
-        result["GIT_CONFIG_COUNT"] = String(count + settings.count)
+        result["GIT_CONFIG_COUNT"] = String(count + all.count)
         return result
     }
 
     /// Runs git in a repo. `asPerson` is for what the person asked for in their own repo: it goes as it
-    /// would by hand, with their hooks, filters and keys. `asksRemote` lets git get what a partial clone
-    /// doesn't have.
-    static func run(_ arguments: [String], in repo: String, environment extra: [String: String] = [:], asPerson: Bool = false, asksRemote: Bool = false, timeout: TimeInterval = 20) throws -> ProcessOutput {
-        let command = command(arguments), mayAsk = try asksRemote && remoteProgram(in: repo) == nil
-        let isAlone = !asPerson && !mayAsk && !["fetch", "ls-remote", "push"].contains(command.first)
-        if isAlone, !readsNoFiles(command) { try check(repo) }
-        let environment = (asPerson ? [:] : environment(asksRemote: mayAsk)).merging(extra) { _, asked in asked }
-        return try start(["-C", repo] + arguments, alone: isAlone, environment: environment, timeout: timeout)
+    /// would by hand, with their hooks, filters and keys, and it's the only way to a remote from there.
+    static func run(_ arguments: [String], in repo: String, environment extra: [String: String] = [:], asPerson: Bool = false, timeout: TimeInterval = 20) throws -> ProcessOutput {
+        if !asPerson, !readsNoFiles(command(arguments)) { try check(repo) }
+        let environment = (asPerson ? [:] : environment()).merging(extra) { _, asked in asked }
+        return try start(["-C", repo] + arguments, alone: !asPerson, environment: environment, timeout: timeout)
     }
 
     /// The command and its own words, without the settings that come before it.
@@ -58,7 +55,7 @@ enum RepoGit {
         canLimit ? [limiter, "-D", "GIT=" + git, "-p", limits] : []
     }
 
-    private static let canLimit = (try? ProcessRunner.run(limiter, ["-p", "(version 1)(allow default)", "/usr/bin/true"], timeout: 10))?.status == 0
+    static let canLimit = (try? ProcessRunner.run(limiter, ["-p", "(version 1)(allow default)", "/usr/bin/true"], timeout: 10))?.status == 0
 
     /// The git behind `/usr/bin/git`, which itself only looks for it. Looked up again once it's gone, as
     /// after Xcode was moved.
@@ -73,7 +70,7 @@ enum RepoGit {
         return real
     }
 
-    private static func start(_ arguments: [String], alone: Bool, environment: [String: String], timeout: TimeInterval) throws -> ProcessOutput {
+    static func start(_ arguments: [String], alone: Bool, environment: [String: String], timeout: TimeInterval) throws -> ProcessOutput {
         let git = alone ? git() : PlaybookBackup.git()
         let words = (alone ? limited(git) : []) + [git] + arguments
         return try ProcessRunner.run(words[0], Array(words.dropFirst()), environment: environment, timeout: timeout)
@@ -104,14 +101,6 @@ enum RepoGit {
     // joins the one before it.
     /// What reads a repo's files runs these on them.
     private static let runsOnFiles = /(?is)(filter\..*\.(clean|smudge|process)|hook\..*\.command|lfs\.extension\..*)/.matchingSemantics(.unicodeScalar)
-    /// What talks to a remote runs these.
-    private static let reachesRemote = /(?is)(core\.(sshCommand|gitProxy|askPass|alternateRefsCommand)|credential\.(.*\.)?helper|remote\..*\.(uploadpack|receivepack|vcs)|protocol\.(ext\.)?allow|hook\..*\.command)/.matchingSemantics(.unicodeScalar)
-
-    /// The setting of the repo's own that has git run a program to reach its remote, such as `core.sshcommand`.
-    static func remoteProgram(in repo: String) throws -> String? {
-        try ownSettings(in: repo, by: .now.addingTimeInterval(20)).first { $0.wholeMatch(of: reachesRemote) != nil }
-    }
-
     /// The setting that has git run a program on the files here, such as `filter.lock.clean`. It can be the
     /// repo's own, or that of a repo inside it, which git and codegraph go into too. `withIgnored` is for
     /// when they also go into folders git ignores. Looking runs nothing the repo names.
@@ -152,7 +141,7 @@ enum RepoGit {
     }
 
     /// Stops what would have git run a program the repo names, where macOS doesn't keep it from that.
-    static func check(_ folder: String, withIgnored: Bool = false) throws {
+    static func check(_ folder: String, withIgnored: Bool = false, canLimit: Bool = canLimit) throws {
         guard !canLimit, let name = try program(in: folder, withIgnored: withIgnored) else { return }
         throw PlaybookError(message: "git settings in it name a program (\(PlaybookFile.oneLine(name))), and Graphitree doesn't run what a repo names")
     }
