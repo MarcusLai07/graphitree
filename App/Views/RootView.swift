@@ -56,6 +56,15 @@ struct RootView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .alert("Open Someone Else's Map?", isPresented: Binding(
+            get: { model.folderToTrust != nil },
+            set: { if !$0 { model.folderToTrust = nil } }
+        ), presenting: model.folderToTrust) { folder in
+            Button("Open") { model.trust(folder) }
+            Button("Cancel", role: .cancel) {}
+        } message: { folder in
+            Text("Graphitree has no record of opening \(AgentGuide.abbreviate(folder.path)) on this Mac. If it came with someone's repo, they wrote what's in it. Once it's open, its Playbook and rules count as yours, and your AI tools are told to follow them. Open it only if it's yours or you trust who made it.")
+        }
         .alert("Changed in the Old Folder", isPresented: Binding(
             get: { !model.changedInOldFolder.isEmpty && !model.firstRunOpen },
             set: { if !$0 { model.closeOldFolderNotice() } }

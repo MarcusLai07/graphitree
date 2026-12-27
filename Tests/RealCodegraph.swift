@@ -120,6 +120,8 @@ func realCodegraphChecks(_ path: String, samples: String? = nil) throws {
     // MARK: Making an index, and reading it
 
     expectEqual(index(shop).refresh(leftOut: []), .ready, "a first refresh indexes a project")
+    let hooks = ((try? FileManager.default.contentsOfDirectory(atPath: shop.path + "/.git/hooks")) ?? []).filter { !$0.hasSuffix(".sample") }
+    expectEqual(hooks, [], "and puts no git hooks of its own there")
     expectEqual(try git(shop, "status", "--porcelain"), "", "and git doesn't see it")
     check(!manager.fileExists(atPath: shop.appendingPathComponent(".codegraph").path), "nor is it in codegraph's own folder")
     let database = try ProjectDatabase(folder: shop)

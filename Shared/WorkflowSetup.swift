@@ -119,7 +119,7 @@ enum WorkflowSetup {
     }
 
     private static func git(_ arguments: [String], _ repo: String) -> String {
-        let result = try? ProcessRunner.run(PlaybookBackup.git(), ["-C", repo] + arguments, environment: ["GIT_OPTIONAL_LOCKS": "0"], timeout: 30)
+        let result = try? RepoGit.run(arguments, in: repo, environment: ["GIT_OPTIONAL_LOCKS": "0"], timeout: 30)
         return result?.status == 0 ? result?.output ?? "" : ""
     }
 

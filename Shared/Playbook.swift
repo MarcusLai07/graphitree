@@ -1116,7 +1116,8 @@ enum PlaybookFile {
                 : total == 1 ? "The library above was" : "All \(total) libraries above were"
             lines.append("\(subject) described by AI and not checked by the owner yet. Confirm details in the playbook before relying on them.")
         }
-        return lines
+        // Any of it can have a line break in it, and what follows would read as a line of the guide.
+        return lines.map(oneLine)
     }
 
     /// A command goes in backticks; prose such as "Copy it from the site" doesn't.

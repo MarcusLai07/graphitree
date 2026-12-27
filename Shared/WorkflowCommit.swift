@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // Getting a served repo's notice to where new sessions see it. Claude Code starts a worktree from
 // the remote's main branch, or from the last commit when there's no remote, so a notice that's only
@@ -107,7 +108,7 @@ enum WorkflowCommit {
         func isOlder(_ text: String) -> Bool { hasTodays && WorkflowServing.isNotice(text) && !text.contains(WorkflowServing.noticeText) }
         let isFolderOlder = WorkflowServing.hasEarlierNotice(in: repo)
         look.isNoticeOlder = isFolderOlder
-        let status = git(["status", "--porcelain=v2", "--branch"], repo, timeout: 60)
+        let status = git(["status", "--porcelain=v2", "--branch", "--", file], repo, timeout: 60)
         for line in status.output.components(separatedBy: "\n") where !line.isEmpty {
             let words = line.components(separatedBy: " ")
             if line.hasPrefix("# branch.oid ") { look.head = words[2] == "(initial)" ? nil : words[2] }
@@ -117,8 +118,11 @@ enum WorkflowCommit {
             } else if line.hasPrefix("# branch.ab "), words.count == 4 {
                 look.ahead = Int(words[2].dropFirst()) ?? 0
                 look.behind = Int(words[3].dropFirst()) ?? 0
-            } else if !line.hasPrefix("#"), !line.hasSuffix(" " + file) { look.isDirty = true }
+            }
         }
+        // By itself, because git can fail to read another file: one it needs a program for.
+        let changes = git(["status", "--porcelain=v2"], repo, timeout: 60)
+        look.isDirty = changes.status != 0 || lines(changes).contains { !$0.hasSuffix(" " + file) }
 
         let remotes = lines(git(["remote"], repo))
         let follows = look.branch.map { config("branch.\($0).remote", repo) } ?? nil
@@ -220,7 +224,7 @@ enum WorkflowCommit {
     static func send(_ file: String, repo: String, wanting: Bool = true) -> Outcome {
         var look = look(file, repo: repo)
         if look.isConnected, let remote = look.remote, step(look, wanting: wanting).pushes || look.behind > 0 {
-            let fetch = git(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", remote, look.main], repo, timeout: 120)
+            let fetch = git(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", remote, look.main], repo, asPerson: true, timeout: 120)
             guard fetch.status == 0 else {
                 let state = look.state(wanting: wanting)
                 return Outcome(state: state, text: "\(state == .notCommitted ? "Not committed" : "Not pushed"): couldn't reach \(look.place). \(reason(fetch))")
@@ -235,14 +239,14 @@ enum WorkflowCommit {
             let isTracked = git(["ls-files", "--error-unmatch", "--", file], repo).status == 0
             // Forced, as the file may be one Graphitree lists in .git/info/exclude.
             if !isTracked {
-                let add = git(["add", "--force", "--", file], repo)
+                let add = git(["add", "--force", "--", file], repo, asPerson: true)
                 guard add.status == 0 else { return Outcome(state: .notCommitted, text: "Not committed: \(reason(add))") }
             }
             let message = wanting ? (look.isCommitted ? "Update the workflow notice in \(file)" : "Add the workflow notice to \(file)") : "Take the workflow notice out of \(file)"
             // `--only` leaves whatever else is staged where it was.
-            let commit = git(["commit", "--quiet", "--only", "-m", message, "--", file], repo, timeout: 300)
+            let commit = git(["commit", "--quiet", "--only", "-m", message, "--", file], repo, asPerson: true, timeout: 300)
             guard commit.status == 0 else {
-                if !isTracked { _ = git(["reset", "--quiet", "--", file], repo) }
+                if !isTracked { _ = git(["reset", "--quiet", "--", file], repo, asPerson: true) }
                 return Outcome(state: .notCommitted, text: "Not committed: \(reason(commit))")
             }
             outcome.didCommit = true
@@ -262,7 +266,7 @@ enum WorkflowCommit {
             return outcome
         }
         // This commit by name, so one made meanwhile doesn't go along. Never forced.
-        let push = git(["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", remote, "\(head):refs/heads/\(look.main)"], repo, timeout: 300)
+        let push = git(["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "--", remote, "\(head):refs/heads/\(look.main)"], repo, asPerson: true, timeout: 300)
         guard push.status == 0 else {
             outcome.text = "\(outcome.didCommit ? "Committed, not pushed" : "Not pushed"): \(look.place) didn't take it. \(reason(push))"
             return outcome
@@ -326,11 +330,12 @@ enum WorkflowCommit {
 
     // MARK: Git
 
-    private static func git(_ arguments: [String], _ repo: String, timeout: TimeInterval = 30) -> ProcessOutput {
-        // Nothing may stop and wait for an answer that no one sees being asked.
-        let environment = ["GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never", "GIT_EDITOR": "true", "GIT_OPTIONAL_LOCKS": "0"]
+    /// Nothing may stop and wait for an answer that no one sees being asked.
+    private static let neverWait = ["GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never", "GIT_EDITOR": "true", "GIT_OPTIONAL_LOCKS": "0"]
+
+    private static func git(_ arguments: [String], _ repo: String, asPerson: Bool = false, timeout: TimeInterval = 30) -> ProcessOutput {
         do {
-            return try ProcessRunner.run(PlaybookBackup.git(), ["-C", repo] + arguments, environment: environment, timeout: timeout)
+            return try RepoGit.run(arguments, in: repo, environment: neverWait, asPerson: asPerson, timeout: timeout)
         } catch {
             return ProcessOutput(status: 1, output: "", errors: error.localizedDescription, timedOut: false)
         }
@@ -346,8 +351,21 @@ enum WorkflowCommit {
 
     private static func text(_ object: String, _ repo: String) -> String? {
         let result = git(["show", object], repo)
-        return result.status == 0 ? result.output : nil
+        if result.status == 0 { return result.output }
+        // A partial clone may only not have it yet. What's staged was never anywhere else.
+        guard let split = object.range(of: ":./"), split.lowerBound > object.startIndex, let source = RemoteGit.source(of: repo),
+              let address = RemoteGit.address(of: source, in: repo),
+              let commit = lines(git(["rev-parse", "--verify", "--quiet", object[..<split.lowerBound] + "^{commit}"], repo)).first else { return nil }
+        let folder = lines(git(["rev-parse", "--show-prefix"], repo)).first ?? ""
+        let place = "\(commit):\(folder)\(object[split.upperBound...])"
+        if let known = told.withLock({ $0[place] }) { return known }
+        guard let there = try? RemoteGit(for: repo).run(["cat-file", "blob", place], at: address, environment: neverWait, timeout: 30), there.status == 0 else { return nil }
+        told.withLock { $0[place] = there.output }
+        return there.output
     }
+
+    /// What a remote was asked for, so it's asked once. A commit never changes.
+    private static let told = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
     /// The text with Graphitree's own notice taken out, as it was written, so what's left is the
     /// person's. Compared, it tells whether anything but the notice changed. Blank lines don't count:

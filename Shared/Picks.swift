@@ -185,9 +185,8 @@ enum GraphLocator {
         mapped: () -> [String] = { graphitreeSettings?.stringArray(forKey: UninstallPlan.mappedRootsKey) ?? [] }
     ) -> (folder: URL?, passedOver: URL?) {
         if let explicit { return (DataFolder.named(explicit), nil) }
-        let open = [DataFolder.settingsKey, DataFolder.oldSettingsKey].compactMap { saved($0).flatMap(DataFolder.named) }
-        let usual = URL(fileURLWithPath: home + "/Documents/GitHub", isDirectory: true)
-        let opened = Set((mapped() + [usual.path] + open.map { $0.deletingLastPathComponent().path }).map(WorkflowServing.realPath))
+        let open = open(saved), usual = usual(home)
+        let opened = opened(home: home, open: open, mapped: mapped())
         var passedOver: URL?
         // As it's written: tidying it would drop the `/private` some folders start with.
         var folder = cwd
@@ -199,6 +198,41 @@ enum GraphLocator {
             folder = (folder as NSString).deletingLastPathComponent
         }
         return (open.first ?? DataFolder.inside(usual), passedOver)
+    }
+
+    /// Whether a folder of Graphitree's has been open on this Mac, or is the one in the usual place. Any
+    /// other can have come with someone's repo, so the app asks before it opens one. A repo can also be
+    /// such a folder itself, so knowing the folder it's in isn't enough.
+    static func knows(
+        _ folder: URL, home: String = NSHomeDirectory(),
+        saved: (String) -> String? = { graphitreeSettings?.string(forKey: $0) },
+        mapped: () -> [String] = { graphitreeSettings?.stringArray(forKey: UninstallPlan.mappedRootsKey) ?? [] }
+    ) -> Bool {
+        let open = open(saved), mapped = mapped(), roots = opened(home: home, open: open, mapped: mapped)
+        let known = open + roots.compactMap { DataFolder.inside(URL(fileURLWithPath: $0, isDirectory: true)) }
+        let path = WorkflowServing.realPath(folder.path)
+        if known.contains(where: { WorkflowServing.realPath($0.path) == path }) { return true }
+        // A project that was mapped has the folder inside it, and what makes it look like one itself can
+        // have come later, with a pull.
+        return DataFolder.inside(folder) == nil && mapped.contains { WorkflowServing.realPath($0) == path }
+    }
+
+    /// What's kept of a folder of Graphitree's that was opened: the folder it's found from. One with a
+    /// name of its own isn't found from there, so it's kept as itself.
+    static func remembered(_ folder: URL) -> String {
+        let holder = folder.deletingLastPathComponent()
+        return DataFolder.inside(holder).map { WorkflowServing.realPath($0.path) } == WorkflowServing.realPath(folder.path) ? holder.path : folder.path
+    }
+
+    private static func open(_ saved: (String) -> String?) -> [URL] {
+        [DataFolder.settingsKey, DataFolder.oldSettingsKey].compactMap { saved($0).flatMap(DataFolder.named) }
+    }
+
+    private static func usual(_ home: String) -> URL { URL(fileURLWithPath: home + "/Documents/GitHub", isDirectory: true) }
+
+    /// The folders of projects whose folder of Graphitree's is the owner's, by their true paths.
+    private static func opened(home: String, open: [URL], mapped: [String]) -> Set<String> {
+        Set((mapped + [usual(home).path] + open.map { $0.deletingLastPathComponent().path }).map(WorkflowServing.realPath))
     }
 
     static func passedOverNote(_ folder: URL) -> String {

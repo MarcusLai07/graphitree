@@ -487,7 +487,7 @@ struct TidyView: View {
             return await load()
         }
         let main = worktree.main.hasPrefix("/") ? worktree.main : absolute(worktree.main)
-        let result = try? ProcessRunner.run("/usr/bin/git", ["-C", main, "worktree", "remove", absolute(worktree.path)], timeout: 60)
+        let result = try? RepoGit.run(["worktree", "remove", absolute(worktree.path)], in: main, timeout: 60)
         if result?.status == 0 {
             message = "Removed the worktree \(worktree.path). Its commits stay in \(worktree.main)."
         } else {

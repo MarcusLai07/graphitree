@@ -452,7 +452,7 @@ enum FolderScan {
     /// The name and email git uses inside this repo. People with a work and a personal identity
     /// often switch by folder (`includeIf`), so the global ones alone miss their own commits.
     private static func effectiveIdentity(repo: String) -> [String] {
-        guard let result = try? ProcessRunner.run("/usr/bin/git", ["-C", repo, "config", "--get-regexp", "^user\\.(name|email)$"], timeout: 10), result.status == 0 else { return [] }
+        guard let result = try? RepoGit.run(["config", "--get-regexp", "^user\\.(name|email)$"], in: repo, timeout: 10), result.status == 0 else { return [] }
         return result.output.split(separator: "\n").compactMap { line in
             guard let space = line.firstIndex(of: " ") else { return nil }
             let value = line[line.index(after: space)...].trimmingCharacters(in: .whitespaces)
@@ -477,7 +477,7 @@ enum FolderScan {
         let names = Array(Set(identity)).filter { !$0.isEmpty }
         guard !names.isEmpty else { return nil }
         let authors = names.flatMap { ["--author", NSRegularExpression.escapedPattern(for: $0)] }
-        guard let result = try? ProcessRunner.run("/usr/bin/git", ["-C", repo, "log", "--all", "--max-count=1", "--format=%H"] + authors, timeout: 20),
+        guard let result = try? RepoGit.run(["log", "--all", "--max-count=1", "--format=%H"] + authors, in: repo),
               result.status == 0 else { return nil }
         return !result.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

@@ -165,6 +165,10 @@ enum WorkflowServing {
         try stopIfUnreadable(in: outDirectory)
         let store = storeURL(outDirectory)
         let manager = FileManager.default
+        // What isn't served any more is deleted here, so this has to be Graphitree's own folder.
+        for folder in [store.deletingLastPathComponent(), store] where isLink(folder.path) {
+            throw PlaybookError(message: "\(AgentGuide.abbreviate(folder.path)) is a link to another folder, so no skills were written. Take the link away, and Graphitree makes the folder again.")
+        }
         try manager.createDirectory(at: store, withIntermediateDirectories: true)
         let skills = servable(workflow, playbook: playbook)
         for skill in skills {
@@ -178,6 +182,7 @@ enum WorkflowServing {
                 try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try file.text.write(to: url, atomically: true, encoding: .utf8)
             }
+            if isLink(folder.path) { try manager.removeItem(at: folder) }
             if manager.fileExists(atPath: folder.path) {
                 _ = try manager.replaceItemAt(folder, withItemAt: fresh)
             } else {
@@ -497,6 +502,10 @@ enum WorkflowServing {
         (try? FileManager.default.attributesOfItem(atPath: path)) != nil
     }
 
+    private static func isLink(_ path: String) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil
+    }
+
     // MARK: The notice
 
     // Tested with real sessions: without "any plan or review", three of six sessions asked for a review
@@ -783,7 +792,7 @@ enum WorkflowServing {
 
     /// The repo's exclude file, from git itself, so a worktree's goes to the right place.
     static func excludeURL(repo: String) throws -> URL {
-        let result = try ProcessRunner.run("/usr/bin/git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], timeout: 20)
+        let result = try RepoGit.run(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], in: repo)
         let path = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard result.status == 0, path.hasPrefix("/") else { throw SeedError(message: "\(AgentGuide.abbreviate(repo)) isn't a git repo.") }
         return URL(fileURLWithPath: path)

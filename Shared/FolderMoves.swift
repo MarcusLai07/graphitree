@@ -402,9 +402,8 @@ enum FolderMoves {
         DataMove.follow(from: old, to: new, in: outDirectory)
 
         // Worktree links, in both directions.
-        let git = PlaybookBackup.git()
         if links.main != nil {
-            if let result = try? ProcessRunner.run(git, ["-C", destination, "worktree", "repair"], timeout: 30), result.status == 0 {
+            if let result = try? RepoGit.run(["worktree", "repair"], in: destination, timeout: 30), result.status == 0 {
                 fixups.worktrees = [destination]
             } else {
                 fixups.problems.append("Its link to its main repo couldn't be repaired. Run git worktree repair inside it.")
@@ -414,7 +413,7 @@ enum FolderMoves {
             let paths = links.linked.map { path in
                 path == realSource || path.hasPrefix(realSource + "/") ? realDestination + path.dropFirst(realSource.count) : path
             }.filter { FileManager.default.fileExists(atPath: $0) }
-            if let result = try? ProcessRunner.run(git, ["-C", destination, "worktree", "repair"] + paths, timeout: 30), result.status == 0 {
+            if let result = try? RepoGit.run(["worktree", "repair"] + paths, in: destination, timeout: 30), result.status == 0 {
                 fixups.worktrees = paths
             } else {
                 fixups.problems.append("Its worktree links couldn't be repaired. Run git worktree repair inside it.")
@@ -423,7 +422,7 @@ enum FolderMoves {
 
         if let newRemote {
             let before = originURL(repo: destination)
-            if let result = try? ProcessRunner.run(git, ["-C", destination, "remote", "set-url", "origin", newRemote], timeout: 15), result.status == 0 {
+            if let result = try? RepoGit.run(["remote", "set-url", "origin", newRemote], in: destination, timeout: 15), result.status == 0 {
                 fixups.remoteBefore = before
                 fixups.remoteAfter = newRemote
             } else {
@@ -591,7 +590,7 @@ enum FolderMoves {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: dirs.git, isDirectory: &isDirectory), isDirectory.boolValue,
               FileManager.default.fileExists(atPath: (dirs.git as NSString).appendingPathComponent("worktrees")),
-              let result = try? ProcessRunner.run(PlaybookBackup.git(), ["-C", repo, "worktree", "list", "--porcelain"], timeout: 15), result.status == 0 else { return (nil, []) }
+              let result = try? RepoGit.run(["worktree", "list", "--porcelain"], in: repo, timeout: 15), result.status == 0 else { return (nil, []) }
         let paths = result.output.split(separator: "\n").filter { $0.hasPrefix("worktree ") }.map { String($0.dropFirst("worktree ".count)) }
         let me = realPath(repo)
         return (nil, paths.filter { $0 != me })

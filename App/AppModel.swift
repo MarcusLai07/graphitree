@@ -108,19 +108,35 @@ final class AppModel {
         return false
     }
 
-    func choose(_ directory: URL) {
+    /// A folder that waits for a yes before it opens, because this Mac has never opened it. It can have
+    /// come with someone's repo, and its Playbook and rules would count as the owner's.
+    var folderToTrust: URL?
+
+    func choose(_ directory: URL, isTrusted: Bool = false) {
         guard !isMoving else {
             errorMessage = "Wait for the move to finish before opening another map."
+            return
+        }
+        guard isTrusted || !DataFolder.isThere(directory) || GraphLocator.knows(directory) else {
+            folderToTrust = directory
             return
         }
         open(directory)
         lookAtOldFolder()
     }
 
+    /// The yes. From then on it's known.
+    func trust(_ directory: URL) {
+        folderToTrust = nil
+        remember(root: GraphLocator.remembered(directory))
+        choose(directory, isTrusted: true)
+        refreshCatalog()
+    }
+
     private func open(_ directory: URL) {
         stopRefreshing()
         // The command trusts a folder above where it's run only once it has been open here.
-        for folder in [outDirectory, directory] where DataFolder.isThere(folder) { remember(root: folder.deletingLastPathComponent().path) }
+        for folder in [outDirectory, directory] where DataFolder.isThere(folder) { remember(root: GraphLocator.remembered(folder)) }
         outDirectory = directory
         workflowChangesWait = WorkflowDraft.load(from: directory) != nil
         UserDefaults.standard.set(directory.path, forKey: DataFolder.settingsKey)
@@ -1148,8 +1164,13 @@ final class AppModel {
     func mapFolder(_ url: URL) {
         let folder = url.standardizedFileURL
         do {
-            let found = try DataFolder.named(folder.path) ?? DataFolder.create(in: folder)
-            choose(found)
+            if let found = DataFolder.named(folder.path) {
+                choose(found)
+            } else {
+                let made = try DataFolder.create(in: folder)
+                remember(root: folder.path)
+                choose(made)
+            }
             refreshCatalog()
         } catch {
             errorMessage = error.localizedDescription

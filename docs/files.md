@@ -35,3 +35,11 @@
 From a terminal, `graphitree ask "<question>"` answers about the project you're in, and `graphitree affected "<name>"` says where something is used. Your AI tools ask the same things with that command or Graphitree's MCP server. In a git worktree the answer is about the worktree. In a folder that holds projects, such as `work/`, it's names and places across those, and anywhere else across all of them, with your cleanup decisions applied.
 
 codegraph runs with its tracking, update check, background process and file watcher off. Your code stays on this Mac. Parts of it reach an AI model only when a tool of yours asks for them.
+
+A repo can come from anyone, and git runs programs that a repo's own settings name. So while Graphitree looks at a repo, macOS keeps git from starting anything but git: no hooks, no filters. The rest is still read. Where a filter is needed to tell whether a file changed, as can happen with Git LFS or git-crypt, Tidy Up says git can't read the repo and doesn't offer to delete it.
+
+Tidy Up asks a repo's remotes what they have, and Workflow asks for a file a partial clone doesn't have yet. Both go to the remote's address from an empty repo in the temporary folder, with your git settings and none of that repo's. Settings you keep for one remote only go to that one. A remote inside the repo doesn't count for Tidy Up, because it would be deleted too. A remote that only that repo's own settings can reach, such as with a key of its own, doesn't answer then. When you choose Commit and Push, git runs as it would by hand, with that repo's hooks, filters and keys.
+
+Inside an AI tool's own sandbox, macOS can't add that limit. There `graphitree ask` looks at the settings first, and answers from the last index when they name a program.
+
+A `graphitree-data/` can come with a repo too. Graphitree asks before it opens one it has no record of opening on this Mac, because what's in it counts as yours from then on. Only the one in `Documents/GitHub` opens without asking.
