@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Usage › Sessions › Running now, drawn from made-up sessions and processes: nothing that runs on
+// Usage › Running, drawn from made-up sessions and processes: nothing that runs on
 // this Mac is read.
 //
 //   GraphitreeShots running <out.png> [-runningState full|first|none] [-width 1000] [-height 620]
@@ -58,10 +58,33 @@ func shootRunning(output: URL) async throws {
         throw ShotError(message: "the made-up sessions couldn't be read")
     }
     let spent = ["a1": SessionSpend(tokens: 1_840_000, cost: 41.2), "b2": SessionSpend(tokens: 212_000, cost: 3.18, unpriced: 2)]
+    if state == "menu" {
+        // The menu's row, lit as it is while its panel is open, and the panel.
+        try await shootFirstRun(output: output) {
+            AnyView(HStack(alignment: .top, spacing: 14) {
+                PopoverChrome { RunningNowPanel(now: running, opens: true, expanded: ["200"]) }
+                PopoverChrome {
+                    VStack(spacing: 1) {
+                        MenuRow(icon: "memorychip", title: "Running Now", detail: RunningFigures.summary(running), opensBeside: true, isOpen: true)
+                        MenuRow(icon: "gauge.with.dots.needle.33percent", title: "Open Usage", shortcut: "⌘U")
+                    }
+                    .padding(6)
+                    .frame(width: 320)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
+        }
+        return
+    }
     try await shootFirstRun(output: output) {
-        AnyView(ScrollView {
-            RunningNowList(now: running, spent: spent, titles: [:], opens: true, expanded: state == "full" ? ["200", "app"] : [])
-                .padding(20)
+        // In a hosting view of its own, as the tab has it.
+        AnyView(OwnHostingView {
+            ScrollView {
+                RunningNowList(now: running, spent: spent, titles: [:], opens: true, expanded: state == "full" ? ["200", "app"] : [])
+                    .padding(20)
+            }
+            .tint(Palette.gold)
         })
     }
 }

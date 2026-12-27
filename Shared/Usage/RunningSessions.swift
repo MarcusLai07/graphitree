@@ -1,9 +1,9 @@
 import Darwin
 import Foundation
 
-// The Claude Code sessions open on this Mac and what each one takes, for Usage › Sessions' Running
-// now. Claude Code keeps a small file per running session in ~/.claude/sessions, named after its
-// process; the kernel says what each process takes. Both are only read.
+// The Claude Code sessions open on this Mac and what each one takes, for Usage › Running and
+// the menu bar's menu. Claude Code keeps a small file per running session in ~/.claude/sessions,
+// named after its process; the kernel says what each process takes. Both are only read.
 //
 // The files are Claude's own and undocumented, so each is held against the live process before it's
 // believed, and what can't be checked is counted as unread rather than shown.
@@ -180,6 +180,32 @@ struct SessionSpend: Equatable, Sendable {
     var tokens = 0
     var cost: Double = 0
     var unpriced = 0
+}
+
+/// How the figures read, on the Usage page and in the menu.
+enum RunningFigures {
+    /// "1.69 GB", "215 MB": in 1,024s, as Activity Monitor and `top` count.
+    static func memory(_ bytes: UInt64) -> String {
+        let megabytes = Double(bytes) / 1_048_576
+        if megabytes < 1000 { return "\(Int(megabytes.rounded())) MB" }
+        let gigabytes = megabytes / 1024
+        return gigabytes.rounded() == gigabytes ? "\(Int(gigabytes)) GB" : String(format: "%.2f GB", gigabytes)
+    }
+
+    /// "62%", "0.5%", and "–" before there's anything to say.
+    static func percent(_ share: Double?) -> String {
+        guard let share else { return "–" }
+        return share < 9.95 ? String(format: "%.1f%%", share) : "\(Int(share.rounded()))%"
+    }
+
+    /// The whole reading in a few words, for a menu's row: "11 sessions · 6.24 GB". A session that
+    /// couldn't be read runs all the same, so it counts.
+    static func summary(_ now: RunningNow) -> String {
+        guard now.count > 0 else { return now.unread > 0 ? "Couldn't be read" : "Nothing running" }
+        let running = now.sessions.count + now.unread
+        let what = running == 0 ? "Only the app" : "\(running) session\(running == 1 ? "" : "s")"
+        return "\(what) · \(memory(now.memory))"
+    }
 }
 
 enum RunningSessions {

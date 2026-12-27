@@ -28,7 +28,8 @@ import SwiftUI
 // `notes` with `-notesState full|empty|problem|unavailable` shows any state (Shots/NotesShot.swift), at
 // `-width 1060 -height 900`. `-notesOpen shop`, `-notesAsk move`, `-notesAdd <note>` and `-notesStaying YES` open things.
 // `widgets`, `toolcard`, `running` and `lab` are in their own files here. The first two take a folder.
-// `running` is Running now with made-up sessions: `-runningState full|first|none` picks one.
+// `running` is Running now with made-up sessions: `-runningState full|first|none` picks one, and
+// `menu` the panel beside the menu bar's.
 //
 // Sheets: `movesheet`, `newfolder`, `labels`, `usagesettings`, `claudesignin`. `commit` is the sheet
 // for committing the notice in the graph's repos and `serverepos` the one for serving several, with
@@ -100,7 +101,7 @@ func shoot() async throws {
         return
     }
     if arguments[1] == "running" {
-        // Usage › Sessions › Running now, from made-up sessions (see Shots/RunningShot.swift).
+        // Usage › Running, from made-up sessions (see Shots/RunningShot.swift).
         try await shootRunning(output: URL(fileURLWithPath: arguments[2]))
         return
     }

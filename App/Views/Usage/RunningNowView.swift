@@ -1,18 +1,17 @@
 import AppKit
 import SwiftUI
 
-/// Measures the running sessions while Running now is on screen, and does nothing otherwise.
+/// Measures the running sessions while they're on screen, and does nothing otherwise. A view that
+/// shows them has one of its own, and starts it with `measuring(_:)`.
 @MainActor
 final class RunningNowMonitor: ObservableObject {
     @Published private(set) var now: RunningNow?
+    /// Without this, no reading yet looks like none to be had.
+    @Published private(set) var hasRead = false
     /// Some of the window can be seen: it isn't covered, minimised or on another Space.
-    @Published private(set) var windowShows = false
-    /// The list hasn't been scrolled away. True until there's a list, or the first reading would never come.
-    @Published var listShows = true
+    @Published private(set) var isOnScreen = false
     /// The Claude app is on this Mac, so it opens the links.
     let hasClaudeApp = URL(string: "claude://claude.ai").flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) } != nil
-
-    var isOnScreen: Bool { windowShows && listShows }
 
     private static let interval: TimeInterval = 3
     private var before: ProcessTable?
@@ -25,10 +24,10 @@ final class RunningNowMonitor: ObservableObject {
 
     func windowChanged() {
         let shows = window?.occlusionState.contains(.visible) == true
-        if shows != windowShows { windowShows = shows }
+        if shows != isOnScreen { isOnScreen = shows }
     }
 
-    /// Runs until its task is cancelled, as when the list goes out of sight.
+    /// Runs until its task is cancelled, as when the window goes out of sight.
     func run() async {
         while !Task.isCancelled {
             // After a while out of sight, the time since the last reading says nothing about now.
@@ -41,15 +40,49 @@ final class RunningNowMonitor: ObservableObject {
             guard !Task.isCancelled else { return }
             before = table
             now = reading
+            if !hasRead { hasRead = true }
             // Processor needs two readings, so the second comes sooner.
             try? await Task.sleep(for: .seconds(earlier == nil ? 1 : Self.interval))
         }
     }
 }
 
-/// Usage › Sessions › Running now: what Claude takes on this Mac at the moment, in all and per
-/// session. It watches the monitor itself, so a new reading redraws this and not the page.
-struct RunningNowCard: View {
+extension View {
+    /// Keeps `monitor` reading while the window this view is in can be seen.
+    func measuring(_ monitor: RunningNowMonitor) -> some View {
+        // A moment later, because the window is reported while the view is being updated.
+        background(WindowReader { window in DispatchQueue.main.async { monitor.watch(window) } })
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in monitor.windowChanged() }
+            .task(id: monitor.isOnScreen) {
+                if monitor.isOnScreen { await monitor.run() }
+            }
+    }
+}
+
+/// A view in a hosting view of its own, filling the space it's given. SwiftUI lays out the whole
+/// hosting view when anything in it changes, so what changes every few seconds goes in one apart
+/// from the window's.
+struct OwnHostingView<Content: View>: NSViewRepresentable {
+    @ViewBuilder let content: Content
+
+    func makeNSView(context: Context) -> NSHostingView<Content> {
+        let view = NSHostingView(rootView: content)
+        view.sizingOptions = []
+        view.safeAreaRegions = []
+        return view
+    }
+
+    func updateNSView(_ view: NSHostingView<Content>, context: Context) {
+        view.rootView = content
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSHostingView<Content>, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+}
+
+/// Usage › Running: what Claude takes on this Mac at the moment, in all and per session.
+struct RunningNowView: View {
     @ObservedObject var analytics: AnalyticsModel
     @StateObject private var monitor = RunningNowMonitor()
     @State private var spent: [String: SessionSpend] = [:]
@@ -64,21 +97,20 @@ struct RunningNowCard: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let now = monitor.now {
-                RunningNowList(now: now, spent: spent, titles: analytics.sessionTitles, opens: monitor.hasClaudeApp)
-                    .padding(.bottom, 14)
-                    .onScrollVisibilityChange(threshold: 0.01) { monitor.listShows = $0 }
-                    .onDisappear { monitor.listShows = true }
+        ScrollView {
+            Group {
+                if let now = monitor.now {
+                    RunningNowList(now: now, spent: spent, titles: analytics.sessionTitles, opens: monitor.hasClaudeApp)
+                } else if monitor.hasRead {
+                    EmptyStateView(icon: "memorychip", title: "No list of running sessions",
+                                   message: "Claude Code keeps one in ~/.claude/sessions while it runs, and there's none on this Mac.")
+                        .designCard()
+                }
             }
+            .frame(maxWidth: .infinity)
+            .padding(20)
         }
-        .frame(maxWidth: .infinity)
-        // A moment later, because the window is reported while the view is being updated.
-        .background(WindowReader { window in DispatchQueue.main.async { monitor.watch(window) } })
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in monitor.windowChanged() }
-        .task(id: monitor.isOnScreen) {
-            if monitor.isOnScreen { await monitor.run() }
-        }
+        .measuring(monitor)
         .task(id: spendKey) {
             let samples = analytics.tokenSamples
             let sessions = spendKey.sessions
@@ -91,11 +123,13 @@ struct RunningNowCard: View {
 /// The list as it stands in one reading.
 struct RunningNowList: View {
     let now: RunningNow
-    /// Tokens and cost by Claude Code's session ID.
-    let spent: [String: SessionSpend]
+    /// Tokens and cost by Claude Code's session ID. Nil leaves their columns out, as in the menu.
+    let spent: [String: SessionSpend]?
     /// Titles from the transcripts, for a session whose file has none.
     let titles: [String: String]
     let opens: Bool
+    /// Run as a session is opened in the Claude app.
+    var onOpen: () -> Void = {}
     @State var expanded: Set<String> = []
     /// The rows' order while the pointer is over them, so none moves away under a click.
     @State private var held: [pid_t]?
@@ -130,11 +164,11 @@ struct RunningNowList: View {
 
     private var totals: some View {
         StatStripPanel {
-            StatTile(label: "Claude's memory", value: Self.memory(now.memory),
-                     caption: "\(Self.percent(Double(now.memory) / Double(Self.macMemory) * 100)) of this Mac's \(Self.memory(Self.macMemory))")
+            StatTile(label: "Claude's memory", value: RunningFigures.memory(now.memory),
+                     caption: "\(RunningFigures.percent(Double(now.memory) / Double(Self.macMemory) * 100)) of this Mac's \(RunningFigures.memory(Self.macMemory))")
             TileDivider()
-            StatTile(label: "Claude's processor", value: Self.percent(now.processor),
-                     caption: now.processor.map { "of one core · \(Self.percent($0 / Double(Self.cores))) of this Mac's \(Self.cores)" } ?? "measuring")
+            StatTile(label: "Claude's processor", value: RunningFigures.percent(now.processor),
+                     caption: now.processor.map { "of one core · \(RunningFigures.percent($0 / Double(Self.cores))) of this Mac's \(Self.cores)" } ?? "measuring")
             TileDivider()
             StatTile(label: "Processes", value: now.count.formatted(), caption: counted)
         }
@@ -149,38 +183,41 @@ struct RunningNowList: View {
 
     private var rows: some View {
         VStack(spacing: 0) {
-            RunningColumns(tokens: "Tokens", cost: "Cost", processes: "Processes", processor: "Processor", memory: "Memory") {
+            RunningColumns(spend: spent == nil ? nil : ("Tokens", "Cost"), processes: "Processes", processor: "Processor", memory: "Memory") {
                 Text("Session")
             }
             .font(.system(size: 10.5, weight: .medium))
             .foregroundStyle(.tertiary)
             .padding(.trailing, RunningRow.openWidth)
             .padding(.bottom, 6)
-            .help("Tokens and cost are since the session began")
+            .help(spent == nil ? "" : "Tokens and cost are since the session began")
             VStack(spacing: 0) {
                 ForEach(now.sessions(inOrder: held)) { session in
                     Divider()
                     row(id: "\(session.id)", title: title(session), detail: detail(session), state: session.state, load: session.load,
-                        spend: session.sessionID.flatMap { spent[$0] }, isSession: true, link: opens ? session.link : nil, itself: "the session itself")
+                        spend: spent.map { spent in words(session.sessionID.flatMap { spent[$0] }) }, link: opens ? session.link : nil, itself: "the session itself")
                 }
             }
             .onHover { held = $0 ? now.sessions(inOrder: held).map(\.id) : nil }
             if let app = now.app {
                 Divider()
                 row(id: "app", title: "Claude app", detail: "Its window and helpers, shared by every session in it", state: nil, load: app,
-                    spend: nil, isSession: false, link: nil, itself: "the app itself")
+                    spend: spent == nil ? nil : ("", ""), link: nil, itself: "the app itself")
             }
         }
         .designCard()
     }
 
-    private func row(id: String, title: String, detail: String, state: RunningSession.State?, load: ProcessLoad, spend: SessionSpend?,
-                     isSession: Bool, link: URL?, itself: String) -> some View {
-        RunningRow(title: title, detail: detail, state: state, load: load, tokens: spend.map { compactTokens($0.tokens) } ?? (isSession ? "–" : ""),
-                   cost: spend.map { costText($0.cost, unpriced: $0.unpriced) } ?? (isSession ? "–" : ""), link: link, itself: itself,
+    private func row(id: String, title: String, detail: String, state: RunningSession.State?, load: ProcessLoad, spend: (tokens: String, cost: String)?,
+                     link: URL?, itself: String) -> some View {
+        RunningRow(title: title, detail: detail, state: state, load: load, spend: spend, link: link, onOpen: onOpen, itself: itself,
                    isExpanded: Binding { expanded.contains(id) } set: { isOpen in
                        if isOpen { expanded.insert(id) } else { expanded.remove(id) }
                    })
+    }
+
+    private func words(_ spend: SessionSpend?) -> (tokens: String, cost: String) {
+        spend.map { (compactTokens($0.tokens), costText($0.cost, unpriced: $0.unpriced)) } ?? ("–", "–")
     }
 
     private func title(_ session: RunningSession) -> String {
@@ -206,28 +243,12 @@ struct RunningNowList: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
-
-    // MARK: Figures
-
-    /// "1.69 GB", "215 MB": in 1,024s, as Activity Monitor and `top` count.
-    static func memory(_ bytes: UInt64) -> String {
-        let megabytes = Double(bytes) / 1_048_576
-        if megabytes < 1000 { return "\(Int(megabytes.rounded())) MB" }
-        let gigabytes = megabytes / 1024
-        return gigabytes.rounded() == gigabytes ? "\(Int(gigabytes)) GB" : String(format: "%.2f GB", gigabytes)
-    }
-
-    /// "62%", "0.5%", and "–" before there's anything to say.
-    static func percent(_ share: Double?) -> String {
-        guard let share else { return "–" }
-        return share < 9.95 ? String(format: "%.1f%%", share) : "\(Int(share.rounded()))%"
-    }
 }
 
 /// The list's columns, so the heads, the rows and each breakdown line up.
 private struct RunningColumns<Lead: View>: View {
-    var tokens = ""
-    var cost = ""
+    /// Nil leaves both columns out.
+    let spend: (tokens: String, cost: String)?
     let processes: String
     let processor: String
     let memory: String
@@ -236,8 +257,10 @@ private struct RunningColumns<Lead: View>: View {
     var body: some View {
         HStack(spacing: 10) {
             lead().frame(maxWidth: .infinity, alignment: .leading)
-            Text(tokens).frame(width: 50, alignment: .trailing)
-            Text(cost).frame(width: 62, alignment: .trailing)
+            if let spend {
+                Text(spend.tokens).frame(width: 50, alignment: .trailing)
+                Text(spend.cost).frame(width: 62, alignment: .trailing)
+            }
             Text(processes).frame(width: 60, alignment: .trailing)
             Text(processor).frame(width: 60, alignment: .trailing)
             Text(memory).frame(width: 62, alignment: .trailing)
@@ -253,9 +276,9 @@ private struct RunningRow: View {
     let detail: String
     let state: RunningSession.State?
     let load: ProcessLoad
-    let tokens: String
-    let cost: String
+    let spend: (tokens: String, cost: String)?
     let link: URL?
+    let onOpen: () -> Void
     let itself: String
     @Binding var isExpanded: Bool
     @State private var hovering = false
@@ -274,7 +297,10 @@ private struct RunningRow: View {
                 ZStack(alignment: .trailing) {
                     Color.clear.frame(height: 1)
                     if let link {
-                        Button("Open") { NSWorkspace.shared.open(link) }
+                        Button("Open") {
+                            onOpen()
+                            NSWorkspace.shared.open(link)
+                        }
                             .controlSize(.small)
                             .help("Open this session in the Claude app")
                             .accessibilityLabel("Open \(title) in the Claude app")
@@ -290,15 +316,15 @@ private struct RunningRow: View {
 
     /// The row without its columns' heads, which VoiceOver doesn't read with it.
     private var spoken: String {
-        var parts = [title, detail, "\(load.count) process\(load.count == 1 ? "" : "es")", RunningNowList.memory(load.memory)]
-        if load.processor != nil { parts.append("\(RunningNowList.percent(load.processor)) of one core") }
-        if tokens.contains(where: \.isNumber) { parts.append("\(tokens) tokens, \(cost)") }
+        var parts = [title, detail, "\(load.count) process\(load.count == 1 ? "" : "es")", RunningFigures.memory(load.memory)]
+        if load.processor != nil { parts.append("\(RunningFigures.percent(load.processor)) of one core") }
+        if let spend, spend.tokens.contains(where: \.isNumber) { parts.append("\(spend.tokens) tokens, \(spend.cost)") }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private var summary: some View {
-        RunningColumns(tokens: tokens, cost: cost, processes: load.count.formatted(),
-                       processor: RunningNowList.percent(load.processor), memory: RunningNowList.memory(load.memory)) {
+        RunningColumns(spend: spend, processes: load.count.formatted(),
+                       processor: RunningFigures.percent(load.processor), memory: RunningFigures.memory(load.memory)) {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9.5, weight: .semibold))
@@ -325,7 +351,7 @@ private struct RunningRow: View {
     private var breakdown: some View {
         VStack(spacing: 5) {
             ForEach(load.parts) { part in
-                RunningColumns(processes: part.count.formatted(), processor: RunningNowList.percent(part.processor), memory: RunningNowList.memory(part.memory)) {
+                RunningColumns(spend: spend == nil ? nil : ("", ""), processes: part.count.formatted(), processor: RunningFigures.percent(part.processor), memory: RunningFigures.memory(part.memory)) {
                     HStack(spacing: 5) {
                         Text(part.name)
                         if part.isMain { Text(itself).foregroundStyle(.tertiary) }

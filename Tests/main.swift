@@ -242,7 +242,7 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--sessions" {
     exit(0)
 }
 
-// `--running` prints what Usage › Sessions' Running now would show on this Mac, read-only, to hold
+// `--running` prints what Usage › Running would show on this Mac, read-only, to hold
 // against `top`. The Claude app is found by its name here, since the checks don't have AppKit's list.
 if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--running" {
     let before = ProcessTable.read()
@@ -1230,7 +1230,7 @@ group("usageWeeklyPeriod") { usageWeeklyPeriodChecks() }
 try group("usageHistory") { try usageHistoryChecks() }
 group("usageCost") { usageCostChecks() }
 try group("usageSummary") { try usageSummaryChecks() }
-try group("runningSessions") { try runningSessionsChecks() }
+try group("runningSessions") { try runningSessionsChecks(); runningFiguresChecks() }
 try group("codex") { try codexChecks() }
 try group("openCode") { try openCodeChecks() }
 try group("gemini") { try geminiChecks() }

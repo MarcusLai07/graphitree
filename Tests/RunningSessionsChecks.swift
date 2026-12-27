@@ -1,6 +1,6 @@
 import Foundation
 
-// Checks for Usage › Sessions' Running now: made-up session files held against a made-up process
+// Checks for Usage › Running: made-up session files held against a made-up process
 // list, so nothing here depends on what runs on this Mac. The last part reads this process itself.
 // Called from main.swift.
 
@@ -220,4 +220,30 @@ private func runningSessionsRandomChecks() throws {
         }
     }
     expectEqual(wrong, 0, "running: in 60 made-up trees every process counts once, for the nearest session or app above it")
+}
+
+func runningFiguresChecks() {
+    let mb: UInt64 = 1_048_576
+    expectEqual(RunningFigures.memory(215 * mb), "215 MB", "running: memory under a gigabyte is in MB")
+    expectEqual(RunningFigures.memory(1_731 * mb), "1.69 GB", "running: and over it in GB, in 1,024s as top counts")
+    expectEqual(RunningFigures.memory(24_576 * mb), "24 GB", "running: a whole number of them has no decimals")
+    expectEqual(RunningFigures.percent(0.52), "0.5%", "running: a small share keeps a decimal")
+    expectEqual(RunningFigures.percent(9.96), "10%", "running: and never reads 10.0%")
+    expectEqual(RunningFigures.percent(nil), "–", "running: no share before the second reading")
+
+    func load(_ megabytes: UInt64) -> ProcessLoad {
+        let one = process(9, "claude", megabytes)
+        return ProcessLoad([one], main: [9], table: table("2026-12-01T12:00:00Z", [one]), before: nil)
+    }
+    func now(_ sessions: Int, app: Bool, unread: Int = 0) -> RunningNow {
+        RunningNow(sessions: (0..<sessions).map { RunningSession(id: pid_t(10 + $0), sessionID: nil, title: nil, folder: nil, state: nil, remoteControl: false, link: nil, load: load(512)) },
+                   app: app ? load(1_024) : nil, unread: unread)
+    }
+    expectEqual(RunningFigures.summary(now(3, app: true)), "3 sessions · 2.50 GB", "running: the menu says how many sessions and what Claude takes in all")
+    expectEqual(RunningFigures.summary(now(1, app: false)), "1 session · 512 MB", "running: one session is one")
+    expectEqual(RunningFigures.summary(now(0, app: true)), "Only the app · 1 GB", "running: the Claude app alone is named")
+    expectEqual(RunningFigures.summary(now(0, app: false)), "Nothing running", "running: and nothing is nothing")
+    expectEqual(RunningFigures.summary(now(0, app: false, unread: 2)), "Couldn't be read", "running: sessions it can't read aren't nothing")
+    expectEqual(RunningFigures.summary(now(0, app: true, unread: 2)), "2 sessions · 1 GB", "running: nor is it only the app that runs when they're there")
+    expectEqual(RunningFigures.summary(now(1, app: true, unread: 3)), "4 sessions · 1.50 GB", "running: the menu counts the ones it can't read too")
 }
