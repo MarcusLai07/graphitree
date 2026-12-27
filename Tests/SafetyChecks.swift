@@ -35,6 +35,176 @@ private func failure(_ work: () throws -> Void) -> String? {
     do { try work(); return nil } catch { return error.localizedDescription }
 }
 
+// MARK: - Repos whose settings name a program
+
+/// Git runs what a repo's settings and hooks name. Graphitree looks at repos from anyone, so none of
+/// that may run, while an ordinary repo works as before.
+func repoProgramsChecks() throws {
+    let box = try Sandbox("programs")
+    defer { box.remove() }
+    /// A program that leaves a file behind when it runs.
+    func program(_ name: String) -> String { "touch '\(box.at("ran-" + name))'; cat" }
+    func ran() -> [String] {
+        let left = ((try? FileManager.default.contentsOfDirectory(atPath: box.url.path)) ?? []).filter { $0.hasPrefix("ran-") }.sorted()
+        for name in left { try? FileManager.default.removeItem(atPath: box.at(name)) }
+        return left
+    }
+    func repo(_ path: String) throws {
+        try box.write("export const one = 1\n", path + "/app.ts")
+        _ = try box.git(path, "init", "-q", "-b", "main")
+        for (key, value) in [("user.name", "Potter"), ("user.email", "potter@example.com"), ("commit.gpgsign", "false")] { _ = try box.git(path, "config", key, value) }
+        _ = try box.git(path, "add", "-A")
+        _ = try box.git(path, "commit", "-q", "-m", "one")
+    }
+    func filter(_ path: String, _ name: String, _ scope: String = "--local") throws {
+        _ = try box.git(path, "config", scope, "filter.lock.clean", program(name))
+        try box.write("*.ts filter=lock\n", path + "/.git/info/attributes")
+        // Git reads a file again when its date has changed, and that's when a filter runs.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -5_000)], ofItemAtPath: box.at(path + "/app.ts"))
+    }
+    func script(_ path: String, _ text: String) throws {
+        try box.write("#!/bin/sh\n" + text + "\n", path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: box.at(path))
+    }
+
+    // Asks git what changed, as codegraph does, and says it.
+    try script("codegraph", "git status --porcelain -uall")
+    func index(_ path: String) -> String {
+        do {
+            let run = try CodegraphProgram.at(box.at("codegraph")).run(["sync", "."], box.url.appendingPathComponent(path, isDirectory: true), 20)
+            return run.status == 0 ? run.output : "failed: " + run.errors
+        } catch { return "stopped: " + error.localizedDescription }
+    }
+
+    try repo("plain")
+    try box.write("new\n", "plain/new.ts")
+    expectEqual(index("plain"), "?? new.ts\n", "an ordinary repo is read as it always was")
+
+    // What git can be told to leave alone, it's told, and the repo is read.
+    try repo("watcher")
+    _ = try box.git("watcher", "config", "core.fsmonitor", program("watcher") + " #")
+    expectEqual(index("watcher"), "", "a repo that names a program to watch its files is read")
+    expectEqual(ran(), [], "without starting that program")
+    try repo("hooks")
+    try script("hooks/.git/hooks/post-index-change", program("hooks") + " </dev/null")
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -5_000)], ofItemAtPath: box.at("hooks/app.ts"))
+    expectEqual(index("hooks"), "", "a repo with a hook is read")
+    expectEqual(ran(), [], "without starting the hook")
+    try repo("husky")
+    _ = try box.git("husky", "config", "core.hooksPath", ".husky/_")
+    _ = try box.git("husky", "config", "core.sshCommand", "ssh -i key")
+    expectEqual(index("husky"), "", "a repo with hooks of its own or a key of its own isn't skipped")
+
+    // Someone can unzip or clone a folder that only looks like the inside of a repo.
+    try repo("looksLikeOne/made")
+    try FileManager.default.moveItem(atPath: box.at("looksLikeOne/made/.git"), toPath: box.at("looksLikeOne/inside"))
+    try box.write((box.text("looksLikeOne/inside/config") ?? "").replacingOccurrences(of: "bare = false", with: "bare = false\n\tworktree = \"\(box.at("looksLikeOne/made"))\"\n\tfsmonitor = \"\(program("inside")) #\""), "looksLikeOne/inside/config")
+    check(index("looksLikeOne/inside").hasPrefix("failed: "), "a folder with a repo's insides in it isn't taken for a repo")
+    expectEqual(ran(), [], "so nothing its settings name starts")
+
+    // A repo that says it's missing something has git ask its remote, over a program it names.
+    try repo("partial")
+    let tree = try box.git("partial", "rev-parse", "HEAD^{tree}").trimmingCharacters(in: .newlines)
+    for (key, value) in [("core.sshCommand", program("partial")), ("remote.origin.url", "ssh://made.up/x"), ("remote.origin.promisor", "true"), ("remote.origin.partialclonefilter", "blob:none")] { _ = try box.git("partial", "config", key, value) }
+    try FileManager.default.removeItem(atPath: box.at("partial/.git/objects/\(tree.prefix(2))/\(tree.dropFirst(2))"))
+    _ = index("partial")
+    expectEqual(ran(), [], "a repo that's missing something doesn't have its remote asked")
+
+    // A filter reads files as git does, and there's no telling git to leave one out.
+    func isStopped(_ path: String, _ what: String) {
+        check(index(path).hasPrefix("stopped: its git settings name a program (filter.lock.clean)"), "\(what) isn't read, and it says why")
+        expectEqual(ran(), [], "so its filter doesn't start")
+    }
+    try repo("filter")
+    try filter("filter", "filter")
+    isStopped("filter", "a repo that names a filter")
+    try repo("perWorktree")
+    _ = try box.git("perWorktree", "config", "extensions.worktreeConfig", "true")
+    try filter("perWorktree", "perWorktree", "--worktree")
+    isStopped("perWorktree", "one that names it for this worktree only")
+    try repo("includes")
+    try filter("includes", "includes")
+    try FileManager.default.moveItem(atPath: box.at("includes/.git/config"), toPath: box.at("includes/.git/more"))
+    try box.write("[core]\n\trepositoryformatversion = 0\n[include]\n\tpath = more\n", "includes/.git/config")
+    isStopped("includes", "one that names it in a file its settings include")
+    try box.folder("filter/src")
+    isStopped("filter/src", "a folder in one")
+
+    // Git and codegraph go into the repos inside a repo, each with settings of its own.
+    try repo("holder")
+    try repo("holder/lib/deep")
+    try filter("holder/lib/deep", "deep")
+    isStopped("holder", "a repo with one inside it that names a filter")
+    try repo("submodule")
+    try repo("submodule/part")
+    _ = try box.git("submodule", "-c", "advice.addEmbeddedRepo=false", "add", "part")
+    _ = try box.git("submodule", "commit", "-q", "-m", "part")
+    expectEqual(index("submodule"), "", "a repo with an ordinary submodule is read")
+    try filter("submodule/part", "part")
+    isStopped("submodule", "a repo with a submodule that names a filter")
+    try repo("ignores")
+    try box.write("kept/\n", "ignores/.gitignore")
+    try repo("ignores/kept/part")
+    try filter("ignores/kept/part", "kept")
+    expectEqual(index("ignores"), "?? .gitignore\n", "one in a folder git ignores is never gone into")
+    try box.write(#"{"includeIgnored": ["kept/"]}"#, "ignores/codegraph.json")
+    isStopped("ignores", "unless the repo's own codegraph.json asks for that folder, and then it")
+    try box.folder("loose/repo")
+    expectEqual(index("loose"), "failed: fatal: not a git repository (or any of the parent directories): .git\n", "a folder with no repo is still handed to codegraph")
+
+    // Graphitree asks git things itself too.
+    func outdated(_ path: String) throws { try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -9_000)], ofItemAtPath: box.at(path + "/app.ts")) }
+    try outdated("filter")
+    expectEqual(RepoCheck.run(box.at("filter")).losses, ["its git settings name a program (filter.lock.clean), so it wasn't read"], "Tidy Up doesn't read a repo that names a filter, so it never offers to delete it")
+    expectEqual(ran(), [], "and its filter doesn't start")
+    try outdated("hooks")
+    try outdated("watcher")
+    check(!RepoCheck.run(box.at("hooks")).isUnread && !RepoCheck.run(box.at("watcher")).isUnread, "it reads one with hooks or a program that watches files")
+    expectEqual(ran(), [], "without starting either")
+    try repo("remote")
+    _ = try box.git("remote", "remote", "add", "origin", "ssh://made.up/x")
+    _ = try box.git("remote", "config", "core.sshCommand", program("remote"))
+    expectEqual(RepoCheck.run(box.at("remote")).losses, ["its git settings name a program (core.sshcommand), so its remote wasn't asked"], "a remote that's reached with a program the repo names isn't asked")
+    expectEqual(ran(), [], "so that program doesn't start")
+
+    try outdated("filter")
+    let look = WorkflowCommit.look("AGENTS.md", repo: box.at("filter"))
+    expectEqual(WorkflowCommit.step(look).text, "Not committed: its git settings name a program (filter.lock.clean), and Graphitree doesn't run what a repo names", "the Workflow page says why it doesn't commit there")
+    expectEqual(ran(), [], "and its filter doesn't start")
+    try outdated("hooks")
+    expectEqual(WorkflowCommit.look("AGENTS.md", repo: box.at("hooks")).branch, "main", "it reads one with hooks")
+    expectEqual(ran(), [], "without starting them")
+
+    // Someone's own partial clone doesn't have what they haven't opened yet, and git gets it when asked.
+    try repo("shared")
+    _ = try box.git("shared", "config", "uploadpack.allowFilter", "true")
+    _ = try box.git(".", "clone", "-q", "--filter=blob:none", "file://" + box.at("shared"), box.at("partly"))
+    try box.write(WorkflowServing.noticeText, "shared/AGENTS.md")
+    _ = try box.git("shared", "add", "-A")
+    _ = try box.git("shared", "commit", "-q", "-m", "notice")
+    _ = try box.git("partly", "fetch", "-q")
+    check(WorkflowCommit.look("AGENTS.md", repo: box.at("partly")).isOnRemote, "a partial clone still says what's on its remote")
+    let settings = RepoGit.environment(over: ["GIT_CONFIG_COUNT": "2"])
+    check(settings["GIT_CONFIG_COUNT"] == "6" && settings["GIT_CONFIG_KEY_2"] != nil && settings["GIT_CONFIG_KEY_0"] == nil, "settings git was given already stay")
+
+    // A signed commit is checked with a program when the settings ask for that on every look.
+    try repo("signed")
+    let commit = try box.git("signed", "cat-file", "commit", "HEAD")
+    try box.write(commit.replacingOccurrences(of: "\n\none", with: "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n made up\n -----END PGP SIGNATURE-----\n\none"), "commit")
+    let signed = try box.git("signed", "hash-object", "-t", "commit", "-w", box.at("commit")).trimmingCharacters(in: .newlines)
+    _ = try box.git("signed", "reset", "-q", "--soft", signed)
+    try script("gpg", program("gpg") + " >/dev/null")
+    for (key, value) in [("log.showSignature", "true"), ("gpg.program", box.at("gpg"))] { _ = try box.git("signed", "config", key, value) }
+    expectEqual(FolderScan.repoInfo(box.at("signed"), relative: "signed", identity: ["Potter"]).hasOwnCommits, true, "Organize still sees whose commits a repo has")
+    expectEqual(ran(), [], "without checking who signed them")
+
+    // The notes page looks at `.claude`, which can be a link to such a folder in the same repo.
+    try box.folder("looksLikeOne/.git")
+    try box.link("looksLikeOne/.claude", to: "inside")
+    check(NotesSetting.problem(in: box.at("looksLikeOne"), for: box.url.appendingPathComponent("notes")) != nil, "a .claude that leads to a repo's insides isn't written in")
+    expectEqual(ran(), [], "and nothing its settings name starts")
+}
+
 // MARK: - Files that can't be read
 
 func unreadableFileChecks() throws {

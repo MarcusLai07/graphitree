@@ -33,10 +33,13 @@ struct RepoCheck: Equatable, Sendable {
     var isWorktree = false
     /// Git couldn't say what's in it.
     var isUnread = false
+    /// The setting of its own that names a program for git to run. Graphitree doesn't run it, so that's
+    /// why it's unread, or why its remote wasn't asked.
+    var program: String?
 
     /// What would be lost, in words. Empty when everything is safe elsewhere.
     var losses: [String] {
-        if isUnread { return ["git can't read it"] }
+        if isUnread { return [program.map { "its git settings name a program (\($0)), so it wasn't read" } ?? "git can't read it"] }
         var lines: [String] = []
         if uncommitted > 0 { lines.append("\(uncommitted) changed file\(uncommitted == 1 ? "" : "s") not committed") }
         func commits(_ count: Int) -> String { "\(count) commit\(count == 1 ? "" : "s")" }
@@ -46,7 +49,7 @@ struct RepoCheck: Equatable, Sendable {
             if !hasRemote {
                 lines.append("no remote: this is the only copy")
             } else if !isRemoteThere {
-                lines.append("its remote doesn't answer, so what's there can't be told")
+                lines.append(program.map { "its git settings name a program (\($0)), so its remote wasn't asked" } ?? "its remote doesn't answer, so what's there can't be told")
             } else {
                 if unpushed > 0 { lines.append("\(commits(unpushed)) not pushed") }
                 if onlyTagged > 0 { lines.append("\(commits(onlyTagged)) only a tag holds, and the tag isn't pushed") }
@@ -88,12 +91,17 @@ struct RepoCheck: Equatable, Sendable {
     /// offered for deletion.
     static func run(_ path: String, isWorktree: Bool = false) -> RepoCheck {
         func git(_ arguments: [String], timeout: TimeInterval = 20) -> String? {
-            guard let result = try? ProcessRunner.run("/usr/bin/git", ["-C", path] + arguments, environment: neverAsk, timeout: timeout), result.status == 0 else { return nil }
+            guard let result = try? RepoGit.run(arguments, in: path, environment: neverAsk, timeout: timeout), result.status == 0 else { return nil }
             return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         func lines(_ text: String) -> [String] { text.split(separator: "\n").map(String.init) }
         func names(_ text: String) -> [String] { text.split(separator: "\0").map(String.init) }
         var check = RepoCheck(isWorktree: isWorktree)
+        do { check.program = try RepoGit.program(in: path) } catch { check.isUnread = true }
+        guard check.program == nil, !check.isUnread else {
+            check.isUnread = true
+            return check
+        }
         // A repo with no commits yet has no HEAD to count from.
         let head = git(["rev-parse", "--verify", "--quiet", "HEAD"]).map { [$0] } ?? []
         // Someone can have untracked files turned off in their own settings.
@@ -128,7 +136,8 @@ struct RepoCheck: Equatable, Sendable {
         let branches = tips("refs/heads/"), tags = tips("refs/tags/")
         let names = Set(refs.map { $0[0] }), here = Set(refs.map { $0[1] } + head)
         var pushed = Set(isWorktree ? tips("refs/remotes/") : []), changed: [String: [String: String]] = [:]
-        for remote in isWorktree ? [] : lines(remotes) {
+        do { check.program = try RepoGit.remoteProgram(in: path) } catch { check.isUnread = true }
+        for remote in isWorktree || check.program != nil ? [] : lines(remotes) {
             guard let listed = git(["ls-remote", "--heads", "--tags", remote], timeout: 15) else { continue }
             check.isRemoteThere = true
             for line in lines(listed) {

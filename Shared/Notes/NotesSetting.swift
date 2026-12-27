@@ -178,7 +178,7 @@ enum NotesSetting {
         let place = inGit(folder)
         guard GitExclude.isInGit(URL(fileURLWithPath: place.folder)) else { return false }
         // 0 is ignored already and 1 isn't. Anything else is git not working here.
-        let status = try ProcessRunner.run("/usr/bin/git", ["-C", place.folder, "check-ignore", "-q", place.name], timeout: 20).status
+        let status = try RepoGit.run(["check-ignore", "-q", place.name], in: place.folder).status
         guard status != 0 else { return false }
         guard status == 1 else { throw PlaybookError(message: "git can't say whether it ignores \(shown(folder)), so it wasn't changed.") }
         let list = try WorkflowServing.excludeURL(repo: place.folder)

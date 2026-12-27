@@ -37,6 +37,8 @@ struct CodegraphProgram: Sendable {
     /// start over, so it's left to finish.
     static func at(_ path: String) -> CodegraphProgram {
         CodegraphProgram { arguments, project, timeout in
+            // Its own settings can have codegraph go into folders git ignores.
+            try RepoGit.check(project.path, withIgnored: ProjectIndex.hasOwnSettings(project))
             // Files rather than pipes: a run left to finish by itself would die writing to a pipe
             // nobody reads any more.
             let said = FileManager.default.temporaryDirectory.appendingPathComponent("graphitree-codegraph-\(UUID().uuidString)", isDirectory: true)
@@ -58,7 +60,8 @@ struct CodegraphProgram: Sendable {
             var environment = ProcessInfo.processInfo.environment
             // Options meant for someone's own Node would reach the one inside codegraph.
             environment["NODE_OPTIONS"] = nil
-            process.environment = environment.merging(Self.environment) { _, ours in ours }
+            // It runs git in the project.
+            process.environment = environment.merging(RepoGit.environment()) { _, ours in ours }.merging(Self.environment) { _, ours in ours }
             // Graphitree's MCP server takes its messages on stdin, which codegraph must not read.
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = try handle("output")

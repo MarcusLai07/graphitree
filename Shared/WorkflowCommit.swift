@@ -59,6 +59,8 @@ enum WorkflowCommit {
         var isSetupOnRemote = false
         /// What a push to main may start, such as "start its GitHub Actions".
         var starts: [String] = []
+        /// Why Graphitree doesn't have git read it. Then nothing else here is known.
+        var refusal: String?
 
         var state: State { state(wanting: true) }
 
@@ -71,7 +73,7 @@ enum WorkflowCommit {
             return remote == nil || (isOnRemote == wanting && !(wanting && isRemoteOlder)) ? .ready : .notPushed
         }
 
-        func needsCommit(wanting: Bool) -> Bool { isCommitted != wanting || (wanting && isCommitOlder) }
+        func needsCommit(wanting: Bool) -> Bool { refusal != nil || isCommitted != wanting || (wanting && isCommitOlder) }
     }
 
     /// What commit and push would do.
@@ -107,6 +109,10 @@ enum WorkflowCommit {
         func isOlder(_ text: String) -> Bool { hasTodays && WorkflowServing.isNotice(text) && !text.contains(WorkflowServing.noticeText) }
         let isFolderOlder = WorkflowServing.hasEarlierNotice(in: repo)
         look.isNoticeOlder = isFolderOlder
+        do { try RepoGit.check(repo) } catch {
+            look.refusal = error.localizedDescription
+            return look
+        }
         let status = git(["status", "--porcelain=v2", "--branch"], repo, timeout: 60)
         for line in status.output.components(separatedBy: "\n") where !line.isEmpty {
             let words = line.components(separatedBy: " ")
@@ -188,6 +194,7 @@ enum WorkflowCommit {
         }
         let needsCommit = look.needsCommit(wanting: wanting)
         func stop(_ why: String) -> Step { Step(isWarning: true, text: (needsCommit ? "Not committed: " : "Not pushed: ") + why) }
+        if let refusal = look.refusal { return stop(refusal) }
         if look.head == nil { return stop("it has no commits yet") }
         guard let branch = look.branch else { return stop("no branch is checked out") }
         if branch != look.main { return stop("it's on \(branch), not \(look.main)") }
@@ -240,7 +247,7 @@ enum WorkflowCommit {
             }
             let message = wanting ? (look.isCommitted ? "Update the workflow notice in \(file)" : "Add the workflow notice to \(file)") : "Take the workflow notice out of \(file)"
             // `--only` leaves whatever else is staged where it was.
-            let commit = git(["commit", "--quiet", "--only", "-m", message, "--", file], repo, timeout: 300)
+            let commit = git(["commit", "--quiet", "--only", "-m", message, "--", file], repo, runsHooks: true, timeout: 300)
             guard commit.status == 0 else {
                 if !isTracked { _ = git(["reset", "--quiet", "--", file], repo) }
                 return Outcome(state: .notCommitted, text: "Not committed: \(reason(commit))")
@@ -262,7 +269,7 @@ enum WorkflowCommit {
             return outcome
         }
         // This commit by name, so one made meanwhile doesn't go along. Never forced.
-        let push = git(["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", remote, "\(head):refs/heads/\(look.main)"], repo, timeout: 300)
+        let push = git(["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", remote, "\(head):refs/heads/\(look.main)"], repo, runsHooks: true, timeout: 300)
         guard push.status == 0 else {
             outcome.text = "\(outcome.didCommit ? "Committed, not pushed" : "Not pushed"): \(look.place) didn't take it. \(reason(push))"
             return outcome
@@ -326,11 +333,11 @@ enum WorkflowCommit {
 
     // MARK: Git
 
-    private static func git(_ arguments: [String], _ repo: String, timeout: TimeInterval = 30) -> ProcessOutput {
+    private static func git(_ arguments: [String], _ repo: String, runsHooks: Bool = false, asksRemote: Bool = false, timeout: TimeInterval = 30) -> ProcessOutput {
         // Nothing may stop and wait for an answer that no one sees being asked.
         let environment = ["GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never", "GIT_EDITOR": "true", "GIT_OPTIONAL_LOCKS": "0"]
         do {
-            return try ProcessRunner.run(PlaybookBackup.git(), ["-C", repo] + arguments, environment: environment, timeout: timeout)
+            return try RepoGit.run(arguments, in: repo, environment: environment, runsHooks: runsHooks, asksRemote: asksRemote, timeout: timeout)
         } catch {
             return ProcessOutput(status: 1, output: "", errors: error.localizedDescription, timedOut: false)
         }
@@ -345,7 +352,7 @@ enum WorkflowCommit {
     private static func exists(_ ref: String, _ repo: String) -> Bool { git(["show-ref", "--verify", "--quiet", ref], repo).status == 0 }
 
     private static func text(_ object: String, _ repo: String) -> String? {
-        let result = git(["show", object], repo)
+        let result = git(["show", object], repo, asksRemote: true)
         return result.status == 0 ? result.output : nil
     }
 

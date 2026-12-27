@@ -783,7 +783,7 @@ enum WorkflowServing {
 
     /// The repo's exclude file, from git itself, so a worktree's goes to the right place.
     static func excludeURL(repo: String) throws -> URL {
-        let result = try ProcessRunner.run("/usr/bin/git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], timeout: 20)
+        let result = try RepoGit.run(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], in: repo)
         let path = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard result.status == 0, path.hasPrefix("/") else { throw SeedError(message: "\(AgentGuide.abbreviate(repo)) isn't a git repo.") }
         return URL(fileURLWithPath: path)

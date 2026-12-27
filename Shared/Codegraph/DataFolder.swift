@@ -124,7 +124,7 @@ enum DataFolder {
         guard GitExclude.isInGit(root) else { return }
         guard !isOldOneInGit(root) else { return }
         // 0 is ignored already and 1 isn't. Anything else is git not working here.
-        guard try ProcessRunner.run("/usr/bin/git", ["-C", root.path, "check-ignore", "-q", folder.lastPathComponent + "/"], timeout: 20).status != 0 else { return }
+        guard try RepoGit.run(["check-ignore", "-q", folder.lastPathComponent + "/"], in: root.path).status != 0 else { return }
         let url = try WorkflowServing.excludeURL(repo: root.path)
         var text = try GitExclude.text(url)
         if !text.isEmpty { text += text.hasSuffix("\n") ? "\n" : "\n\n" }
@@ -147,7 +147,7 @@ enum GitExclude {
     }
 
     static func git(_ arguments: [String], in folder: URL) throws -> String {
-        let result = try ProcessRunner.run("/usr/bin/git", ["-C", folder.path] + arguments, timeout: 20)
+        let result = try RepoGit.run(arguments, in: folder.path)
         guard result.status == 0 else { throw PlaybookError(message: result.errors.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return result.output
     }
