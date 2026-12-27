@@ -205,13 +205,70 @@ func repoProgramsChecks() throws {
     _ = try box.git("transport", "remote", "add", "origin", "made::up")
     _ = try box.git("transport", "config", "alias.remote-made", "!touch '\(box.at("ran-transport"))'; false")
     expectEqual(RepoCheck.run(box.at("transport")).losses, [silent], "one with a way there that the repo made up can't be asked")
+    // Somewhere else on this Mac, with all it can name in its own settings too, and a branch that moved on.
     try repo("option")
-    _ = try box.git("option", "init", "-q", "--bare", ".git/there")
-    _ = try box.git("option", "remote", "add", "origin", ".git/there")
-    _ = try box.git("option", "push", "-q", "origin", "main")
-    try box.write((box.text("option/.git/config") ?? "") + "\tuploadpack = touch '\(box.at("ran-pack"))'; git-upload-pack\n[remote \"--upload-pack=touch '\(box.at("ran-option"))'; git-upload-pack\"]\n\turl = .git/there\n", "option/.git/config")
+    _ = try box.git(".", "clone", "-q", "--bare", "option", "there.git")
+    _ = try box.git("option", "remote", "add", "origin", "../there.git")
+    for (key, value) in [("uploadpack.packObjectsHook", "there-pack"), ("core.fsmonitor", "there-watch"), ("core.alternateRefsCommand", "there-refs")] { _ = try box.git("there.git", "config", key, program(value)) }
+    try script("there.git/hooks/post-upload-pack", program("there-hook"))
+    _ = try box.git(".", "clone", "-q", "there.git", "mate")
+    try box.write("export const two = 2\n", "mate/two.ts")
+    _ = try box.git("mate", "add", "-A")
+    _ = try box.git("mate", "-c", "user.name=Potter", "-c", "user.email=potter@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "two")
+    _ = try box.git("mate", "push", "-q", "origin", "main")
+    _ = try box.git("option", "update-ref", "refs/remotes/origin/main", "main")
+    _ = ran()
+    for (key, value) in [("remote.origin.uploadpack", "pack"), ("core.alternateRefsCommand", "refs"), ("fetch.fsck.skipList", "list")] { _ = try box.git("option", "config", key, program(value)) }
+    try box.write((box.text("option/.git/config") ?? "") + "[remote \"--upload-pack=touch '\(box.at("ran-option"))'; git-upload-pack\"]\n\turl = ../there.git\n", "option/.git/config")
     expectEqual(RepoCheck.run(box.at("option")).losses, [], "a remote with a name like one of git's options is only a name")
     expectEqual(ran(), [], "and no program starts on the way to any of them")
+    let temporary = { ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix("graphitree-remote-") } }
+    let leftBefore = Set(temporary())
+    _ = RepoCheck.run(box.at("option"))
+    expectEqual(Set(temporary()).subtracting(leftBefore), [], "what it's asked from is gone afterwards")
+
+    // A remote that goes with the repo keeps nothing safe.
+    try repo("within")
+    _ = try box.git("within", "init", "-q", "--bare", ".git/there.git")
+    _ = try box.git("within", "push", "-q", ".git/there.git", "main")
+    try box.link("wayIn", to: "within")
+    _ = try box.git("within", "worktree", "add", "-q", "../beside", "-b", "beside")
+    _ = try box.git("within", "worktree", "lock", "../beside")
+    for address in ["../beside", ".", ".git/there", "/System/Volumes/Data" + FolderMoves.realPath(box.at("within")), box.at("within"), "file://" + box.at("within") + "/.git/there.git", box.at("wayIn/.git/there.git")] {
+        _ = try box.git("within", "config", "remote.origin.url", address)
+        let found = RepoCheck.run(box.at("within"))
+        check(!found.isRemoteThere && found.unpushed > 0, "a remote that would go with the repo doesn't count: \(address)")
+    }
+    try repo("holding")
+    _ = try box.git("holding", "clone", "-q", "--bare", box.at("there.git"), "vendor.git")
+    _ = try box.git("holding", "-c", "protocol.file.allow=always", "submodule", "add", "-q", box.at("holding/vendor.git"), "lib")
+    check(RepoCheck.run(box.at("holding")).losses.contains { $0.hasPrefix("in lib: ") }, "nor does a submodule's that's in the repo around it")
+    // Every way to write an address that git knows.
+    try box.write("[url \"\(box.url.path)/\"]\n\tinsteadOf = mine/\n", "gitconfig")
+    let settingsBefore = ProcessInfo.processInfo.environment["GIT_CONFIG_GLOBAL"]
+    setenv("GIT_CONFIG_GLOBAL", box.at("gitconfig"), 1)
+    for address in ["../there.git", "../there", "mine/there.git", "file://" + box.at("there.git")] {
+        _ = try box.git("option", "config", "remote.origin.url", address)
+        expectEqual(RepoCheck.run(box.at("option")).losses, [], "a remote is asked at \(address)")
+    }
+    try box.write((box.text("option/.git/config") ?? "") + "[remote \"origin\"]\n\turl = \n\turl = ../there.git\n", "option/.git/config")
+    _ = try box.git("option", "config", "--replace-all", "remote.origin.url", "../nowhere.git", "nothing like it")
+    expectEqual(RemoteGit.address(of: "origin", in: box.at("option")), "../there.git", "an empty address takes back those before it")
+    // A name can end in a letter that joins the space after it.
+    _ = try box.git("option", "branch", "odd\u{600}")
+    expectEqual(RepoCheck.run(box.at("option")).losses, [], "a branch with an odd name is read")
+    _ = try box.git("option", "branch", "-D", "odd\u{600}")
+    // Settings for one remote don't go to another.
+    try box.write("[includeIf \"hasconfig:remote.*.url:https://work.invalid/**\"]\n\tpath = \(box.at("forWork"))\n[includeIf \"gitdir:**/option/\"]\n\tpath = \(box.at("work"))\n", "gitconfig")
+    try box.write("[http]\n\textraHeader = \"X-Token: made-up\"\n", "forWork")
+    try box.write("[core]\n\tsshCommand = ssh -i work\n", "work")
+    _ = try box.git("option", "config", "remote.other.url", "https://work.invalid/shop.git")
+    let asking = try RemoteGit(for: box.at("option"))
+    let toOne = try asking.run(["config", "--list"], at: "https://elsewhere.invalid/x").output, toWork = try asking.run(["config", "--list"], at: "https://work.invalid/shop.git").output
+    check(!toOne.contains("made-up") && toOne.contains("core.sshcommand=ssh -i work\n"), "a sign-in the person keeps for one remote doesn't go to another the repo has")
+    check(toWork.contains("made-up"), "and goes to the one it's for")
+    if let settingsBefore { setenv("GIT_CONFIG_GLOBAL", settingsBefore, 1) } else { unsetenv("GIT_CONFIG_GLOBAL") }
+
     // The person's own settings do count, also those that are only for some folders.
     try box.write("[includeIf \"gitdir:**/option/\"]\n\tpath = \(box.at("work"))\n[http]\n\tsslVerify\n", "gitconfig")
     try box.write("[core]\n\tsshCommand = ssh -i work\n", "work")
@@ -219,7 +276,7 @@ func repoProgramsChecks() throws {
     let before = ProcessInfo.processInfo.environment["GIT_CONFIG_GLOBAL"]
     setenv("GIT_CONFIG_GLOBAL", box.at("gitconfig"), 1)
     let asked = problem { () throws -> String in
-        let settings = try RemoteGit(for: box.at("option")).run(["config", "--list"], at: ".git/there").output
+        let settings = try RemoteGit(for: box.at("option")).run(["config", "--list"], at: "../there.git").output
         check(settings.contains("core.sshcommand=ssh -i work\n") && settings.contains("http.sslverify=true\n"), "the person's own settings go along, as they are in that repo")
         check(!settings.contains("cookiefile") && !settings.contains("upload-pack"), "and none of the repo's: \(settings)")
         return settings
@@ -263,7 +320,22 @@ func repoProgramsChecks() throws {
     _ = try box.git("partly", "config", "remote.origin.url", "file://" + box.at("shared"))
     check(WorkflowCommit.look("AGENTS.md", repo: box.at("partly")).isOnRemote, "one that can be asked still says what's on its remote")
     expectEqual(ran(), [], "and no program starts for either, nor does git tidy up")
-    let isStored = try RepoGit.run(["cat-file", "-e", "origin/main:AGENTS.md"], in: box.at("partly")).status == 0
+    // A project can be a folder in it, and its address is told from the top. What was told is kept.
+    try box.write("{}", "shared/part/package.json")
+    try box.write("# rules\n\n" + WorkflowServing.noticeText, "shared/part/AGENTS.md")
+    _ = try box.git("shared", "add", "-A")
+    _ = try box.git("shared", "-c", "user.name=Potter", "-c", "user.email=potter@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "part")
+    _ = try box.git("partly", "config", "remote.origin.url", "../shared")
+    _ = try box.git("partly", "fetch", "-q")
+    _ = try box.git("partly", "merge", "-q", "--ff-only", "origin/main")
+    try box.write("# newer\n\n" + WorkflowServing.noticeText, "shared/part/AGENTS.md")
+    _ = try box.git("shared", "-c", "user.name=Potter", "-c", "user.email=potter@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-am", "newer")
+    _ = try box.git("partly", "fetch", "-q")
+    _ = ran()
+    check(WorkflowCommit.look("AGENTS.md", repo: box.at("partly/part")).isOnRemote, "a project in a folder of a partial clone says what's on its remote")
+    _ = try box.git("partly", "config", "remote.origin.url", "../nowhere")
+    check(WorkflowCommit.look("AGENTS.md", repo: box.at("partly/part")).isOnRemote, "and it isn't asked for the same twice")
+    let isStored = try RepoGit.run(["cat-file", "-e", "origin/main:part/AGENTS.md"], in: box.at("partly")).status == 0
     check(!isStored, "and what was asked for isn't kept in the repo")
     // An old setting for the same, with one of git's options as the remote's name, and a commit in the file's place.
     try repo("posing")
@@ -582,6 +654,13 @@ func trustedFolderChecks() throws {
     check(!knows("Code/posing", opened: ["Code"]), "a repo that is one itself isn't known, with the folder it's in opened")
     check(knows("Code/posing", saved: "Code/posing"), "unless it's the one that's open")
     check(knows("Code/posing", opened: ["Code", "Code/posing"]), "or was opened before")
+    // What was opened there is the folder inside it, and a later pull can bring the file.
+    try box.write(#"{"version": 1}"#, "Code/work/theirs/graphitree.json")
+    check(!knows("Code/work/theirs", opened: ["Code", "Code/work/theirs"]), "a repo whose own folder was opened isn't known as one itself")
+    check(knows(planted, opened: ["Code", "Code/work/theirs"]), "and that folder still is")
+    expectEqual(GraphLocator.remembered(URL(fileURLWithPath: box.at("Code/posing"))), box.at("Code/posing"), "one with a name of its own is remembered as itself, not as the folder around it")
+    expectEqual(GraphLocator.remembered(URL(fileURLWithPath: box.at(planted))), box.at("Code/work/theirs"), "any other as the folder it's in")
+    try FileManager.default.removeItem(atPath: box.at("Code/work/theirs/graphitree.json"))
 
     // The usual place needs no opening, even when another folder is the open one.
     let usual = try DataFolder.create(in: box.url.appendingPathComponent("home/Documents/GitHub"))

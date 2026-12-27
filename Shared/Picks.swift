@@ -208,10 +208,20 @@ enum GraphLocator {
         saved: (String) -> String? = { graphitreeSettings?.string(forKey: $0) },
         mapped: () -> [String] = { graphitreeSettings?.stringArray(forKey: UninstallPlan.mappedRootsKey) ?? [] }
     ) -> Bool {
-        let open = open(saved), roots = opened(home: home, open: open, mapped: mapped())
+        let open = open(saved), mapped = mapped(), roots = opened(home: home, open: open, mapped: mapped)
         let known = open + roots.compactMap { DataFolder.inside(URL(fileURLWithPath: $0, isDirectory: true)) }
         let path = WorkflowServing.realPath(folder.path)
-        return roots.contains(path) || known.contains { WorkflowServing.realPath($0.path) == path }
+        if known.contains(where: { WorkflowServing.realPath($0.path) == path }) { return true }
+        // A project that was mapped has the folder inside it, and what makes it look like one itself can
+        // have come later, with a pull.
+        return DataFolder.inside(folder) == nil && mapped.contains { WorkflowServing.realPath($0) == path }
+    }
+
+    /// What's kept of a folder of Graphitree's that was opened: the folder it's found from. One with a
+    /// name of its own isn't found from there, so it's kept as itself.
+    static func remembered(_ folder: URL) -> String {
+        let holder = folder.deletingLastPathComponent()
+        return DataFolder.inside(holder).map { WorkflowServing.realPath($0.path) } == WorkflowServing.realPath(folder.path) ? holder.path : folder.path
     }
 
     private static func open(_ saved: (String) -> String?) -> [URL] {

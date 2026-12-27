@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // Getting a served repo's notice to where new sessions see it. Claude Code starts a worktree from
 // the remote's main branch, or from the last commit when there's no remote, so a notice that's only
@@ -356,9 +357,15 @@ enum WorkflowCommit {
               let address = RemoteGit.address(of: source, in: repo),
               let commit = lines(git(["rev-parse", "--verify", "--quiet", object[..<split.lowerBound] + "^{commit}"], repo)).first else { return nil }
         let folder = lines(git(["rev-parse", "--show-prefix"], repo)).first ?? ""
-        let there = try? RemoteGit(for: repo).run(["cat-file", "blob", "\(commit):\(folder)\(object[split.upperBound...])"], at: address, environment: neverWait, timeout: 30)
-        return there?.status == 0 ? there?.output : nil
+        let place = "\(commit):\(folder)\(object[split.upperBound...])"
+        if let known = told.withLock({ $0[place] }) { return known }
+        guard let there = try? RemoteGit(for: repo).run(["cat-file", "blob", place], at: address, environment: neverWait, timeout: 30), there.status == 0 else { return nil }
+        told.withLock { $0[place] = there.output }
+        return there.output
     }
+
+    /// What a remote was asked for, so it's asked once. A commit never changes.
+    private static let told = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
     /// The text with Graphitree's own notice taken out, as it was written, so what's left is the
     /// person's. Compared, it tells whether anything but the notice changed. Blank lines don't count:

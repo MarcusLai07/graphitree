@@ -38,7 +38,7 @@ codegraph runs with its tracking, update check, background process and file watc
 
 A repo can come from anyone, and git runs programs that a repo's own settings name. So while Graphitree looks at a repo, macOS keeps git from starting anything but git: no hooks, no filters. The rest is still read. Where a filter is needed to tell whether a file changed, as can happen with Git LFS or git-crypt, Tidy Up says git can't read the repo and doesn't offer to delete it.
 
-Tidy Up asks a repo's remotes what they have, and Workflow asks for a file a partial clone doesn't have yet. Both go to the remote's address from an empty repo in the temporary folder, with your git settings and none of that repo's. A remote that only that repo's own settings can reach, such as with a key of its own, doesn't answer then. When you choose Commit and Push, git runs as it would by hand, with that repo's hooks, filters and keys.
+Tidy Up asks a repo's remotes what they have, and Workflow asks for a file a partial clone doesn't have yet. Both go to the remote's address from an empty repo in the temporary folder, with your git settings and none of that repo's. Settings you keep for one remote only go to that one. A remote inside the repo doesn't count for Tidy Up, because it would be deleted too. A remote that only that repo's own settings can reach, such as with a key of its own, doesn't answer then. When you choose Commit and Push, git runs as it would by hand, with that repo's hooks, filters and keys.
 
 Inside an AI tool's own sandbox, macOS can't add that limit. There `graphitree ask` looks at the settings first, and answers from the last index when they name a program.
 

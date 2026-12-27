@@ -70,9 +70,15 @@ enum RepoGit {
         return real
     }
 
-    static func start(_ arguments: [String], alone: Bool, environment: [String: String], timeout: TimeInterval) throws -> ProcessOutput {
+    /// `gone` is a folder whose files git and what it starts can't read, as if it weren't there. The folders
+    /// in it stay in view, because git stops when it can't tell where it is.
+    static func start(_ arguments: [String], alone: Bool, without gone: String? = nil, environment: [String: String], timeout: TimeInterval) throws -> ProcessOutput {
         let git = alone ? git() : PlaybookBackup.git()
-        let words = (alone ? limited(git) : []) + [git] + arguments
+        var words = (alone ? limited(git) : []) + [git] + arguments
+        if let gone {
+            guard canLimit else { throw PlaybookError(message: "macOS can't hide a folder from git here") }
+            words = [limiter, "-D", "GONE=" + FolderMoves.realPath(gone), "-p", #"(version 1)(allow default)(deny file-read-data (require-all (subpath (param "GONE")) (vnode-type REGULAR-FILE)))"#] + words
+        }
         return try ProcessRunner.run(words[0], Array(words.dropFirst()), environment: environment, timeout: timeout)
     }
 

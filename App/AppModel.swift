@@ -112,12 +112,12 @@ final class AppModel {
     /// come with someone's repo, and its Playbook and rules would count as the owner's.
     var folderToTrust: URL?
 
-    func choose(_ directory: URL) {
+    func choose(_ directory: URL, isTrusted: Bool = false) {
         guard !isMoving else {
             errorMessage = "Wait for the move to finish before opening another map."
             return
         }
-        guard !DataFolder.isThere(directory) || GraphLocator.knows(directory) else {
+        guard isTrusted || !DataFolder.isThere(directory) || GraphLocator.knows(directory) else {
             folderToTrust = directory
             return
         }
@@ -128,17 +128,15 @@ final class AppModel {
     /// The yes. From then on it's known.
     func trust(_ directory: URL) {
         folderToTrust = nil
-        // One with a name of its own isn't found from the folder it's in.
-        remember(root: directory.path)
-        remember(root: directory.deletingLastPathComponent().path)
-        choose(directory)
+        remember(root: GraphLocator.remembered(directory))
+        choose(directory, isTrusted: true)
         refreshCatalog()
     }
 
     private func open(_ directory: URL) {
         stopRefreshing()
         // The command trusts a folder above where it's run only once it has been open here.
-        for folder in [outDirectory, directory] where DataFolder.isThere(folder) { remember(root: folder.deletingLastPathComponent().path) }
+        for folder in [outDirectory, directory] where DataFolder.isThere(folder) { remember(root: GraphLocator.remembered(folder)) }
         outDirectory = directory
         workflowChangesWait = WorkflowDraft.load(from: directory) != nil
         UserDefaults.standard.set(directory.path, forKey: DataFolder.settingsKey)
