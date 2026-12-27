@@ -23,7 +23,7 @@ func shootRunning(output: URL) async throws {
     /// `busy` is the share of a core it used over the two seconds between the readings.
     func process(_ pid: pid_t, under parent: pid_t, _ name: String, _ megabytes: Double, busy: Double) {
         func reading(_ cpu: TimeInterval) -> ProcessReading {
-            ProcessReading(pid: pid, parent: parent, name: name, started: started, memory: UInt64(megabytes * 1_048_576), cpu: cpu)
+            ProcessReading(pid: pid, parent: parent, responsible: nil, name: name, started: started, memory: UInt64(megabytes * 1_048_576), cpu: cpu)
         }
         earlier[pid] = reading(10)
         processes[pid] = reading(10 + busy / 100 * 2)

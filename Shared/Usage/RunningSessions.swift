@@ -12,6 +12,8 @@ import Foundation
 struct ProcessReading: Equatable, Sendable {
     let pid: pid_t
     let parent: pid_t
+    /// The process macOS holds responsible for it, which stays the same when its parent ends. Nil when macOS doesn't say.
+    let responsible: pid_t?
     let name: String
     let started: Date
     /// Its physical footprint in bytes: what `top` calls MEM and Activity Monitor calls Memory.
@@ -44,11 +46,24 @@ struct ProcessTable: Sendable {
             }
             guard result == 0 else { continue }
             processes[pid] = ProcessReading(
-                pid: pid, parent: pid_t(info.pbi_ppid), name: text(info.pbi_name) ?? text(info.pbi_comm) ?? "Process \(pid)",
+                pid: pid, parent: pid_t(info.pbi_ppid), responsible: responsible(for: pid), name: text(info.pbi_name) ?? text(info.pbi_comm) ?? "Process \(pid)",
                 started: Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6),
                 memory: usage.ri_phys_footprint, cpu: Double(usage.ri_user_time + usage.ri_system_time) * secondsPerTick)
         }
         return ProcessTable(at: at, processes: processes)
+    }
+
+    private typealias Responsible = @convention(c) (pid_t) -> pid_t
+
+    /// macOS exports this without a header, so it's looked up by name (checked on macOS 27.3).
+    /// Without it, a process whose parent ended isn't counted.
+    private static let responsibleFunction: Responsible? = {
+        let anyImage = UnsafeMutableRawPointer(bitPattern: -2)  // RTLD_DEFAULT, which Swift doesn't import
+        return dlsym(anyImage, "responsibility_get_pid_responsible_for_pid").map { unsafeBitCast($0, to: Responsible.self) }
+    }()
+
+    private static func responsible(for pid: pid_t) -> pid_t? {
+        responsibleFunction.map { $0(pid) }.flatMap { $0 > 0 ? $0 : nil }
     }
 
     /// A C string kept in a fixed-size tuple.
@@ -131,7 +146,7 @@ struct RunningSession: Equatable, Identifiable, Sendable {
     let remoteControl: Bool
     /// Opens it in the Claude app. Nil for a session that app didn't start, such as one in a terminal.
     let link: URL?
-    /// Its process and everything under it.
+    /// Its process and everything it started.
     let load: ProcessLoad
 }
 
@@ -181,9 +196,9 @@ enum RunningSessions {
         // Only `<process>.json`: the .key files beside them are private and never opened.
         for name in names where name.hasSuffix(".json") {
             guard let pid = pid_t(name.dropLast(5)), let process = table.processes[pid] else { continue }
-            guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
-                  let file = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let started = (file["procStart"] as? String).flatMap(startTime) else {
+            // Read again before giving up: Claude Code may have been in the middle of writing it.
+            let url = folder.appendingPathComponent(name)
+            guard let file = contents(of: url) ?? contents(of: url), let started = (file["procStart"] as? String).flatMap(startTime) else {
                 unread += 1
                 continue
             }
@@ -196,17 +211,27 @@ enum RunningSessions {
             }
         }
 
-        // Each process goes to the nearest session or app above it, so none is counted twice.
         let apps = Set(apps).filter { table.processes[$0] != nil }
+        /// The nearest session or app at or above a process.
+        func owner(above start: pid_t) -> pid_t? {
+            var pid = start
+            for _ in 0..<100 {
+                if files[pid] != nil || apps.contains(pid) { return pid }
+                guard let parent = table.processes[pid]?.parent else { return nil }
+                pid = parent
+            }
+            return nil
+        }
+        /// The same for a process whose parent ended, by way of the one macOS holds responsible for
+        /// it. That one has to be the older, or its number was used again.
+        func looseOwner(of process: ProcessReading) -> pid_t? {
+            guard let pid = process.responsible, let responsible = table.processes[pid], responsible.started <= process.started else { return nil }
+            return owner(above: pid)
+        }
+        // Each process goes to one owner, so none is counted twice.
         var groups: [pid_t: [ProcessReading]] = [:]
         for process in table.processes.values {
-            var pid = process.pid
-            var steps = 0
-            while files[pid] == nil, !apps.contains(pid), let parent = table.processes[pid]?.parent, steps < 100 {
-                pid = parent
-                steps += 1
-            }
-            if files[pid] != nil || apps.contains(pid) { groups[pid, default: []].append(process) }
+            if let owner = owner(above: process.pid) ?? looseOwner(of: process) { groups[owner, default: []].append(process) }
         }
 
         var sessions: [RunningSession] = []
@@ -220,6 +245,11 @@ enum RunningSessions {
         }
         let app = apps.isEmpty ? nil : ProcessLoad(apps.flatMap { groups[$0] ?? [] }, main: apps, table: table, before: before)
         return RunningNow(sessions: sessions, app: app, unread: unread)
+    }
+
+    private static func contents(of file: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
     private static func session(_ pid: pid_t, _ file: [String: Any], load: ProcessLoad) -> RunningSession {

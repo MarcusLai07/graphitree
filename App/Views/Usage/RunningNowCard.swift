@@ -5,34 +5,44 @@ import SwiftUI
 @MainActor
 final class RunningNowMonitor: ObservableObject {
     @Published private(set) var now: RunningNow?
+    /// Some of the window can be seen: it isn't covered, minimised or on another Space.
+    @Published private(set) var windowShows = false
+    /// The list hasn't been scrolled away. True until there's a list, or the first reading would never come.
+    @Published var listShows = true
     /// The Claude app is on this Mac, so it opens the links.
     let hasClaudeApp = URL(string: "claude://claude.ai").flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) } != nil
-    weak var window: NSWindow?
+
+    var isOnScreen: Bool { windowShows && listShows }
 
     private static let interval: TimeInterval = 3
     private var before: ProcessTable?
+    private weak var window: NSWindow?
 
-    /// Runs until the view that started it goes away.
+    func watch(_ window: NSWindow) {
+        self.window = window
+        windowChanged()
+    }
+
+    func windowChanged() {
+        let shows = window?.occlusionState.contains(.visible) == true
+        if shows != windowShows { windowShows = shows }
+    }
+
+    /// Runs until its task is cancelled, as when the list goes out of sight.
     func run() async {
         while !Task.isCancelled {
-            // The window is known a moment after the view appears.
-            var wait = window == nil ? 0.1 : Self.interval
-            // Covered, minimised or on another Space, nobody sees it, so nothing is measured.
-            if window?.occlusionState.contains(.visible) == true {
-                // After a while out of sight, the time since the last reading says nothing about now.
-                let earlier = before.flatMap { Date().timeIntervalSince($0.at) < Self.interval * 3 ? $0 : nil }
-                let apps = NSRunningApplication.runningApplications(withBundleIdentifier: RunningSessions.claudeAppID).map(\.processIdentifier)
-                let (table, reading) = await Task.detached(priority: .utility) {
-                    let table = ProcessTable.read()
-                    return (table, RunningSessions.now(folder: RunningSessions.folder, apps: apps, table: table, before: earlier))
-                }.value
-                guard !Task.isCancelled else { return }
-                before = table
-                now = reading
-                // Processor needs two readings, so the second comes sooner.
-                if earlier == nil { wait = 1 }
-            }
-            try? await Task.sleep(for: .seconds(wait))
+            // After a while out of sight, the time since the last reading says nothing about now.
+            let earlier = before.flatMap { Date().timeIntervalSince($0.at) < Self.interval * 3 ? $0 : nil }
+            let apps = NSRunningApplication.runningApplications(withBundleIdentifier: RunningSessions.claudeAppID).map(\.processIdentifier)
+            let (table, reading) = await Task.detached(priority: .utility) {
+                let table = ProcessTable.read()
+                return (table, RunningSessions.now(folder: RunningSessions.folder, apps: apps, table: table, before: earlier))
+            }.value
+            guard !Task.isCancelled else { return }
+            before = table
+            now = reading
+            // Processor needs two readings, so the second comes sooner.
+            try? await Task.sleep(for: .seconds(earlier == nil ? 1 : Self.interval))
         }
     }
 }
@@ -58,11 +68,17 @@ struct RunningNowCard: View {
             if let now = monitor.now {
                 RunningNowList(now: now, spent: spent, titles: analytics.sessionTitles, opens: monitor.hasClaudeApp)
                     .padding(.bottom, 14)
+                    .onScrollVisibilityChange(threshold: 0.01) { monitor.listShows = $0 }
+                    .onDisappear { monitor.listShows = true }
             }
         }
         .frame(maxWidth: .infinity)
-        .background(WindowReader { monitor.window = $0 })
-        .task { await monitor.run() }
+        // A moment later, because the window is reported while the view is being updated.
+        .background(WindowReader { window in DispatchQueue.main.async { monitor.watch(window) } })
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in monitor.windowChanged() }
+        .task(id: monitor.isOnScreen) {
+            if monitor.isOnScreen { await monitor.run() }
+        }
         .task(id: spendKey) {
             let samples = analytics.tokenSamples
             let sessions = spendKey.sessions

@@ -7,8 +7,8 @@ import Foundation
 private let mb: UInt64 = 1_048_576
 
 private func process(_ pid: pid_t, under parent: pid_t = 1, _ name: String, _ megabytes: UInt64, cpu: TimeInterval = 0,
-                     started: String = "2026-11-17T09:30:05Z") -> ProcessReading {
-    ProcessReading(pid: pid, parent: parent, name: name, started: utc(started), memory: megabytes * mb, cpu: cpu)
+                     started: String = "2026-11-17T09:30:05Z", from responsible: pid_t? = nil) -> ProcessReading {
+    ProcessReading(pid: pid, parent: parent, responsible: responsible, name: name, started: utc(started), memory: megabytes * mb, cpu: cpu)
 }
 
 private func table(_ at: String, _ processes: [ProcessReading]) -> ProcessTable {
@@ -35,17 +35,19 @@ func runningSessionsChecks() throws {
         "131.json": #"{"pid": 131, "sessionId": "cccc-3", "name": "Closed", "procStart": "Tue Nov 17 09:30:05 2026"}"#,
         "141.json": #"{"pid": 141, "sessionId": "dddd-4", "name": "Number used again", "procStart": "Tue Nov 17 09:30:05 2026"}"#,
         "142.json": #"{"pid": 142, "sessionId": "dddd-5", "name": "Start time in another shape", "procStart": "Tue Nov 17 17:30:05 2026"}"#,
+        "143.json": #"{"pid": 143, "sessionId": "dddd-6", "name": "Number used again within a minute", "procStart": "Tue Nov 17 09:30:05 2026"}"#,
         "151.json": #"{"pid": 151, "procStart": "Tue Dec  1 08:00:00 2026"}"#,
         "161.json": #"{"pid": 161, "sessionId": "eeee-5", "name": "No start time"}"#,
         "171.json": "{not json",
         "181.json": "{not json, and its process is gone",
         // A private file that would pass for a session, if it were ever read.
-        "191.abc.key": #"{"pid": 191, "sessionId": "ffff-6", "name": "Private", "procStart": "Tue Nov 17 09:30:05 2026"}"#,
+        "1910.key": #"{"pid": 191, "sessionId": "ffff-6", "name": "Private", "procStart": "Tue Nov 17 09:30:05 2026"}"#,
         "notes.json": #"{"pid": 191, "sessionId": "gggg-7", "name": "Not named after a process", "procStart": "Tue Nov 17 09:30:05 2026"}"#,
     ]
     let alive = table("2026-12-01T12:00:00Z", [
         process(111, "claude", 120), process(121, "claude", 130),
         process(141, "Notes", 90, started: "2026-11-30T10:00:00Z"), process(142, "claude", 90),
+        process(143, "Notes", 90, started: "2026-11-17T09:31:05Z"),
         process(151, "claude", 110, started: "2026-12-01T08:00:00Z"),
         process(161, "claude", 100), process(171, "claude", 100), process(191, "claude", 100),
     ])
@@ -136,6 +138,25 @@ func runningSessionsChecks() throws {
 
         let closed = RunningSessions.now(folder: folder, apps: [], table: after, before: before)
         check(closed != nil && closed?.app == nil, "running: no row for the Claude app when it's closed")
+        let quit = RunningSessions.now(folder: folder, apps: [999], table: after, before: before)
+        check(quit != nil && quit?.app == nil, "running: no row for a Claude app that quit just before the reading")
+        expectEqual(after.processor(of: process(300, "node", 1, cpu: 500), since: before), 0, "running: an old process the earlier reading missed isn't given all its time at once")
+
+        // A shell that ended leaves what it started under launchd (1). macOS still knows whose it was.
+        let loose = table("2026-12-01T12:00:04Z", Array(after.processes.values) + [
+            process(130, "grep", 2_000, cpu: 9, started: "2026-12-01T11:00:00Z", from: 111),
+            process(131, "sh", 1, started: "2026-12-01T11:00:00Z", from: 111), process(132, under: 131, "grep", 1_000, started: "2026-12-01T11:00:00Z", from: 111),
+            process(133, "SandboxHelper", 4, started: "2026-12-01T11:00:00Z", from: 100),
+            // Named after numbers that a session and a helper have now, but hadn't when these started.
+            process(134, "backupd", 700, started: "2026-11-01T00:00:00Z", from: 121), process(137, "mdworker", 50, started: "2026-12-01T11:00:00Z", from: 113),
+            process(135, "Finder", 300, from: 135), process(136, "cfprefsd", 5, from: 777),
+        ])
+        let whole = RunningSessions.now(folder: folder, apps: [100], table: loose, before: nil)
+        expectEqual(whole?.sessions.first { $0.id == 111 }?.load.memory, 3_221 * mb, "running: a helper whose parent ended still counts for its session")
+        expectEqual(whole?.sessions.first { $0.id == 111 }?.load.count, 6, "running: and so does what's under it, once")
+        expectEqual(whole?.app?.memory, 705 * mb, "running: the Claude app keeps its loose helpers too")
+        expectEqual(whole?.sessions.first { $0.id == 121 }?.load.memory, 132 * mb, "running: a process older than the session it's named after isn't its")
+        expectEqual(whole?.count, 13, "running: what belongs to neither stays out of the total")
     }
 
     try runningSessionsRandomChecks()
@@ -165,6 +186,7 @@ func runningSessionsChecks() throws {
     var size = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
     _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(size)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &size) } }
     expectEqual(mine?.parent, getppid(), "running: a process's parent is read")
+    check((mine?.responsible ?? 0) > 0, "running: macOS says which process this one is there for")
     check(work > 0 && abs((mine?.cpu ?? 0) - used) < 0.1 + used * 0.05, "running: a process's CPU time agrees with getrusage")
     check(abs(Double(mine?.memory ?? 0) - Double(info.phys_footprint)) < Double(info.phys_footprint) * 0.2, "running: a process's memory agrees with its footprint")
     check(mine.map { $0.started < Date() && $0.started > Date().addingTimeInterval(-3600) } == true, "running: a process's start time is read")
