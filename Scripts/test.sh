@@ -19,7 +19,7 @@ mkdir -p "$logs"
 rm -f "$logs"/*.log
 # Xcode says a lot about simulators that has nothing to do with this, so only errors are shown.
 if ! xcodebuild -project Graphitree.xcodeproj -scheme GraphitreeChecks -configuration Debug \
-  -allowProvisioningUpdates -derivedDataPath build.noindex build >"$logs/build.txt" 2>&1; then
+  -allowProvisioningUpdates -derivedDataPath build.noindex COMPILER_INDEX_STORE_ENABLE=NO build >"$logs/build.txt" 2>&1; then
   grep -E '(^|: )error:' "$logs/build.txt" | sort -u >&2 || tail -20 "$logs/build.txt" >&2
   echo "The build failed. All of it is in $logs/build.txt" >&2
   exit 1

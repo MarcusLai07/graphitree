@@ -13,7 +13,7 @@ home="$(cd "$home" && pwd -P)"
 home="${home#/private}"
 xcodegen generate >/dev/null
 # Without a build that worked, the last one would draw its old pictures.
-if ! built="$(xcodebuild -project Graphitree.xcodeproj -scheme GraphitreeShots -configuration Debug -derivedDataPath build.noindex build 2>&1)"; then
+if ! built="$(xcodebuild -project Graphitree.xcodeproj -scheme GraphitreeShots -configuration Debug -derivedDataPath build.noindex COMPILER_INDEX_STORE_ENABLE=NO build 2>&1)"; then
   grep -E "error:|BUILD FAILED" <<<"$built" >&2 || true
   exit 1
 fi

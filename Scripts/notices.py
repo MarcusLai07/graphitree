@@ -49,10 +49,8 @@ def fail(message):
 
 
 def swift_packages():
-    for checkouts in (ROOT / "build.noindex/package/SourcePackages/checkouts", ROOT / "build.noindex/SourcePackages/checkouts"):
-        if checkouts.is_dir():
-            break
-    else:
+    checkouts = ROOT / "build.noindex/SourcePackages/checkouts"
+    if not checkouts.is_dir():
         fail("the Swift packages aren't checked out. Run Scripts/package.sh or Scripts/test.sh first.")
     for name, url, folder in SWIFT:
         path = checkouts / folder / "LICENSE"
