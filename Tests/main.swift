@@ -1238,6 +1238,7 @@ try group("graphifyMention") { try graphifyMentionChecks() }
 try group("unreadableFile") { try unreadableFileChecks() }
 try group("repoFile") { try repoFileChecks() }
 try group("repoPrograms") { try repoProgramsChecks() }
+try group("dataFolderLinks") { try dataFolderLinksChecks() }
 try group("trustedFolder") { try trustedFolderChecks() }
 group("secrets") { secretsChecks() }
 try group("backupSettings") { try backupSettingsChecks() }

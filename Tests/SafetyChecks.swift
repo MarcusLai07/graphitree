@@ -205,6 +205,65 @@ func repoProgramsChecks() throws {
     expectEqual(ran(), [], "and nothing its settings name starts")
 }
 
+// MARK: - A data folder that came with links in it
+
+/// A data folder can come with someone's repo, or be shared. Graphitree writes and clears away its own
+/// files there, and a link in place of one must never lead it to anything else.
+func dataFolderLinksChecks() throws {
+    let box = try Sandbox("links")
+    defer { box.remove() }
+    let out = try DataFolder.create(in: box.url), data = out.lastPathComponent + "/"
+    var book = Playbook()
+    book.libraries = [PlaybookLibrary(name: "Toasty\n'\ntouch ran\n", url: "", task: "Toasts")]
+    book.skills = [PlaybookSkill(name: "write-spec", description: "Writes the spec.", body: "Write it.")]
+    var workflow = Workflow.standard
+    workflow.stations[0].skills = ["write-spec"]
+    book.workflow = workflow
+    try PlaybookFile.save(book, to: out)
+
+    // The guide.
+    try box.write("mine\n", "profile")
+    try box.link(data + AgentGuide.fileName, to: "../profile")
+    let workspace = try Workspace(source: GraphSource(outDirectory: out), cacheDirectory: box.url.appendingPathComponent("cache"))
+    let text = try workspace.agentGuideText(findings: [:], overview: workspace.snapshot().overview)
+    try workspace.writeAgentGuide(text)
+    expectEqual(box.text("profile"), "mine\n", "writing the guide leaves the file a link leads to as it was")
+    check(box.target(data + AgentGuide.fileName) == nil && box.text(data + AgentGuide.fileName) == text, "and the guide is a file of its own from then on")
+    check(text.contains("Toasty ' touch ran"), "a library's name stays on its line in the guide")
+
+    // The skills repos are served.
+    try box.folder("shop")
+    var record = WorkflowServing.Book()
+    record.repos[box.at("shop")] = WorkflowServing.Repo(servedAt: .now)
+    try WorkflowServing.save(record, to: out)
+    let served = data + "served", skills = served + "/skills"
+    for (name, link, target) in [("the folder of served skills", skills, "../../mine"), ("the folder it's in", served, "../mine")] {
+        try box.write("never pushed\n", "mine/work.txt")
+        try box.write("never pushed\n", "mine/skills/draft/work.txt")
+        try? FileManager.default.removeItem(atPath: box.at(served))
+        try box.link(link, to: target)
+        WorkflowServing.refreshStore(outDirectory: out)
+        check(box.text("mine/work.txt") != nil && box.text("mine/skills/draft/work.txt") != nil, "with a link for \(name), what it leads to stays")
+        check(box.data("mine/write-spec/SKILL.md") == nil && box.data("mine/skills/write-spec/SKILL.md") == nil, "and nothing is written there")
+        check(failure { try WorkflowServing.writeStore(workflow: workflow, playbook: book, outDirectory: out) }?.contains("is a link") == true, "and serving says why it stopped")
+    }
+    try FileManager.default.removeItem(atPath: box.at(served))
+
+    // A link for one skill is only replaced.
+    try box.write("never pushed\n", "mine/work.txt")
+    for name in ["write-spec", "gone"] { try box.link(skills + "/" + name, to: "../../../mine") }
+    try WorkflowServing.writeStore(workflow: workflow, playbook: book, outDirectory: out)
+    check(box.text("mine/work.txt") != nil && box.data("mine/SKILL.md") == nil, "a link for one skill never leads to what's replaced")
+    check(box.target(skills + "/write-spec") == nil && box.data(skills + "/write-spec/SKILL.md") != nil, "the skill takes its place")
+    check(box.target(skills + "/gone") == nil, "and a link for a skill that isn't served goes")
+
+    // A data folder that's a link itself is someone's own choice, such as one kept in a synced folder.
+    try box.folder("Code")
+    try box.link("Code/" + DataFolder.name, to: "../" + out.lastPathComponent)
+    try WorkflowServing.writeStore(workflow: workflow, playbook: book, outDirectory: box.url.appendingPathComponent("Code/" + DataFolder.name))
+    check(box.data(skills + "/write-spec/SKILL.md") != nil, "a data folder behind a link works as before")
+}
+
 // MARK: - Files that can't be read
 
 func unreadableFileChecks() throws {

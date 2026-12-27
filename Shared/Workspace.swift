@@ -191,8 +191,9 @@ final class Workspace: @unchecked Sendable {
         return nil
     }
 
+    /// A link in its place is replaced. The folder can be someone else's, and the link lead anywhere.
     func writeAgentGuide(_ text: String) throws {
-        try AgentSetup.write(text, to: guideURL.path)
+        try Data(text.utf8).write(to: guideURL, options: .atomic)
     }
 
     func reviewScene(for finding: Finding) throws -> GraphScene {
