@@ -13,6 +13,7 @@
 | `~/Library/Application Support/Graphitree/codegraph` | The app | Its copy of codegraph. |
 | `~/Library/Application Support/Graphitree/Indexes` | The app | One index read from all the projects' own, for the map and for questions across projects. Disposable. |
 | `~/.claude/projects`, `~/Library/Application Support/Claude/local-agent-mode-sessions` | Claude Code, Claude Desktop | Read by the Usage page, to count Claude Code's calls on this Mac, and by Notes, for the notes in each project's `memory/`. Those only change when you put notes back or move Claude's old copies to the Trash. |
+| `~/.claude/sessions/*.json` | Claude Code | Read only, by Usage › Sessions while Running now is on screen, for which sessions are running, their titles, folders and whether they're busy. The private `.key` files beside them are never opened. |
 | Your AI tools' instructions files, such as `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md` | You, and the app where you add something | Only between Graphitree's markers: the pointer to its guide, and your Always and Never rules from the Playbook, each added in AI Models. |
 | `~/.codex/sessions`, `~/.codex/archived_sessions` | Codex | Read only, by the Usage page, for Codex's calls and its plan's limits. Compressed logs (`.jsonl.zst`) are read with Homebrew's `zstd` when it's installed. |
 | `~/.codex/models_cache.json` | Codex | Read only, by Workflow › Team, for the models your account has and their efforts, while AI Models lists Codex under Connected. |

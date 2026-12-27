@@ -241,7 +241,8 @@ struct SessionsDerived {
 
 /// Usage › Sessions, as Magpie lays it out: filters, the stat strip, By day,
 /// Projects and Models, By hour, Top sessions, then every session by
-/// project. Clicking a session opens its requests.
+/// project. Clicking a session opens its requests. Claude's has Running now
+/// above it all.
 struct SessionsView: View {
     @ObservedObject var analytics: AnalyticsModel
     let period: UsagePeriod
@@ -258,6 +259,15 @@ struct SessionsView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            // Above the filters and the period, which it doesn't follow, and there while the logs are scanned.
+            if analytics.provider == .claude { RunningNowCard(analytics: analytics) }
+            page
+        }
+        .task(id: key) { await recompute() }
+    }
+
+    private var page: some View {
         TranscriptGate(analytics: analytics) {
             VStack(alignment: .leading, spacing: 14) {
                 filterBar
@@ -296,7 +306,6 @@ struct SessionsView: View {
                 }
             }
         }
-        .task(id: key) { await recompute() }
     }
 
     private func recompute() async {
