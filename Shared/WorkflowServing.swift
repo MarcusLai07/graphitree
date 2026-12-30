@@ -721,7 +721,7 @@ enum WorkflowServing {
 
     /// Serves the workflow to several repos. One that can't be served doesn't stop the rest: its
     /// reason is in `problems`, and it isn't recorded. Their own skills cover no station yet.
-    /// With `notes`, a repo without any starts keeping them in Graphitree, where others do.
+    /// With `notes`, each repo's notes come to Graphitree. Notes never stop a repo being served.
     static func serve(_ requests: [Request], workflow: Workflow, playbook: Playbook, outDirectory: URL, notes: NotesMover? = nil, now: Date = .now) throws -> (served: [String], problems: [String: String]) {
         try writeStore(workflow: workflow, playbook: playbook, outDirectory: outDirectory)
         let store = storeURL(outDirectory)
@@ -746,7 +746,7 @@ enum WorkflowServing {
                 try save(book, to: outDirectory)
                 served.append(request.path)
                 var trouble = outcome.problems
-                do { _ = try notes?.startEmpty(request.project) } catch { trouble.append("Its notes stay with Claude: \(error.localizedDescription)") }
+                do { _ = try notes?.moveForServing(request.project) } catch { trouble.append("Its notes stay with Claude: \(error.localizedDescription)") }
                 if !trouble.isEmpty { problems[request.path] = trouble.joined(separator: " ") }
             } catch {
                 // Nothing records it, so links made before it failed don't stay behind.
@@ -934,14 +934,12 @@ enum WorkflowServing {
 
     /// After a starter that follows the workflow is written: keeps its served links out of git,
     /// and records the repo as served, so Workflow lists it and Update and Stop Serving work.
-    /// AGENTS.md is the repo's own, so Stop Serving takes out only the notice. Returns problems.
-    static func recordStarter(_ items: [Seeds.Item], written: Seeds.WriteResult, repo: String, project: String? = nil, purpose: FolderPurpose? = nil, outDirectory: URL, now: Date = .now) -> [String] {
+    /// AGENTS.md is the repo's own, so Stop Serving takes out only the notice. With `notes`, the
+    /// repo's notes come to Graphitree, as when it's served. Returns problems.
+    static func recordStarter(_ items: [Seeds.Item], written: Seeds.WriteResult, repo: String, project: String? = nil, purpose: FolderPurpose? = nil, outDirectory: URL, notes: NotesMover? = nil, now: Date = .now) -> [String] {
         let linked = Set(written.linked)
         let links = items.filter { $0.isServed && linked.contains($0.path) }.map(\.path)
-        let hasNotice = written.written.contains(Seeds.agentsFile) && items.contains { item in
-            guard item.path == Seeds.agentsFile, case .file(let text) = item.kind else { return false }
-            return text.contains(noticeText)
-        }
+        let hasNotice = written.written.contains(Seeds.agentsFile) && items.contains(where: holdsNotice)
         guard !links.isEmpty || hasNotice else { return [] }
         var problems: [String] = []
         var record = Repo(servedAt: now, links: links, notice: hasNotice ? Seeds.agentsFile : nil, project: project, skillPurpose: purpose?.id)
@@ -953,8 +951,25 @@ enum WorkflowServing {
         }
         var book = load(from: outDirectory)
         book.repos[standard(repo)] = record
-        do { try save(book, to: outDirectory) } catch { problems.append("Couldn't record the repo as served: \(error.localizedDescription)") }
+        do {
+            try save(book, to: outDirectory)
+        } catch {
+            return problems + ["Couldn't record the repo as served: \(error.localizedDescription)"]
+        }
+        if let project {
+            do { _ = try notes?.moveForServing(project) } catch { problems.append("Its notes stay with Claude: \(error.localizedDescription)") }
+        }
         return problems
+    }
+
+    /// Whether writing a starter serves its repo, so that its preview can say what that does.
+    static func servesStarter(_ items: [Seeds.Item]) -> Bool {
+        items.contains { !$0.isTaken && ($0.isServed || holdsNotice($0)) }
+    }
+
+    private static func holdsNotice(_ item: Seeds.Item) -> Bool {
+        guard item.path == Seeds.agentsFile, case .file(let text) = item.kind else { return false }
+        return text.contains(noticeText)
     }
 
     // MARK: Health

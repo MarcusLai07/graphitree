@@ -236,7 +236,7 @@ private func restoredDecisionChecks(_ base: URL) throws {
         try DataFolder.mark(mac.out)
         try FileManager.default.removeItem(at: mac.out.appendingPathComponent(FolderFile.fileName))
         if let labels { try FolderFile.save(labels, to: mac.out) }
-        let added = try BackupRestore.add([fromOld], to: mac.out, now: .now)
+        let added = try BackupRestore.add([fromOld], to: mac.out, now: .now, mover: madeUpMover)
         return (LeftOut.load(from: mac.out).lines, added)
     }
     expectEqual(try restored("old-into-empty").leftOut, [LeftOut.whole("work/till")], "what Arrange left out is on the list, where it can be put back")
@@ -304,7 +304,7 @@ private func restoreChecks(_ base: URL) throws {
         return mac
     }
     let empty = try anotherMac("empty")
-    let first = try BackupRestore.add(fetched, to: empty.out, now: .now)
+    let first = try BackupRestore.add(fetched, to: empty.out, now: .now, mover: madeUpMover)
     expectEqual([first.rules, first.leftOut], [10, 4], "every decision in both is added once, also the ones both have")
     expectEqual([first.labels, first.graphs], [.taken, .taken], "with no labels or graphs of its own, the folder takes the backups'")
     let map = FolderFile.load(from: empty.out)
@@ -319,7 +319,7 @@ private func restoreChecks(_ base: URL) throws {
     expectEqual(log.entries.first?.at, ISO8601DateFormatter().string(from: anOldDate), "and keeps the day you made it")
 
     let after = everything(in: empty.out)
-    let second = try BackupRestore.add(fetched, to: empty.out, now: .now)
+    let second = try BackupRestore.add(fetched, to: empty.out, now: .now, mover: madeUpMover)
     expectEqual([second.rules, second.leftOut], [0, 0], "doing it twice adds nothing the second time")
     check(everything(in: empty.out) == after, "and changes nothing")
     expectEqual(second.summary.first, "Everything in it was here already.", "which is what it says")
@@ -328,12 +328,12 @@ private func restoreChecks(_ base: URL) throws {
 
     var withPlaybook = BackupRestore.Decisions()
     withPlaybook.playbook = Playbook(libraries: [PlaybookLibrary(name: "Vaul")])
-    let gotPlaybook = try BackupRestore.add([withPlaybook], to: empty.out, now: .now)
+    let gotPlaybook = try BackupRestore.add([withPlaybook], to: empty.out, now: .now, mover: madeUpMover)
     expectEqual(PlaybookFile.load(from: empty.out).libraries.map(\.name), ["Vaul"], "an old backup's Playbook comes back where there's none")
     check(manager.fileExists(atPath: empty.out.appendingPathComponent(PlaybookFile.markdownName).path), "with the file AI tools read")
     expectEqual(gotPlaybook.summary, ["Your Playbook: taken from the backup."], "and the result says so")
     withPlaybook.playbook = Playbook(libraries: [PlaybookLibrary(name: "sonner")])
-    let keptPlaybook = try BackupRestore.add([withPlaybook], to: empty.out, now: .now)
+    let keptPlaybook = try BackupRestore.add([withPlaybook], to: empty.out, now: .now, mover: madeUpMover)
     expectEqual(PlaybookFile.load(from: empty.out).libraries.map(\.name), ["Vaul"], "yours is never written over")
     expectEqual(keptPlaybook.summary.last, "Your Playbook: yours stays as it was. The backup's isn't restored.", "and that's said too")
 
@@ -350,7 +350,7 @@ private func restoreChecks(_ base: URL) throws {
         .rejectLink(source: "home/notes|src/b.ts|function|b", target: "home/notes|src/a.ts|function|a", relation: "calls", note: ""),
     ], at: anOldDate))
     let mine = everything(in: used.out), ownText = try String(contentsOf: own.url, encoding: .utf8)
-    let added = try BackupRestore.add(fetched, to: used.out, now: .now)
+    let added = try BackupRestore.add(fetched, to: used.out, now: .now, mover: madeUpMover)
     expectEqual([added.rules, added.leftOut], [8, 3], "only what isn't there yet is added")
     let newText = try String(contentsOf: own.url, encoding: .utf8)
     check(newText.hasPrefix(ownText), "your own decisions stay to the byte")
@@ -367,7 +367,7 @@ private func restoreChecks(_ base: URL) throws {
     // MARK: Only one of several graphs
 
     let alone = try anotherMac("alone")
-    let onlyHome = try BackupRestore.add([fetched[1]], to: alone.out, now: .now)
+    let onlyHome = try BackupRestore.add([fetched[1]], to: alone.out, now: .now, mover: madeUpMover)
     let here = BackupJob.arrangement(outDirectory: alone.out)
     expectEqual(here.graph(ofProject: "home/notes")?.id, "h", "a graph that's restored by itself has its projects")
     expectEqual(here.graph(ofProject: "work/shop")?.name, BackupRestore.restName, "and what it doesn't cover is in a graph of its own")
@@ -383,8 +383,8 @@ private func restoreChecks(_ base: URL) throws {
     let untouched = try anotherMac("untouched")
     try abWrite("{", untouched.out.appendingPathComponent(LeftOut.fileName))
     let state = everything(in: untouched.out)
-    check(problem { try BackupRestore.add(fetched, to: untouched.out, now: .now) }?.contains(LeftOut.fileName) == true, "a list that can't be read stops the restore")
+    check(problem { try BackupRestore.add(fetched, to: untouched.out, now: .now, mover: madeUpMover) }?.contains(LeftOut.fileName) == true, "a list that can't be read stops the restore")
     check(everything(in: untouched.out) == state, "before anything is added")
     try manager.removeItem(at: untouched.out.appendingPathComponent(DataFolder.markerName))
-    check(problem { try BackupRestore.add(fetched, to: untouched.out, now: .now) }?.contains("haven't moved") == true, "nor is anything added to a folder that hasn't moved")
+    check(problem { try BackupRestore.add(fetched, to: untouched.out, now: .now, mover: madeUpMover) }?.contains("haven't moved") == true, "nor is anything added to a folder that hasn't moved")
 }

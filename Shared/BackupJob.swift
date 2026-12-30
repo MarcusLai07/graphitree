@@ -54,6 +54,7 @@ struct QuietBackups {
         if (GraphPlans.load(from: folder) ?? []).contains(where: { !$0.backup.notesFrom.isEmpty }) {
             let notes = NotesPlaces.folder(in: folder)
             files += [notes] + ((FileManager.default.enumerator(at: notes, includingPropertiesForKeys: nil)?.allObjects ?? []) as? [URL] ?? [])
+            files += [OwnRules.folder(folder), OwnRules.url(folder)]
         }
         return files.compactMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date }.max() ?? .distantPast
     }
@@ -351,6 +352,8 @@ enum BackupRestore {
         var playbook: Playbook?
         /// By project, where the owner ticked them for the backup.
         var notes: [NotesBackup.Saved] = []
+        /// Your own rules, where the general notes' tick took them along.
+        var ownRules: Data?
         /// Whether the folder it's from had more graphs than this one.
         var isOneOfSeveral = false
         /// What can't come back, in words.
@@ -381,6 +384,9 @@ enum BackupRestore {
         let notes = NotesBackup.saved(in: folder)
         found.notes = notes.notes
         found.lost += notes.lost
+        let rules = NotesBackup.savedRules(in: folder)
+        found.ownRules = rules.rules
+        found.lost += rules.lost
         found.isOneOfSeveral = read(BackupContents.readmeName) { try String(contentsOf: $0, encoding: .utf8) }?.contains(BackupContents.severalMark) == true
 
         guard let log = read(BackupContents.rulesName, { try CurationLog(url: $0) }) else { return found }
@@ -439,6 +445,9 @@ enum BackupRestore {
         var labels = Setting.none
         var graphs = Setting.none
         var playbook = Setting.none
+        var ownRules = Setting.none
+        /// Whether Claude is told of the restored rules only once the owner presses Move.
+        var rulesWait = false
         /// Whether some folders can be in no restored graph.
         var hasRest = false
         var lost: [String] = []
@@ -450,13 +459,14 @@ enum BackupRestore {
             let counts = [(rules, "cleanup decision"), (leftOut, "left-out path"), (notes, "note")].filter { $0.0 > 0 }.map { counted($0.0, $0.1) }
             if !counts.isEmpty {
                 lines.append("Added \(counts.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))).")
-            } else if labels != .taken, graphs != .taken, playbook != .taken {
+            } else if labels != .taken, graphs != .taken, playbook != .taken, ownRules != .taken {
                 lines.append(lost.isEmpty ? "Everything in it was here already." : "Nothing was added.")
             }
             for (name, setting) in [("Folder labels", labels), ("Separate graphs", graphs)] where setting != .none {
                 lines.append("\(name): \(setting == .taken ? "taken from the backup" : "yours stay as they were").")
             }
             if playbook != .none { lines.append("Your Playbook: \(playbook == .taken ? "taken from the backup." : "yours stays as it was. The backup's isn't restored.")") }
+            if ownRules != .none { lines.append("Your own rules: \(ownRules == .taken ? "taken from the backup.\(rulesWait ? " Claude reads them once you press Move on the Notes page." : "")" : "yours stay as they were.")") }
             if waiting > 0 { lines.append("The notes on \(counted(waiting, "repo")) that \(waiting == 1 ? "isn't" : "aren't") on this Mac wait in Notes. Claude reads them once the repo is where it was.") }
             if hasRest { lines.append("Folders that aren't in the backup go in a graph called \(restName), which isn't backed up.") }
             return lines
@@ -469,7 +479,7 @@ enum BackupRestore {
 
     /// Adds what backups have to the folder in use. Nothing that's there is replaced or taken away,
     /// and what's there already isn't added again. `mover` puts the notes back.
-    static func add(_ backups: [Decisions], to folder: URL, now: Date, mover: (URL) -> NotesMover = { .live($0) }) throws -> Added {
+    static func add(_ backups: [Decisions], to folder: URL, now: Date, mover: (URL) -> NotesMover) throws -> Added {
         guard !backups.isEmpty else { throw PlaybookError(message: "Pick at least one backup to restore.") }
         guard DataFolder.isOne(folder) else { throw PlaybookError(message: "\(BackupContents.notMoved(folder)) Move them first, then restore.") }
         func isMissing(_ name: String) -> Bool { !FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) }
@@ -509,6 +519,19 @@ enum BackupRestore {
         _ = try LeftOut.change(in: source, adding: lines)
         added.leftOut = lines.count
 
+        // Only into Graphitree's folder: Claude's file is changed by a press on the Notes page, not here.
+        let theirs = unique(backups.compactMap(\.ownRules))
+        if let rules = theirs.first {
+            do {
+                added.ownRules = try mover(folder).restoreOwnRules(rules) ? .taken : .kept
+                switch try? OwnRules.state(data: folder, home: mover(folder).home) {
+                case .notTold, .leadsNowhere: added.rulesWait = true
+                default: break
+                }
+                if added.ownRules == .taken, theirs.count > 1 { added.lost.append("Your own rules: another backup has different ones, which stay in it") }
+            } catch { added.lost.append("Your own rules: \(error.localizedDescription)") }
+        }
+
         // After the labels, which say what a project is. It stops nothing else when they can't come.
         if backups.contains(where: { !$0.notes.isEmpty }) {
             do {
@@ -517,7 +540,7 @@ enum BackupRestore {
                 (added.notes, added.waiting) = (notes.added, notes.waiting)
                 added.lost += notes.problems
             } catch { added.lost.append("The notes: \(error.localizedDescription)") }
-        } else if added.graphs == .taken, !NotesPlaces.isThere(in: folder), backups.allSatisfy(\.lost.isEmpty) {
+        } else if added.graphs == .taken || added.ownRules == .taken, !NotesPlaces.isThere(in: folder), backups.allSatisfy(\.lost.isEmpty) {
             // With a tick and no notes there were none, so the next backup misses nothing.
             try NotesPlaces().save(to: folder)
         }

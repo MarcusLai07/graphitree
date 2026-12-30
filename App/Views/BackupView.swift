@@ -232,11 +232,11 @@ struct BackupView: View {
                     Toggle(isOn: Binding(get: { graph.backup.notesFrom.contains(row.id) }, set: { setNotes([row.id], $0, graph: graph) })) {
                         HStack(spacing: 4) {
                             Text(row.title).font(.caption)
-                            Text("\(row.count)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(row.words).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                     .toggleStyle(.checkbox)
-                    .accessibilityLabel("Include \(counted(row.count, "note")) from \(row.title)")
+                    .accessibilityLabel(row.spoken)
                 }
             }
         }

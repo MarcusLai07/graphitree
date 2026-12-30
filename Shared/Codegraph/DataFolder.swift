@@ -25,6 +25,7 @@ enum DataFolder {
         ("What new repos were given", [Seeds.recordName, Seeds.copiesFolder]),
         ("Folders you moved", [FolderMoves.fileName]),
         ("Notes your AI tools keep", [NotesPlaces.folderName]),
+        ("Your own rules", [OwnRules.folderName]),
         ("The guide AI tools read", [AgentGuide.fileName]),
     ]
     static let ownFiles = contents.flatMap(\.files)

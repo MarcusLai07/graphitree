@@ -142,6 +142,170 @@ func notesBackupChecks() throws {
     try notesRestoreChecks()
     try notesRoundTripChecks()
     try notesBackupRandomChecks()
+    try rulesBackupChecks()
+    try rulesRestoreChecks()
+}
+
+/// Your own rules go where the general notes go, by the same tick.
+private func rulesBackupChecks() throws {
+    let kept = try KeptNotes(), made = kept.made, mine = "# Mine\n\nKeep reports short.\n"
+    let me = OwnRules.url(made.data)
+    func set(_ ticks: [String: [String]]) throws {
+        try GraphPlans.save([("h", "Home", ["home"]), ("w", "Work", ["work", "jobs"])].map { id, name, folders in
+            GraphPlan(id: id, name: name, areaIDs: folders, backup: BackupPlan(destination: .local, notesFrom: ticks[id] ?? []), isHome: id == "h")
+        }, to: made.data)
+    }
+    func bundle(_ graph: String) throws -> BackupBundle {
+        try BackupContents.build(graphID: graph, arrangement: BackupJob.arrangement(outDirectory: made.data), outDirectory: made.data)
+    }
+    func notes(_ graph: String) throws -> [String] { try bundle(graph).files.keys.filter { $0.hasPrefix("notes/") || $0.hasPrefix("rules/") }.sorted() }
+
+    try made.write(mine, to: me)
+    try made.write("{}", to: OwnRules.record(made.data))
+    try set([:])
+    try check(notes("h").isEmpty && notes("w").isEmpty, "rules backup: with no tick, no file")
+    try set(["h": [NotesBackup.general], "w": ["work"]])
+    try check(notes("h").contains("rules/me.md"), "rules backup: with the general notes' tick")
+    try check(!notes("w").contains("rules/me.md"), "rules backup: and in no other backup")
+    try check(!notes("h").contains("rules/moved.json"), "rules backup: what's about this Mac's file stays")
+    let held = try bundle("h")
+    check(held.files["rules/me.md"] == Data(mine.utf8) && text(held, "README.md").contains("`rules/me.md`"), "rules backup: word for word, and the README says so")
+    check(held.items.contains { $0.isSaved && $0.title == "Your own rules" } && held.items.contains { $0.title == "Notes" && $0.detail.contains("1 note") }, "rules backup: the page lists them apart from the notes")
+    try check(bundle("w").items.contains { !$0.isSaved && $0.title == "Your own rules" && $0.why.contains("General") }, "rules backup: and where they aren't ticked, that they stay")
+
+    func others(_ files: [String: Data], top: Bool = false) -> [String] {
+        let names = top ? Array(Set(files.keys.map { String($0.split(separator: "/")[0]) })) : Array(files.keys)
+        return BackupContents.others(names.sorted()) { files[$0].map { String(decoding: $0, as: UTF8.self) } }
+    }
+    expectEqual(others(held.files), [], "rules backup: rules/me.md isn't taken for someone else's file")
+    expectEqual(others(held.files, top: true), [], "rules backup: nor when only the names at the top are known")
+    var added = held.files
+    added["rules/other.md"] = Data("Theirs".utf8)
+    expectEqual(others(added), ["rules/other.md"], "rules backup: and rules/other.md is")
+    try set([:])
+    var theirs = try bundle("h").files
+    theirs["rules/me.md"] = Data("Theirs".utf8)
+    expectEqual(others(theirs), ["rules/me.md"], "rules backup: as is one in a backup that never had yours")
+
+    try set(["h": [NotesBackup.general]])
+    let before = try bundle("h").fingerprint
+    try made.write(mine + "And plain.\n", to: me)
+    try check(bundle("h").fingerprint != before, "rules backup: changed rules make a backup due")
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_900_000_000)], ofItemAtPath: me.path)
+    expectEqual(QuietBackups.lastSaved(in: made.data), Date(timeIntervalSince1970: 1_900_000_000), "rules backup: and the quiet look sees it")
+
+    let key = "sk-" + "ant-api03-" + String(repeating: "aB3", count: 14)
+    try made.write("Use \(key).", to: me)
+    let careful = try bundle("h")
+    check(careful.files["rules/me.md"] == nil && careful.notesLeftOut.contains { $0.hasPrefix("rules/me.md") && $0.contains("key or password") } && !careful.notesLeftOut.joined().contains(key), "rules backup: with a key in them they stay, and are named: \(careful.notesLeftOut)")
+    try made.write("The same as work/shop has.", to: me)
+    try check(bundle("h").files["rules/me.md"] == nil && bundle("h").notesLeftOut.contains { $0.hasPrefix("rules/me.md") && $0.contains("another graph") }, "rules backup: and when they name another graph's project")
+    try FileManager.default.removeItem(at: me)
+    try FileManager.default.createSymbolicLink(at: me, withDestinationURL: kept.folder("work/shop").appendingPathComponent("rounding.md"))
+    try check(bundle("h").files["rules/me.md"] == nil && bundle("h").notesLeftOut.contains { $0.hasPrefix("rules/me.md") }, "rules backup: and when they're a link")
+
+    // A folder of rules without them isn't having none: a backup made now would go over the good one.
+    try FileManager.default.removeItem(at: me)
+    check((try? bundle("h")) == nil && (try? bundle("w")) != nil, "rules backup: ones that went missing stop the backup they were in")
+    try made.write(mine, to: me)
+
+    // Another file beside them doesn't go along, and that's said.
+    let extra = OwnRules.folder(made.data).appendingPathComponent("extra.md")
+    try made.write("Extra.", to: extra)
+    let withExtra = try bundle("h")
+    check(withExtra.files["rules/extra.md"] == nil && withExtra.notesLeftOut.contains { $0.contains("rules/extra.md") }, "rules backup: another file there is named as left out: \(withExtra.notesLeftOut)")
+    try FileManager.default.removeItem(at: extra)
+
+    // The tick says that your rules go along.
+    try FileManager.default.removeItem(at: me)
+    try made.write(mine, to: me)
+    func rows() -> [String] {
+        let owners = DecisionOwners(arrangement: BackupJob.arrangement(outDirectory: made.data), map: FolderFile.load(from: made.data), plans: GraphPlans.load(from: made.data))
+        return NotesBackup.folders(for: GraphPlans.load(from: made.data)![0], owners: owners, data: made.data).map { "\($0.title): \($0.words), \($0.spoken)" }
+    }
+    expectEqual(rows().last, "General: 1 and your own rules, Include 1 note from General and your own rules", "rules backup: the tick says that they go along")
+
+    // With rules and no general notes, the row is there all the same.
+    try FileManager.default.removeItem(at: me)
+    try FileManager.default.removeItem(at: kept.folder(""))
+    var record = NotesPlaces.load(from: made.data)
+    record.places["general"] = nil
+    try record.save(to: made.data)
+    try set([:])
+    expectEqual(rows(), ["home: 2, Include 2 notes from home"], "rules backup: with neither, there's no general row")
+    try made.write(mine, to: me)
+    expectEqual(rows(), ["home: 2, Include 2 notes from home", "General: your own rules, Include your own rules"], "rules backup: with rules, there is, and it says so")
+    try set(["h": [NotesBackup.general]])
+    try check(notes("h") == ["rules/me.md"], "rules backup: and its tick works with no general notes")
+
+    // Never any notes here: Move says so, and the rules back up by themselves.
+    let bare = try MadeUpNotes()
+    try bare.write(mine, to: URL(fileURLWithPath: bare.home + "/.claude/CLAUDE.md"))
+    let mover = NotesMover(data: bare.data, root: bare.root, home: bare.home, copies: bare.copies, locks: bare.base.appendingPathComponent("locks"), trash: { try FileManager.default.removeItem(at: $0) }, now: { .now })
+    try mover.moveOwnRules()
+    try GraphPlans.save([GraphPlan(id: "one", name: "One", areaIDs: [], backup: BackupPlan(destination: .local, notesFrom: [NotesBackup.general]), isHome: true)], to: bare.data)
+    let alone = try BackupContents.build(graphID: "one", arrangement: BackupJob.arrangement(outDirectory: bare.data), outDirectory: bare.data)
+    check(alone.files["rules/me.md"] == Data(mine.utf8) && !alone.files.keys.contains { $0.hasPrefix("notes/") }, "rules backup: with no notes at all, they go by themselves")
+}
+
+private func rulesRestoreChecks() throws {
+    let from = try KeptNotes(), mine = "# Mine\n\nKeep reports short.\n"
+    try from.made.write(mine, to: OwnRules.url(from.made.data))
+    try GraphPlans.save([GraphPlan(id: "h", name: "Home", areaIDs: ["home"], backup: BackupPlan(destination: .local, notesFrom: [NotesBackup.general]), isHome: true), GraphPlan(id: "w", name: "Work", areaIDs: ["work", "jobs"])], to: from.made.data)
+    let bundle = try BackupContents.build(graphID: "h", arrangement: BackupJob.arrangement(outDirectory: from.made.data), outDirectory: from.made.data)
+    func fetched(_ files: [String: Data]) throws -> BackupRestore.Decisions {
+        let folder = from.made.base.appendingPathComponent("fetched-\(UUID().uuidString)", isDirectory: true)
+        for (file, data) in files { try from.made.write(String(decoding: data, as: UTF8.self), to: folder.appendingPathComponent(file)) }
+        return try BackupRestore.decisions(from: folder, index: { throw PlaybookError(message: "Only an old backup needs it.") }())
+    }
+    let mac = try MadeUpNotes(), claude = URL(fileURLWithPath: mac.home + "/.claude/CLAUDE.md")
+    try mac.write("Already here.\n", to: claude)
+    let mover = NotesMover(data: mac.data, root: mac.root, home: mac.home, copies: mac.copies, locks: mac.base.appendingPathComponent("locks"), trash: { try FileManager.default.removeItem(at: $0) }, now: { .now })
+    func restore(_ found: BackupRestore.Decisions) throws -> BackupRestore.Added { try BackupRestore.add([found], to: mac.data, now: .now, mover: { _ in mover }) }
+
+    let found = try fetched(bundle.files)
+    expectEqual(found.ownRules, Data(mine.utf8), "rules restore: the backup has them")
+    let first = try restore(found)
+    check(first.ownRules == .taken && mac.text(OwnRules.url(mac.data)) == mine, "rules restore: where there are none, they come back")
+    expectEqual(mac.text(claude), "Already here.\n", "rules restore: and CLAUDE.md is untouched")
+    expectEqual(try OwnRules.state(data: mac.data, home: mac.home), .notTold(beside: 1), "rules restore: so Claude isn't told yet")
+    check(first.summary.contains { $0.contains("Your own rules: taken from the backup") && $0.contains("Notes page") }, "rules restore: and it says so: \(first.summary)")
+
+    // Where the line is there already, as on a Mac that lost only this file, there's nothing to press.
+    try FileManager.default.removeItem(at: OwnRules.url(mac.data))
+    try mac.write(OwnRules.pointer(to: mac.data) + "\n", to: claude)
+    expectEqual(try restore(found).summary.filter { $0.hasPrefix("Your own rules") }, ["Your own rules: taken from the backup."], "rules restore: with the line there, Claude reads them at once")
+
+    try mac.write("Changed here.\n", to: OwnRules.url(mac.data))
+    let second = try restore(found)
+    check(second.ownRules == .kept && mac.text(OwnRules.url(mac.data)) == "Changed here.\n", "rules restore: where there are some, yours stay")
+    check(second.summary.contains("Your own rules: yours stay as they were."), "rules restore: and it says so: \(second.summary)")
+
+    let older = try fetched(bundle.files.filter { !$0.key.hasPrefix("rules/") })
+    check(older.ownRules == nil && older.lost.isEmpty, "rules restore: a backup without them restores as it did")
+    expectEqual(try restore(older).ownRules, BackupRestore.Added.Setting.none, "rules restore: and says nothing about them")
+
+    // Two backups with different rules: one comes, and the other is named.
+    let both = try MadeUpNotes()
+    var changed = bundle.files
+    changed["rules/me.md"] = Data("# Mine\n\nFrom May.\n".utf8)
+    let two = try BackupRestore.add([found, fetched(changed)], to: both.data, now: .now, mover: madeUpMover)
+    check(both.text(OwnRules.url(both.data)) == mine && two.lost.contains { $0.hasPrefix("Your own rules: ") && $0.contains("another backup") }, "rules restore: with two that differ, it says that only the first came: \(two.lost)")
+    let same = try MadeUpNotes()
+    let once = try BackupRestore.add([found, found], to: same.data, now: .now, mover: madeUpMover).lost
+    expectEqual(once, [], "rules restore: and nothing when they're the same")
+
+    // Rules and no notes: the next backup has to know that there are none.
+    let bare = try MadeUpNotes()
+    _ = try BackupRestore.add([fetched(bundle.files.filter { !$0.key.hasPrefix("notes/") })], to: bare.data, now: .now, mover: madeUpMover)
+    check(bare.text(OwnRules.url(bare.data)) == mine && NotesPlaces.isThere(in: bare.data), "rules restore: a backup of rules alone leaves a folder that can be backed up")
+
+    let damaged = try fetched(bundle.files.merging(["rules/me.md": Data()]) { $1 })
+    let folder = from.made.base.appendingPathComponent("bad", isDirectory: true)
+    try from.made.write("x", to: folder.appendingPathComponent("rules/me.md"))
+    try Data([0xff, 0xfe]).write(to: folder.appendingPathComponent("rules/me.md"))
+    let bad = try BackupRestore.decisions(from: folder, index: { throw PlaybookError(message: "Only an old backup needs it.") }())
+    check(bad.ownRules == nil && bad.lost.contains { $0.contains("rules/me.md") } && damaged.lost.isEmpty, "rules restore: a file that isn't text is named: \(bad.lost)")
 }
 
 /// A repo with a backup's own notes can be written to again. Someone else's `notes/` can't.

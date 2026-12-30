@@ -354,23 +354,29 @@ private func notesFollowChecks() throws {
     try made.keep(["deploy.md": "On Fridays."], for: shop)
     try made.keep(["menu.md": "Lunch."], for: menu)
     let before = made.contents(made.claude(shop))
+    try seeAll(made, shop)
 
-    // An empty place, for a repo Claude has nothing about.
-    func start(_ project: String) throws -> Bool { try move.mover.startEmpty(project) }
-    let tooSoon = try start("work/till")
-    check(!tooSoon && NotesSetting.notesFolder(in: till) == nil, "start: not before any notes are kept here")
-    _ = try move.mover.move(move.from(shop), to: "work/shop")
-    let again = try start("work/shop"), theirs = try start("work/menu")
-    check(!again && !theirs && NotesSetting.notesFolder(in: menu) == nil, "start: nor where notes are, with Graphitree or with Claude")
-    let started = try start("work/till")
-    check(started && NotesSetting.notesFolder(in: till) == move.kept("till").path, "start: a repo without any gets a place")
-    try move.later("Cash only.", made.claude(till).appendingPathComponent("cash.md"))
-    expectEqual(move.mover.bringLateNotes().brought, 1, "start: what a session that was running saves is brought over")
-
-    // Serving is what starts one. Following the workflow on its own never does.
+    // Serving is what brings notes. Following the workflow on its own never does.
     func serve(_ project: String, _ mover: NotesMover?) throws -> [String: String] {
         try WorkflowServing.serve([.init(path: made.root + "/" + project, project: project)], workflow: .standard, playbook: Playbook(), outDirectory: made.data, notes: mover).problems
     }
+    // The first project ever served has nothing with Claude, and still gets a place.
+    expectEqual(try serve("work/till", move.mover), [:], "serve: the first project, without notes")
+    expectEqual(NotesSetting.notesFolder(in: till), move.kept("till").path, "serve: gets a place")
+    try move.later("Cash only.", made.claude(till).appendingPathComponent("cash.md"))
+    expectEqual(move.mover.bringLateNotes().brought, 1, "serve: what a session that was running saves is brought over")
+
+    expectEqual(try serve("work/shop", move.mover), [:], "serve: a project with notes")
+    expectEqual(NotesSetting.notesFolder(in: shop), move.kept("shop").path, "serve: they're in Graphitree now")
+    expectEqual(made.contents(move.kept("shop")), before, "serve: word for word")
+    expectEqual(made.contents(made.claude(shop)), before, "serve: and Claude's own copies stay")
+    expectEqual(try move.mover.moveForServing("work/shop"), 0, "serve: a second time changes nothing")
+    try move.later("Cash only.", made.claude(shop).appendingPathComponent("cash.md"))
+    expectEqual(move.mover.bringLateNotes().brought, 1, "serve: what a session that was open saves comes over")
+    let shopNotes = made.contents(move.kept("shop"))
+    expectEqual(try move.mover.moveForServing("work/menu"), 1, "serve: it says how many notes moved")
+    check(NotesSetting.notesFolder(in: menu) != nil, "serve: with the line")
+
     expectEqual(try serve("work/stock", move.mover), [:], "serve: with notes")
     expectEqual(NotesSetting.notesFolder(in: made.root + "/work/stock"), move.kept("stock").path, "serve: starts a place for the repo's")
     expectEqual(try serve("work/rota", nil), [:], "serve: without")
@@ -379,6 +385,8 @@ private func notesFollowChecks() throws {
     try made.write("{ not settings", to: settings(made.root + "/personal/kiln"))
     let refused = try serve("personal/kiln", move.mover)
     check(refused.values.first?.contains("settings.local.json") == true && WorkflowServing.load(from: made.data).repos[made.root + "/personal/kiln"] != nil, "serve: a repo whose settings can't be read is served, and says why its notes aren't here")
+    try notesServingChecks()
+    try notesServedWhoseChecks()
 
     // Moved in Graphitree, and back.
     let moved = try FolderMoves.perform(MoveRequest(item: "work/shop", newParent: "personal"), root: made.root, outDirectory: made.data, arrangement: nil)
@@ -388,7 +396,7 @@ private func notesFollowChecks() throws {
     _ = try FolderMoves.undoLast(root: made.root, log: made.data)
     expectEqual(move.places["shop"]?.project, "work/shop", "moved: undoing takes it back")
     _ = try FolderMoves.perform(.rename("work", to: "jobs"), root: made.root, outDirectory: made.data, arrangement: nil)
-    expectEqual(move.places.values.map(\.project).sorted(), ["jobs/shop", "jobs/stock", "jobs/till"], "moved: a main folder takes all of its repos' along")
+    expectEqual(move.places.values.map(\.project).sorted(), ["jobs/menu", "jobs/shop", "jobs/stock", "jobs/till"], "moved: a main folder takes all of its repos' along")
 
     // Moved in Finder, which tells nobody. A copy isn't a move.
     try FolderFile.save(FolderMap(folders: [FolderLabel(path: "jobs", purpose: .work, holdsProjects: true), FolderLabel(path: "personal", purpose: .personal, holdsProjects: true)]), to: made.data)
@@ -425,12 +433,153 @@ private func notesFollowChecks() throws {
 
     // Uninstalling.
     expectEqual(move.mover.putBackAll(), [], "put back: all of it")
-    check(move.places.isEmpty && ["jobs/shop", "personal/stock", "personal/register", "personal/shop-copy"].allSatisfy { NotesSetting.notesFolder(in: made.root + "/" + $0) == nil }, "put back: no project's settings lead here any more")
+    check(move.places.isEmpty && ["jobs/shop", "jobs/menu", "personal/stock", "personal/register", "personal/shop-copy"].allSatisfy { NotesSetting.notesFolder(in: made.root + "/" + $0) == nil }, "put back: no project's settings lead here any more")
     func now(_ project: String) -> URL { made.claude(FolderMoves.realPath(made.root + "/" + project)) }
-    expectEqual(made.contents(now("jobs/shop")), before, "put back: with Claude, where it looks for them now")
+    expectEqual(made.contents(now("jobs/shop")), shopNotes, "put back: with Claude, where it looks for them now")
     check(made.text(now("personal/register").appendingPathComponent("cash.md")) == "Cash only.", "put back: for each repo")
     try made.write("{", to: NotesPlaces.url(made.data))
     expectEqual(move.mover.putBackAll().count, 1, "put back: a record that can't be read is said")
+}
+
+/// What serving takes, what it leaves with Claude, a starter that serves, and stopping.
+private func notesServingChecks() throws {
+    let move = try MadeUpMove(), made = move.made, manager = FileManager.default
+    try FolderFile.save(FolderMap(folders: [FolderLabel(path: "work", purpose: .work, holdsProjects: true), FolderLabel(path: "personal", purpose: .personal, holdsProjects: true)]), to: made.data)
+    for project in ["work/shop", "work/till", "work/menu", "work/rota", "work/stock", "personal/kiln"] { try made.project(project) }
+    func at(_ project: String) -> String { made.root + "/" + project }
+    func request(_ project: String) -> WorkflowServing.Request { .init(path: at(project), project: project) }
+    func serve(_ project: String) throws -> [String: String] {
+        try WorkflowServing.serve([request(project)], workflow: .standard, playbook: Playbook(), outDirectory: made.data, notes: move.mover).problems
+    }
+
+    // Settings that can't be read leave Claude's folder alone.
+    try made.keep(["deploy.md": "On Fridays."], for: at("work/shop"))
+    let before = made.contents(made.claude(at("work/shop")))
+    try made.write("{ not settings", to: settings(at("work/shop")))
+    let problem = try serve("work/shop").values.first
+    check(problem?.hasPrefix("Its notes stay with Claude: ") == true, "serve: settings that can't be read are said: \(problem ?? "nothing")")
+    check(move.places.isEmpty && made.contents(made.claude(at("work/shop"))) == before, "serve: and Claude's folder is as it was")
+    try manager.removeItem(at: settings(at("work/shop")))
+
+    // A path that a project has left, with nothing moved yet. What's there stays.
+    try made.keep(["old.md": "From before the move."], for: at("work/till"))
+    let moved = try FolderMoves.perform(MoveRequest(item: "work/till", newParent: "personal"), root: made.root, outDirectory: made.data, arrangement: nil)
+    check(moved.from == "work/till", "serve: the till moves")
+    expectEqual(try serve("personal/till"), [:], "serve: a project whose notes are at a path it left")
+    check(move.places["till"] != nil && ClaudeNotes.files(in: move.kept("till")).isEmpty, "serve: gets a place, without them")
+    check(made.text(made.claude(at("work/till")).appendingPathComponent("old.md"))?.contains("From before the move.") == true, "serve: they stay with Claude")
+
+    // A new repo where one has left can't tell whose they are, so it isn't given a line that would
+    // hide them from Claude.
+    try made.project("work/till")
+    let second = try serve("work/till").values.first
+    check(second?.hasPrefix("Its notes stay with Claude: Some were saved in work/till.") == true, "serve: a path another project has been at is left, and said: \(second ?? "nothing")")
+    check(NotesSetting.notesFolder(in: at("work/till")) == nil && move.places.values.allSatisfy { $0.project != "work/till" }, "serve: no line and no place")
+
+    // A starter that serves moves them too, and one that isn't served doesn't.
+    try made.keep(["menu.md": "Lunch."], for: at("work/menu"))
+    try made.keep(["rota.md": "Mondays."], for: at("work/rota"))
+    let notice = [Seeds.Item(path: Seeds.agentsFile, kind: .file("# Menu\n\n" + WorkflowServing.noticeText + "\n"))]
+    let plain = [Seeds.Item(path: Seeds.agentsFile, kind: .file("# Rota\n"))]
+    check(WorkflowServing.servesStarter(notice) && !WorkflowServing.servesStarter(plain), "starter: which one serves")
+    let written = Seeds.WriteResult(written: [Seeds.agentsFile])
+    expectEqual(WorkflowServing.recordStarter(notice, written: written, repo: at("work/menu"), project: "work/menu", outDirectory: made.data, notes: move.mover), [], "starter: serving it")
+    check(NotesSetting.notesFolder(in: at("work/menu")) == move.kept("menu").path && made.text(move.kept("menu/menu.md"))?.contains("Lunch.") == true, "starter: moves its notes")
+    expectEqual(WorkflowServing.recordStarter(plain, written: written, repo: at("work/rota"), project: "work/rota", outDirectory: made.data, notes: move.mover), [], "starter: a shared one")
+    check(NotesSetting.notesFolder(in: at("work/rota")) == nil && move.places["rota"] == nil, "starter: leaves them where they are")
+
+    // What Repos brings for the ones served already, and stopping.
+    try made.keep(["stock.md": "Count twice."], for: at("work/stock"))
+    let rows = NotesLook.read(move.mover).rows
+    expectEqual(NotesPage.toBring(rows, served: ["work/rota", "work/menu", "work/stock"]).map(\.title), ["work/rota", "work/stock"], "bring: the served ones with notes at Claude, not one whose notes are here")
+    expectEqual(try serve("work/stock"), [:], "stop: a served project with notes")
+    let record = WorkflowServing.load(from: made.data).repos[WorkflowServing.standard(at("work/stock"))]!
+    _ = WorkflowServing.stop(record, repo: at("work/stock"))
+    check(NotesSetting.notesFolder(in: at("work/stock")) == move.kept("stock").path && made.text(move.kept("stock/stock.md"))?.contains("Count twice.") == true, "stop: the notes and the line stay")
+    try move.mover.putBack("stock")
+    check(NotesSetting.notesFolder(in: at("work/stock")) == nil && made.text(made.claude(at("work/stock")).appendingPathComponent("stock.md"))?.contains("Count twice.") == true, "stop: Put Back returns them")
+}
+
+/// What serving must not take: a worktree's notes are its repo's, two projects can share one of Claude's
+/// folders, and what serving left stays marked. A record that's missing isn't an empty one.
+private func notesServedWhoseChecks() throws {
+    func labels(_ folders: String...) -> FolderMap { FolderMap(folders: folders.map { FolderLabel(path: $0, purpose: .work, holdsProjects: true) }) }
+    func words(_ look: NotesLook, _ project: String) -> NotesWhenServed { NotesPage.whenServed(look, project: project) }
+
+    // A worktree beside its repo is on the Serve sheet too, and can be served first.
+    let trees = try MadeUpMove(), root = trees.made.root
+    try FolderFile.save(labels("work"), to: trees.made.data)
+    let shop = try trees.made.project("work/shop")
+    try trees.made.write("x", to: URL(fileURLWithPath: shop + "/a.txt"))
+    try trees.made.git(shop, "add", "-A")
+    try trees.made.git(shop, "commit", "-q", "-m", "first")
+    try trees.made.git(shop, "worktree", "add", "-q", root + "/work/shop-fix")
+    try trees.made.keep(["deploy.md": "On Fridays."], for: shop)
+    try trees.made.keep(["fix.md": "From the worktree."], for: root + "/work/shop-fix")
+    var look = NotesLook.read(trees.mover, isForServing: true)
+    expectEqual([words(look, "work/shop"), words(look, "work/shop-fix")], [.moves(2), .here], "whose: a worktree's notes are its repo's, and the sheet says nothing for it")
+    expectEqual(try trees.mover.moveForServing("work/shop-fix"), 0, "whose: serving the worktree first takes none")
+    check(trees.places.isEmpty && NotesSetting.notesFolder(in: root + "/work/shop-fix") == nil, "whose: and gives it no place of its own")
+    expectEqual(try trees.mover.moveForServing("work/shop"), 2, "whose: then its repo gets both, as the sheet said")
+
+    // Claude calls `work/shop-docs` and `work-shop/docs` the same.
+    let twins = try MadeUpMove(), made = twins.made
+    try FolderFile.save(labels("work", "work-shop"), to: made.data)
+    let one = try made.project("work/shop-docs"), two = try made.project("work-shop/docs")
+    expectEqual(ClaudeNotes.folderName(for: one), ClaudeNotes.folderName(for: two), "whose: two projects that share one of Claude's folders")
+    try made.keep(["secret.md": "The other client's."], for: two)
+    let before = made.contents(made.claude(two))
+    look = NotesLook.read(twins.mover, isForServing: true)
+    for project in ["work/shop-docs", "work-shop/docs"] {
+        guard case .stays(let why) = words(look, project) else { check(false, "whose: the sheet says that \(project)'s stay"); continue }
+        check(why.contains("work/shop-docs") && why.contains("work-shop/docs"), "whose: the sheet names both for \(project): \(why)")
+        let refused = Result { try twins.mover.moveForServing(project) }
+        if case .failure(let error) = refused { expectEqual(error.localizedDescription, why, "whose: and serving says the same") } else { check(false, "whose: serving \(project) takes nobody's notes") }
+    }
+    check(twins.places.isEmpty && made.contents(made.claude(two)) == before && NotesSetting.notesFolder(in: one) == nil, "whose: nothing moved")
+    try FileManager.default.removeItem(at: made.claude(two))
+    expectEqual(try twins.mover.moveForServing("work/shop-docs"), 0, "whose: with no notes there, one starts here")
+    try twins.later("The other client's.", made.claude(two).appendingPathComponent("late.md"))
+    expectEqual(twins.mover.bringLateNotes().brought, 0, "whose: and what's saved in the shared folder later isn't taken for its own")
+    // A folder inside another project is no project, so there's no doubt.
+    try FileManager.default.removeItem(atPath: made.root + "/work-shop/docs")
+    try made.project("work/till-app")
+    try made.project("work/till")
+    try FileManager.default.createDirectory(atPath: made.root + "/work/till/app", withIntermediateDirectories: true)
+    try made.keep(["cash.md": "Cash only."], for: made.root + "/work/till-app")
+    expectEqual(words(NotesLook.read(twins.mover, isForServing: true), "work/till-app"), .moves(1), "whose: a project wins over a folder inside another")
+
+    // What serving leaves as maybe another project's stays marked once the project is kept.
+    let left = try MadeUpMove()
+    try FolderFile.save(labels("work", "personal"), to: left.made.data)
+    let was = try left.made.project("work/shop")
+    try FileManager.default.createDirectory(atPath: was + "/docs", withIntermediateDirectories: true)
+    try left.made.keep(["old.md": "The first shop's."], for: was + "/docs")
+    try FileManager.default.createDirectory(atPath: left.made.root + "/personal", withIntermediateDirectories: true)
+    _ = try FolderMoves.perform(MoveRequest(item: "work/shop", newParent: "personal"), root: left.made.root, outDirectory: left.made.data, arrangement: nil)
+    try left.made.project("work/shop")
+    try FileManager.default.createDirectory(atPath: was + "/docs", withIntermediateDirectories: true)
+    expectEqual(try left.mover.moveForServing("work/shop"), 0, "whose: a new repo where one was gets none of the first one's")
+    let rows = NotesLook.read(left.mover).rows
+    expectEqual(NotesPage.toBring(rows, served: ["work/shop"]).map(\.title), [], "whose: nor does Bring Notes take them after")
+    check(NotesPage.moveAll(rows).allSatisfy { $0.title != "work/shop" } && rows.contains { $0.title == "work/shop" && NotesPage.waiting($0) == "1 more with Claude, from work/shop/docs" }, "whose: nor Move All, and the row says where they're from: \(rows.map { NotesPage.waiting($0) ?? "" })")
+
+    // Notes ticked for a backup, and no record of them: it's lost, so none is made over it.
+    let lost = try MadeUpMove()
+    try FolderFile.save(labels("work"), to: lost.made.data)
+    try lost.made.project("work/shop")
+    try lost.made.keep(["deploy.md": "On Fridays."], for: lost.made.root + "/work/shop")
+    func ticked(_ folders: [String]) throws { try GraphPlans.save([GraphPlan(id: "one", name: "One", areaIDs: [], backup: BackupPlan(destination: .local, notesFrom: folders), isHome: true)], to: lost.made.data) }
+    try ticked(["work"])
+    for (what, move) in [("serving", { _ = try lost.mover.moveForServing("work/shop") }), ("Move", { _ = try lost.mover.move(lost.from(lost.made.root + "/work/shop"), to: "work/shop") })] as [(String, () throws -> Void)] {
+        do { try move(); check(false, "lost: \(what) stops") } catch { check(error.localizedDescription.contains("places.json") && error.localizedDescription.contains("Back Up"), "lost: \(what) stops, and says what to do: \(error.localizedDescription)") }
+    }
+    check(!NotesPlaces.isThere(in: lost.made.data) && NotesSetting.notesFolder(in: lost.made.root + "/work/shop") == nil, "lost: no new record, so the backup still stops")
+    try lost.made.write("# Mine\n", to: URL(fileURLWithPath: lost.made.home + "/.claude/CLAUDE.md"))
+    try lost.mover.moveOwnRules()
+    check(lost.made.text(OwnRules.url(lost.made.data)) == "# Mine\n" && !NotesPlaces.isThere(in: lost.made.data), "lost: moving your rules makes none either")
+    try ticked([])
+    expectEqual(try lost.mover.moveForServing("work/shop"), 1, "lost: with the ticks off, it starts again")
 }
 
 /// Whose notes are whose once repos have moved, and what a stop halfway leaves.

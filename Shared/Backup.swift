@@ -235,7 +235,11 @@ enum BackupContents {
         let isOld = files.contains { $0.hasPrefix("graph") } && text(oldGraphFile) != nil, isMarked = text(readmeName)?.contains(mark) == true
         guard isOld || isMarked || files.contains(rulesName) else { return files }
         let isOwnNote = notes(in: files, text: text)
-        return files.filter { $0 == readmeName ? !isMarked : !fileNames.contains($0) && !(isOld && OldGraph.isInBackup($0)) && !isOwnNote($0) }
+        // Your own rules are a backup's only where its README says it has them. The names at the top
+        // have only their folder.
+        let hasRules = isMarked && text(readmeName)?.contains("`\(NotesBackup.rulesFile)`") == true
+        func isOwnRules(_ file: String) -> Bool { hasRules && (file == NotesBackup.rulesFile || file == OwnRules.folderName && text(NotesBackup.rulesFile) != nil) }
+        return files.filter { $0 == readmeName ? !isMarked : !fileNames.contains($0) && !(isOld && OldGraph.isInBackup($0)) && !isOwnNote($0) && !isOwnRules($0) }
     }
 
     /// Whether a file is in the folder of notes a backup wrote. Without its record, that folder is someone else's.
@@ -298,7 +302,9 @@ enum BackupContents {
         let ticked = plans?.first { $0.id == graphID } ?? plan
         let notes = try NotesBackup.files(for: ticked, owners: owners, data: outDirectory)
         files.merge(notes.files) { own, _ in own }
-        files[readmeName] = Data(readmeText(plan: plan, projects: owners.isSplit ? projects : nil, hasNotes: !notes.files.isEmpty).utf8)
+        let noteFiles = notes.files.filter { $0.key.hasPrefix(NotesPlaces.folderName + "/") }
+        let hasRules = notes.files[NotesBackup.rulesFile] != nil
+        files[readmeName] = Data(readmeText(plan: plan, projects: owners.isSplit ? projects : nil, hasNotes: !noteFiles.isEmpty, hasRules: hasRules).utf8)
 
         let rules = RuleSet(entries: kept.rules).active.count
         func size(_ name: String) -> Int { files[name]?.count ?? 0 }
@@ -312,11 +318,16 @@ enum BackupContents {
             BackupItem(title: "Your code", detail: "in your own repos", why: "It's never copied into a backup.", isSaved: false),
             BackupItem(title: "Your Playbook", detail: "\(PlaybookFile.markdownName), \(PlaybookFile.jsonName)", why: isPlaybookBackedUp ? "It has a backup of its own, set up in the Playbook." : "It isn't backed up anywhere now. Set that up in the Playbook.", isSaved: false),
         ]
-        if !notes.files.isEmpty {
-            let count = notes.files.keys.filter { Note.isNote(($0 as NSString).lastPathComponent) }.count
-            items.insert(BackupItem(title: "Notes", detail: "\(NotesPlaces.folderName)/ · \(counted(count, "note"))", why: "What your AI tools noted about the projects in the folders you ticked.", bytes: notes.files.values.reduce(0) { $0 + $1.count }), at: 4)
+        if !noteFiles.isEmpty {
+            let count = noteFiles.keys.filter { Note.isNote(($0 as NSString).lastPathComponent) }.count
+            items.insert(BackupItem(title: "Notes", detail: "\(NotesPlaces.folderName)/ · \(counted(count, "note"))", why: "What your AI tools noted about the projects in the folders you ticked.", bytes: noteFiles.values.reduce(0) { $0 + $1.count }), at: 4)
         } else if NotesPlaces.hasSome(in: outDirectory) {
             items.append(BackupItem(title: "Notes", detail: "in \(NotesPlaces.folderName)/ on this Mac", why: "They stay here until you tick a folder above.", isSaved: false))
+        }
+        if hasRules {
+            items.insert(BackupItem(title: "Your own rules", detail: NotesBackup.rulesFile, why: "Your own text from .claude/CLAUDE.md. It goes with the general notes.", bytes: size(NotesBackup.rulesFile)), at: 4)
+        } else if NotesBackup.hasRules(outDirectory), !ticked.backup.notesFrom.contains(NotesBackup.general) {
+            items.append(BackupItem(title: "Your own rules", detail: "in \(NotesBackup.rulesFile) on this Mac", why: "They go along where General is ticked.", isSaved: false))
         }
         return BackupBundle(graphID: graphID, files: files, items: items, projects: projects, decisions: rules + kept.lines.count, untold: untold,
                             notesLeftOut: notes.leftOut, notesRows: NotesBackup.folders(for: ticked, owners: owners, data: outDirectory))
@@ -339,7 +350,7 @@ enum BackupContents {
     }
 
     /// `projects` is nil when there's only one graph. No date: git records when each backup was made.
-    private static func readmeText(plan: GraphPlan, projects: [String]?, hasNotes: Bool) -> String {
+    private static func readmeText(plan: GraphPlan, projects: [String]?, hasNotes: Bool, hasRules: Bool) -> String {
         var text = """
         # \(plan.name)
 
@@ -350,7 +361,7 @@ enum BackupContents {
         - `\(FolderFile.fileName)`: what each main folder is for, and where each project goes.
         - `\(GraphPlans.fileName)`: which folders go together, and where each graph is backed up.
         - `\(rulesName)`: what was hidden, rejected or kept, one decision on each line.\(projects == nil ? " Undoing one adds a line." : "")
-        - `\(LeftOut.fileName)`: what's left out of the index.\(hasNotes ? "\n- `\(NotesPlaces.folderName)/`: what your AI tools noted about these projects. `\(NotesPlaces.fileName)` says which folder is whose." : "")
+        - `\(LeftOut.fileName)`: what's left out of the index.\(hasNotes ? "\n- `\(NotesPlaces.folderName)/`: what your AI tools noted about these projects. `\(NotesPlaces.fileName)` says which folder is whose." : "")\(hasRules ? "\n- `\(NotesBackup.rulesFile)`: your own rules for AI tools, from `.claude/CLAUDE.md`." : "")
 
         ## Restore
 

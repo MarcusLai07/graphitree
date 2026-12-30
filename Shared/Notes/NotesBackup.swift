@@ -11,6 +11,15 @@ enum NotesBackup {
         let id: String, title: String
         /// How many notes there are of its projects.
         let count: Int
+        /// Your own rules go by this tick too.
+        var hasRules = false
+
+        /// What the tick takes, beside its title.
+        var words: String { !hasRules ? "\(count)" : count == 0 ? "your own rules" : "\(count) and your own rules" }
+        var spoken: String {
+            if hasRules, count == 0 { return "Include your own rules" }
+            return "Include \(counted(count, "note")) from \(title)" + (hasRules ? " and your own rules" : "")
+        }
     }
 
     /// What can be ticked for a graph: its own folders that have notes, then the general notes. One
@@ -22,9 +31,15 @@ enum NotesBackup {
             counts[tick, default: 0] += ClaudeNotes.files(in: NotesPlaces.folder(name, in: data)).filter(Note.isNote).count
         }
         for tick in graph.backup.notesFrom { counts[tick, default: 0] += 0 }
-        return counts.map { Row(id: $0, title: title(of: $0, owners), count: $1) }
+        // Your own rules go by the general notes' tick, so it's offered for them alone too.
+        let hasRules = hasRules(data)
+        if hasRules { counts[general, default: 0] += 0 }
+        return counts.map { Row(id: $0, title: title(of: $0, owners), count: $1, hasRules: hasRules && $0 == general) }
             .sorted { ($0.id == general ? 1 : 0, $0.title) < ($1.id == general ? 1 : 0, $1.title) }
     }
+
+    /// Whether any backup takes notes.
+    static func isTicked(in data: URL) -> Bool { (GraphPlans.load(from: data) ?? []).contains { !$0.backup.notesFrom.isEmpty } }
 
     static func title(of tick: String, _ owners: DecisionOwners) -> String { tick == general ? "General" : owners.folderName(tick) }
 
@@ -68,6 +83,24 @@ enum NotesBackup {
         }
         let others = owners.namesOfOthers(than: graph.id, also: places.values.map(\.lastProject))
         var files: [String: Data] = [:], leftOut = strays + unclaimed, own = NotesPlaces()
+
+        if ticked.contains(general), !hasRules(data), manager.fileExists(atPath: OwnRules.folder(data).path) {
+            throw PlaybookError(message: "Your own rules aren't in \(rulesFile) any more, so nothing was backed up. The last backup stays as it is. Get the file back from the Trash, or move the \(OwnRules.folderName) folder there too.")
+        }
+        if ticked.contains(general), hasRules(data) {
+            leftOut += OwnRules.besides(data).map { "\(OwnRules.folderName)/\($0): only \(OwnRules.fileName) is backed up from there" }
+            let url = OwnRules.url(data)
+            if !isPlain(OwnRules.folder(data), .typeDirectory) || !isPlain(url, .typeRegular) {
+                leftOut.append("\(rulesFile): it's a link to another file")
+            } else {
+                guard let bytes = try? Data(contentsOf: url) else { throw PlaybookError(message: "Your own rules in \(rulesFile) can't be read, so nothing was backed up. The last backup stays as it is.") }
+                if let text = String(data: bytes, encoding: .utf8) {
+                    if let why = problem(text, others) { leftOut.append("\(rulesFile): \(why)") } else { files[rulesFile] = bytes }
+                } else {
+                    leftOut.append("\(rulesFile): it isn't text")
+                }
+            }
+        }
 
         for (name, place) in places.sorted(by: { $0.key < $1.key }) {
             guard let tick = tick(for: place.project, in: graph.id, owners), ticked.contains(tick) else { continue }
@@ -144,7 +177,21 @@ enum NotesBackup {
         return (notes, lost)
     }
 
+    /// Your own rules in a fetched backup, with what's damaged in words. No link is followed.
+    static func savedRules(in backup: URL) -> (rules: Data?, lost: [String]) {
+        guard hasRules(backup) else { return (nil, []) }
+        guard isPlain(OwnRules.folder(backup), .typeDirectory), isPlain(OwnRules.url(backup), .typeRegular),
+              let bytes = manager.contents(atPath: OwnRules.url(backup).path), String(data: bytes, encoding: .utf8) != nil else { return (nil, ["\(rulesFile) can't be read"]) }
+        return (bytes, [])
+    }
+
     // MARK: -
+
+    /// Your own rules' path in a backup, as in Graphitree's folder.
+    static let rulesFile = "\(OwnRules.folderName)/\(OwnRules.fileName)"
+
+    /// Whether something is there, a link that leads nowhere too.
+    static func hasRules(_ data: URL) -> Bool { (try? manager.attributesOfItem(atPath: OwnRules.url(data).path)) != nil }
 
     private static var manager: FileManager { .default }
 

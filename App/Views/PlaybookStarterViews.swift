@@ -51,6 +51,7 @@ struct PlaybookStartersTab: View {
             } cancel: {
                 previewing = nil
             }
+            .environment(model)
         }
     }
 
@@ -246,7 +247,11 @@ private struct StarterPreview: View {
     let write: ([Seeds.Item]) -> Void
     let cancel: () -> Void
 
+    @Environment(AppModel.self) private var model
     @State private var shown: String?
+    @State private var notes: NotesLook?
+
+    private var serves: Bool { WorkflowServing.servesStarter(items) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -255,6 +260,7 @@ private struct StarterPreview: View {
                  ? "Written once and never changed by Graphitree again, except the skills your workflow's stations use: those are links to Graphitree's served copies, so they change with your skills, and they're kept out of git. Nothing that's already there is touched, and nothing is committed. If this repo is public, the other files will be too once you commit them."
                  : "Written once and never changed by Graphitree again. Nothing that's already there is touched, and nothing is committed. If this repo is public, these files will be too once you commit them.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let notes, serves { WorkflowServedNotes(look: notes, project: repo.path) }
             if repo.isShared {
                 Label {
                     Text(sharedWarning)
@@ -289,11 +295,12 @@ private struct StarterPreview: View {
                 Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
                 Button("Write Starter") { write(items) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(items.allSatisfy(\.isTaken))
+                    .disabled(items.allSatisfy(\.isTaken) || serves && notes == nil)
             }
         }
         .padding(20)
-        .frame(width: 640, height: repo.isShared ? 680 : 600)
+        .frame(width: 640, height: (repo.isShared ? 680 : 600) + (serves ? 28 : 0))
+        .task { notes = await WorkflowServeActions.notes(model: model) }
     }
 
     private var sharedWarning: String {

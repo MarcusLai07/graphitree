@@ -892,7 +892,10 @@ final class AppModel {
             }
             var result = try Seeds.write(items, project: repo.path, folder: repo.folder, tools: starterTools(), root: graphRoot, outDirectory: out)
             let path = (graphRoot as NSString).appendingPathComponent(repo.path)
-            result.problems = WorkflowServing.recordStarter(items, written: result, repo: path, project: repo.path, purpose: repo.skillPurpose, outDirectory: out)
+            result.problems = WorkflowServing.recordStarter(items, written: result, repo: path, project: repo.path, purpose: repo.skillPurpose, outDirectory: out,
+                                                            notes: NotesMover.unavailable(out) == nil ? .live(out, home: agentHome) : nil)
+            // Its notes can be the first ones here.
+            if WorkflowServing.servesStarter(items) { notesCameOrWent() }
             return result
         }
     }

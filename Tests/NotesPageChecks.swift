@@ -35,8 +35,55 @@ func notesPageChecks() throws {
     try made.keep(["late.md": "From a folder of its own."], for: till)
     expectEqual(rows()[0].sources.map(\.notes), [["late.md"]], "notes page: notes still with Claude for a kept project can join it")
     notesWordsChecks()
+    notesServedChecks()
     try notesLookChecks()
     playbookLineChecks()
+}
+
+/// What serving would do with each project's notes, and the words for it.
+private func notesServedChecks() {
+    func folder(_ path: String, _ notes: [String], isHere: Bool = true) -> ClaudeNotes.Folder {
+        ClaudeNotes.Folder(name: "-" + path, folder: URL(fileURLWithPath: "/made/up"), place: .project(path), isHere: isHere, path: path, files: notes + ["MEMORY.md"])
+    }
+    func row(_ title: String, _ state: NotesRow.State, sources: [ClaudeNotes.Folder] = [], problem: String? = nil, holders: [String] = []) -> NotesRow {
+        NotesRow(id: title, title: title, state: state, count: 0, changed: nil, sources: sources, problem: problem, holders: holders)
+    }
+    var look = NotesLook()
+    look.rows = [
+        row("work/shop", .withClaude("work/shop"), sources: [folder("work/shop", ["a.md", "b.md"]), folder("work/shop/docs", ["c.md"])]),
+        row("work/till", .kept("till"), holders: ["work/till-copy"]),
+        row("work/menu", .withClaude("work/menu"), sources: [folder("work/menu", ["a.md"])], problem: "x"),
+        row("work/rota", .withClaude("work/rota"), sources: [folder("work/rota", ["a.md"], isHere: false)]),
+        row("work/stock", .withClaude("work/stock"), sources: [folder("work/old-stock", ["a.md"], isHere: false), folder("work/stock", ["b.md"])]),
+        row("General", .withClaude(""), sources: [folder("", ["a.md"])]),
+    ]
+    func served(_ project: String) -> NotesWhenServed { NotesPage.whenServed(look, project: project) }
+
+    expectEqual(served("work/shop"), .moves(3), "served: its notes move")
+    expectEqual([served("work/till"), served("work/till-copy")], [.here, .here], "served: nothing for one that's here, or a copy of it")
+    expectEqual(served("work/menu"), .stays(why: "x"), "served: a problem keeps them with Claude")
+    expectEqual(served("work/rota"), .stays(why: "Some were saved in work/rota. If another repo was there before, they can be that one's."), "served: so does a path another project may have been at")
+    expectEqual(served("work/stock"), .moves(1), "served: what's from a path that was left stays, and the rest moves")
+    expectEqual(served("work/new"), .starts, "served: one without notes starts here")
+    look.settingsProblems = ["work/new": "y"]
+    expectEqual(served("work/new"), .stays(why: "y"), "served: unless its settings can't have the line")
+    look.unavailable = "Not here."
+    expectEqual(served("work/shop"), .here, "served: nothing to say where notes can't be kept")
+    look.unavailable = nil
+
+    expectEqual([NotesWhenServed.moves(1).words, NotesWhenServed.moves(12).words], ["1 note moves to Graphitree", "12 notes move to Graphitree"], "served words: how many move")
+    expectEqual(NotesWhenServed.starts.words, "Its notes are kept in Graphitree from the start", "served words: from the start")
+    expectEqual(NotesWhenServed.stays(why: "x").words, "Its notes stay with Claude: x", "served words: why they stay")
+    expectEqual(NotesWhenServed.here.words, nil, "served words: nothing")
+
+    expectEqual(NotesPage.toBring(look.rows, served: ["work/shop", "work/till", "work/menu", ""]).map(\.title), ["work/shop"], "bring: served projects that can move, never General, nor one that's here")
+    expectEqual([NotesPage.stillWithClaude(1), NotesPage.stillWithClaude(3)],
+                ["1 project you serve still has notes with Claude.", "3 projects you serve still have notes with Claude."], "bring: in words")
+    expectEqual(NotesPage.cantBring(look.rows, served: ["work/shop", "work/menu", "work/till"]), "The notes of menu can't move yet. The Notes page says why.", "bring: one that can't move is named, so Repos doesn't look finished")
+    expectEqual(NotesPage.cantBring(look.rows, served: ["work/shop", "work/till"]), nil, "bring: only for the ones you serve")
+    expectEqual(NotesPage.whenStopped(look, projects: ["work/till"]), "Its notes stay in Graphitree. Put Back on the Notes page returns them to Claude.", "stop: notes that are here stay")
+    expectEqual(NotesPage.whenStopped(look, projects: ["work/till", "work/shop"]), "Their notes stay in Graphitree. Put Back on the Notes page returns them to Claude.", "stop: several")
+    expectEqual(NotesPage.whenStopped(look, projects: ["work/shop"]), nil, "stop: nothing to say about notes that aren't here")
 }
 
 /// Everything the page shows, read from a made-up home.
@@ -58,6 +105,14 @@ private func notesLookChecks() throws {
     expectEqual(look.projects, ["work/menu", "work/shop", "work/till"], "look: the projects to pick from, without worktrees")
     check(look.rows[0].problem?.contains("already names another notes folder") == true && look.rows[2].problem == nil, "look: why one can't move")
     check(look.unavailable == nil && look.brokenLines.isEmpty && look.rows[1].problem == nil, "look: and nothing else is wrong")
+
+    // Before serving, one without notes is asked about too, because its new notes would come here.
+    let rota = try made.project("work/rota"), stock = try made.project("work/stock")
+    try made.write(#"{"autoMemoryDirectory": "~/elsewhere"}"#, to: URL(fileURLWithPath: rota + "/.claude/settings.local.json"))
+    look = NotesLook.read(mover, isForServing: true)
+    check(look.settingsProblems.keys.sorted() == ["work/rota"] && look.settingsProblems["work/rota"]?.contains("already names another notes folder") == true, "look: why one without notes can't start here: \(look.settingsProblems)")
+    check(NotesLook.read(mover).settingsProblems.isEmpty && FileManager.default.fileExists(atPath: stock), "look: the page itself doesn't ask")
+    for repo in [rota, stock] { try FileManager.default.removeItem(atPath: repo) }
 
     // Its line is gone: said once, with a button, and not on the row too.
     try FileManager.default.removeItem(atPath: shop + "/.claude/settings.local.json")

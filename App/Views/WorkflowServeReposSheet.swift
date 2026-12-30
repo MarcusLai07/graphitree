@@ -20,8 +20,8 @@ struct WorkflowServeReposSheet: View {
         let look: WorkflowCommit.Look
     }
 
-    /// Serving starts a place for notes only where some are kept here already.
-    @State private var keepsNotes = false
+    /// What serving does with each repo's notes, once it's been read.
+    @State private var notes: NotesLook?
     @State private var picked: Set<String> = []
     @State private var filter = ""
     @State private var sends = true
@@ -70,7 +70,7 @@ struct WorkflowServeReposSheet: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(isDone ? servedTitle : isWorking ? "Serving…" : "Serve the Workflow").font(.headline)
-                Text(isDone ? resultSummary : "Each repo gets links to your skills, kept out of git, and a short notice in its agent file. Sessions find the workflow through that notice." + (keepsNotes ? " A repo Claude has no notes about keeps them in Graphitree from the start." : ""))
+                Text(isDone ? resultSummary : "Each repo gets links to your skills, kept out of git, and a short notice in its agent file. Sessions find the workflow through that notice.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -194,6 +194,7 @@ struct WorkflowServeReposSheet: View {
                     }
                 }
                 if let others = repo.othersAccount { Text("Pushes to \(others)'s GitHub account").font(.callout).foregroundStyle(Palette.coral) }
+                if let notes { WorkflowServedNotes(look: notes, project: repo.path) }
                 if let found {
                     let step = WorkflowCommit.step(found.look)
                     let says = sends && !repo.isShared
@@ -291,9 +292,10 @@ struct WorkflowServeReposSheet: View {
     /// Reads each repo's own skills, its agent file and git, away from the screen. It changes nothing.
     private func look() async {
         let out = model.outDirectory
-        keepsNotes = NotesMover.unavailable(out) == nil && !NotesPlaces.load(from: out).places.isEmpty
         let list = (mine + shared).map { (path: path($0), project: $0.path, purpose: $0.skillPurpose, isShared: $0.isShared) }
         guard !list.isEmpty else { return }
+        // Before what's known about the repos, which lets them be served.
+        notes = await WorkflowServeActions.notes(model: model)
         let workflow = workflow
         let store = WorkflowServing.storeURL(model.outDirectory)
         let playbook = PlaybookFile.load(from: model.playbookDirectory)
@@ -344,12 +346,12 @@ struct WorkflowServeReposSheet: View {
         isWorking = true
         let workflow = workflow
         let playbook = PlaybookFile.load(from: model.playbookDirectory)
-        let out = model.outDirectory, home = model.agentHome
+        let out = model.outDirectory, mover = WorkflowServeActions.notesMover(model: model)
         Task {
             let result: Result<(served: [String], problems: [String: String]), Error> = await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     continuation.resume(returning: Result {
-                        try WorkflowServing.serve(requests, workflow: workflow, playbook: playbook, outDirectory: out, notes: NotesMover.unavailable(out) == nil ? .live(out, home: home) : nil)
+                        try WorkflowServing.serve(requests, workflow: workflow, playbook: playbook, outDirectory: out, notes: mover)
                     })
                 }
             }
@@ -359,6 +361,8 @@ struct WorkflowServeReposSheet: View {
                 chosen = []
             case .success(let result):
                 problems = result.problems
+                // Their notes can be the first ones here.
+                model.notesCameOrWent()
                 let shared = Set(requests.filter(\.isShared).map(\.path))
                 for path in result.served where !sends || shared.contains(path) {
                     outcomes[path] = WorkflowCommit.Outcome(state: .notCommitted, text: "Served. \(files[path] ?? "The notice") isn't committed" + (shared.contains(path) ? ", as others would see it" : ""))

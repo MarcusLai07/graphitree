@@ -68,6 +68,15 @@ final class MadeUpNotes {
     }
 }
 
+/// A mover for a folder of Graphitree's, with a home folder made up beside it. The app's own one leads to
+/// the settings of whoever runs the checks.
+func madeUpMover(_ data: URL) -> NotesMover {
+    let base = data.deletingLastPathComponent().appendingPathComponent(".made-up", isDirectory: true)
+    try? FileManager.default.createDirectory(at: base.appendingPathComponent("home"), withIntermediateDirectories: true)
+    return NotesMover(data: data, root: GraphSource(outDirectory: data).rootPath, home: base.appendingPathComponent("home").path,
+                      copies: base.appendingPathComponent("copies"), locks: base.appendingPathComponent("locks"), trash: { try FileManager.default.removeItem(at: $0) }, now: { .now })
+}
+
 // Checks for finding Claude's notes and which project each belongs to, reading one, the index, and
 // the record of what's kept where. Called from main.swift.
 

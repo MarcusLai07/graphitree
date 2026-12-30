@@ -21,6 +21,7 @@ struct NotesMover {
         let time = now()
         return try locked {
             var places = try record()
+            try stopIfLost()
             return try add(to: project, &places, time, from: { places in folders.map { ($0.folder, new(in: $0, places)) } }) { place, _ in
                 for folder in folders { place.cameFrom[folder.name] = time }
                 // The owner has said that these are its.
@@ -57,6 +58,9 @@ struct NotesMover {
         if manager.fileExists(atPath: old.path) { try trash(old) }
         var undo: [() throws -> Void] = []
         do {
+            let all = NotesPlaces.folder(in: data)
+            // Left empty, it would look as if the record in it was lost. `rmdir` only takes an empty one.
+            if !manager.fileExists(atPath: all.path) { undo.append { rmdir(all.path) } }
             try NotesPlaces.makeFolder(in: data)
             if manager.fileExists(atPath: partial.path) { try trash(partial) }
             if known != nil { try manager.copyItem(at: target, to: partial) } else { try manager.createDirectory(at: partial, withIntermediateDirectories: false) }
@@ -97,17 +101,27 @@ struct NotesMover {
         }
     }
 
-    /// Starts a place for a project that has no notes anywhere, once some are kept here, and says
-    /// whether it did. Claude's own folder is known, for a session that's running now.
-    func startEmpty(_ project: String) throws -> Bool {
-        let places = NotesPlaces.current(in: data, root: root), own = root + "/" + project
-        // A line that's there leads to notes that are kept already, whoever's they are.
-        guard !places.places.isEmpty, places.folder(of: project) == nil, NotesSetting.notesFolder(in: own) == nil else { return false }
-        let folders = ClaudeNotes.folders(root: root, home: home, map: FolderFile.load(from: data), moves: FolderMoves.load(from: data))
-        guard !folders.contains(where: { $0.place == .project(project) }) else { return false }
-        let names = Set([FolderMoves.realPath(own), own].map(ClaudeNotes.folderName)).sorted()
-        _ = try move(names.map { ClaudeNotes.Folder(name: $0, folder: claude($0), place: .project(project), isHere: true, files: []) }, to: project)
-        return true
+    /// Brings the notes of a project that's being served: moves what's surely its own, or starts an empty
+    /// place. Does nothing where its notes are here already. How many notes moved.
+    func moveForServing(_ project: String) throws -> Int {
+        let time = now()
+        return try locked {
+            var places = try record()
+            // A worktree's notes are its repo's. A line that leads to notes kept here is a copy's, and they stay
+            // whoever's they are.
+            guard !NotesPlaces.isAnothers(project, root: root, data: data) else { return 0 }
+            guard places.folder(of: project) == nil, places.place(ledToBy: project, root: root, data: data) == nil else { return 0 }
+            try stopIfLost()
+            let folders = ClaudeNotes.folders(root: root, home: home, map: FolderFile.load(from: data), moves: FolderMoves.load(from: data))
+            let takes = NotesPage.servingTakes(NotesPage.rows(places: places, folders: folders, data: data), project: project)
+            if let why = takes.why { throw PlaybookError(message: why) }
+            // Claude's own folder is known even when it's empty, for a session that's running now.
+            let sure = takes.sources, empty = surelyOwn(project, places).subtracting(sure.map(\.name)).sorted()
+            let sources = sure + empty.map { ClaudeNotes.Folder(name: $0, folder: claude($0), place: .project(project), isHere: true, files: []) }
+            return try add(to: project, &places, time, from: { places in sources.map { ($0.folder, new(in: $0, places)) } }) { place, _ in
+                for folder in sources { place.cameFrom[folder.name] = time }
+            }
+        }
     }
 
     /// Puts back the notes from a backup, and says how many came, how many repos aren't here yet and
@@ -124,7 +138,7 @@ struct NotesMover {
                     guard known == nil else { continue }
                     var place = NotesPlaces.Place(project: notes.project, seenAt: now(), waitsForRepo: true)
                     // Nothing came from there yet, so all of it is late, until the repo has its line.
-                    place.cameFrom = Dictionary(uniqueKeysWithValues: ownFolders(of: place).map { ($0, place.movedAt) })
+                    place.cameFrom = Dictionary(uniqueKeysWithValues: surelyOwn(place.project, places).map { ($0, place.movedAt) })
                     places.places[name] = place
                     try places.save(to: data)
                     _ = try bring(name, &places)
@@ -193,7 +207,7 @@ struct NotesMover {
     /// Whether a line can go in a project's folder, as far as anyone can tell before it's here. A backup's
     /// record can name any folder.
     private func canHaveLine(_ project: String) -> Bool {
-        project.isEmpty || !manager.fileExists(atPath: root + "/" + project) || NotesPlaces.projects(in: data).contains(project)
+        project.isEmpty || !manager.fileExists(atPath: root + "/" + project) || NotesPlaces.withOwnNotes(NotesPlaces.projects(in: data), root: root).contains(project)
     }
 
     /// Copies over what Claude saved at the old places since the notes last came from there. A repo that
@@ -409,18 +423,26 @@ struct NotesMover {
         try NotesSetting.remove(from: settings, madeFile: place.madeSettings.contains(NotesPlaces.Place.own), excluded: place.excluded.contains(NotesPlaces.Place.own), copies: copies, now: now())
     }
 
-    /// The names Claude gives a project's own folder, by its true path and as it's spelled here.
-    private func ownFolders(of place: NotesPlaces.Place) -> Set<String> {
-        Set(place.settingsFolders.map { path(place, $0) }.flatMap { [FolderMoves.realPath($0), $0] }.map(ClaudeNotes.folderName))
+    /// The names Claude gives a project's own folder where they're surely nobody else's, now or before. The
+    /// general notes are saved in the folders of the projects folder and the home folder.
+    private func surelyOwn(_ project: String, _ places: NotesPlaces) -> Set<String> {
+        guard !project.isEmpty else { return Set([root, home].flatMap { [FolderMoves.realPath($0), $0] }.map(ClaudeNotes.folderName)) }
+        let moves = FolderMoves.load(from: data)
+        return ClaudeNotes.own(project, root: root, map: FolderFile.load(from: data)).filter { !places.wasAnothers($0, at: project, than: project, moves: moves) }
     }
 
     /// Claude's folders that a place's notes come over from by themselves: the ones that some came from
-    /// and that are its project's, and always were.
-    private func sources(of place: NotesPlaces.Place) -> [String] {
-        let there = place.cameFrom.keys.filter { !place.hasLeft($0) && manager.fileExists(atPath: claude($0).path) }.sorted(), own = ownFolders(of: place)
+    /// and that are surely its project's, and always were. Once another place has the name of one too, the
+    /// doubt stays, because what that one saved is still there when it's gone.
+    private func sources(of place: inout NotesPlaces.Place) -> [String] {
+        let there = place.cameFrom.keys.filter { !place.hasLeft($0) && manager.fileExists(atPath: claude($0).path) }.sorted(), project = place.project
+        guard !project.isEmpty, !there.isEmpty else { return there }
+        let map = FolderFile.load(from: data), shared = there.filter { ClaudeNotes.isAnothers($0, than: project, root: root, map: map) }
+        if !shared.isEmpty { place.left = Set(place.left ?? []).union(shared).sorted() }
+        let own = ClaudeNotes.own(project, root: root, map: map)
         guard !own.isSuperset(of: there) else { return there }
-        let folders = ClaudeNotes.folders(root: root, home: home, map: FolderFile.load(from: data), moves: [])
-        return there.filter { name in own.contains(name) || folders.contains { $0.name == name && $0.isNow(place.project) } }
+        let folders = ClaudeNotes.folders(root: root, home: home, map: map, moves: [])
+        return there.filter { name in own.contains(name) || folders.contains { $0.name == name && $0.isNow(project) } }
     }
 
     private func new(in folder: ClaudeNotes.Folder, _ places: NotesPlaces) -> [String] {
@@ -454,6 +476,14 @@ struct NotesMover {
             throw PlaybookError(message: "Graphitree is busy changing notes somewhere else. Try again in a moment.")
         }
         return done
+    }
+
+    /// With notes ticked for a backup, a record that isn't there was lost. A new one would let the next
+    /// backup go over the good one with next to nothing.
+    func stopIfLost() throws {
+        guard !NotesPlaces.isThere(in: data), NotesBackup.isTicked(in: data) else { return }
+        let file = "\(NotesPlaces.folderName)/\(NotesPlaces.fileName)"
+        throw PlaybookError(message: "\(file) isn't there, though a backup takes your notes. Get the \(NotesPlaces.folderName) folder back from the Trash or from that backup. If it's gone for good, untick the notes in Folders › Back Up first.")
     }
 
     /// The record as the folders are now, saved when that changed whose something is.
@@ -558,7 +588,12 @@ struct NotesMover {
         let time = now()
         let since = place.movedAt, edited = changedHere(name, place)
         var count = 0, sawLate = false
-        for folder in sources(of: place) {
+        let left = place.left, from = sources(of: &place)
+        if place.left != left {
+            places.places[name] = place
+            try places.save(to: data)
+        }
+        for folder in from {
             let source = claude(folder), last = places.lastCame(from: folder)!
             func isLate(_ file: URL) -> Bool { ClaudeNotes.isLater(file, than: last) }
             var renamed: [String: String] = [:], replaced: Set<String> = []

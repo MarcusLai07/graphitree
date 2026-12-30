@@ -21,11 +21,14 @@ enum ClaudeNotes {
         /// Where the notes are.
         let folder: URL
         let place: Place
-        /// Whether the path is the project's, and always was as far as anyone knows. When it isn't, the
-        /// notes can be another repo's that was there.
+        /// Whether the notes are surely the project's: it, or its worktree, is the only place with this name,
+        /// and always was as far as anyone knows. When it isn't, some can be another repo's. `fits` tells
+        /// what's there now, and `NotesPlaces.waiting` what was there before. Nothing else decides it.
         var isHere = false
         /// The path under the projects folder. One that's gone is as Claude wrote it.
         var path = ""
+        /// Other places whose sessions save in this folder too, because Claude gives their paths the same name.
+        var others: [String] = []
         /// Every file in it, by its path from there, the index included.
         var files: [String]
 
@@ -63,15 +66,60 @@ enum ClaudeNotes {
             guard let rest = after(rootNames, in: name) else {
                 return found(.outside(after(homeNames, in: name).map { "~/" + $0 } ?? name))
             }
-            let now = resolve(rest, under: root)
-            guard let path = now ?? following(rest, through: moves).flatMap({ resolve($0, under: root) }) else {
-                let known = projects ?? ProjectPlaces.list(root: root, groups: groups).filter { WorkflowServing.mainCheckout(of: root + "/" + $0) == nil }
+            let fits = fits(rest, root: root, groups: groups), now = fits.path
+            guard let path = now ?? following(rest, through: moves).flatMap({ resolve($0, under: root).first }) else {
+                let known = projects ?? NotesPlaces.withOwnNotes(ProjectPlaces.list(root: root, groups: groups), root: root)
                 projects = known
                 return found(.moved(from: rest, suggestion: suggestion(for: rest, among: known)))
             }
             let project = project(of: path, root: root, groups: groups)
-            return found(groups.contains(project) ? .outside(project) : .project(project), isHere: now != nil, path: now ?? rest)
+            var result = found(groups.contains(project) ? .outside(project) : .project(project), isHere: fits.isSure, path: now ?? rest)
+            result.others = fits.others
+            return result
         }
+    }
+
+    /// The names Claude gives a project's own folder, by its true path and as it's spelled here, without
+    /// those that another place has as well.
+    static func own(_ project: String, root: String, map: FolderMap?) -> Set<String> {
+        let path = root + "/" + project
+        return Set([FolderMoves.realPath(path), path].map(folderName)).filter { !isAnothers($0, than: project, root: root, map: map) }
+    }
+
+    /// Whether sessions in another place than this project's save in the folder of this name.
+    static func isAnothers(_ name: String, than project: String, root: String, map: FolderMap?) -> Bool {
+        guard let rest = after(names(of: root), in: name) else { return false }
+        let fits = fits(rest, root: root, groups: ProjectScheme.groups(root: root, map: map))
+        return !fits.others.isEmpty || fits.owner.map { $0 != project } == true
+    }
+
+    /// The place that one of Claude's names stands for, whose it surely is, and the other ones it can be.
+    /// Only a project's own path or its worktree's counts, and a folder of projects'. Sessions in a repo's
+    /// subfolder save under the repo's name, so what has a subfolder's can be from a repo that's gone.
+    private static func fits(_ rest: String, root: String, groups: Set<String>) -> (path: String?, isSure: Bool, owner: String?, others: [String]) {
+        let found = resolve(rest, under: root).map { (path: $0, owner: project(of: $0, root: root, groups: groups)) }
+        let own = found.filter { $0.path == $0.owner && !groups.contains($0.path) }
+        let worktrees = found.filter { $0.path != $0.owner && isWorktree(root + "/" + $0.path) }
+        let all = own + worktrees + found.filter { groups.contains($0.path) }, first = all.first
+        let others = all.dropFirst().map(\.owner).filter { $0 != first?.owner } + beside(root, rest)
+        return (first?.path ?? found.first?.path, first != nil && others.isEmpty, first?.owner, others)
+    }
+
+    private static func isWorktree(_ path: String) -> Bool {
+        FileManager.default.fileExists(atPath: path + "/.git") && WorkflowServing.mainCheckout(of: path) != nil
+    }
+
+    /// Repos beside the projects folder that Claude names as if they were in it: `Code-old/shop` is `old/shop`
+    /// in `Code`.
+    private static func beside(_ root: String, _ rest: String) -> [String] {
+        let folder = (root as NSString).deletingLastPathComponent, start = folderName(for: (root as NSString).lastPathComponent) + "-"
+        return ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted().flatMap { child -> [String] in
+            let name = folderName(for: child)
+            guard name.hasPrefix(start) else { return [] }
+            let left = name.dropFirst(start.count), path = folder + "/" + child
+            if left == rest { return [path] }
+            return rest.hasPrefix(left + "-") ? resolve(String(rest.dropFirst(left.count + 1)), under: path).map { path + "/" + $0 } : []
+        }.filter { FileManager.default.fileExists(atPath: $0 + "/.git") }.map(AgentGuide.abbreviate)
     }
 
     /// Every file in a folder, by its path from there, in order.
@@ -110,18 +158,15 @@ enum ClaudeNotes {
         return SourcePath.project(of: visible + "/_", groups: groups)
     }
 
-    /// The folder under `base` that Claude would call `rest`, by its path from there. Exact names come
+    /// The folders under `base` that Claude would call `rest`, by their paths from there. Exact names come
     /// first, then longer ones, so `weather-widget` wins over `weather` with `widget` in it.
-    private static func resolve(_ rest: String, under base: String, depth: Int = 0) -> String? {
-        guard depth < 8, !rest.isEmpty else { return nil }
+    private static func resolve(_ rest: String, under base: String, depth: Int = 0) -> [String] {
+        guard depth < 8, !rest.isEmpty else { return [] }
         let named = subfolders(of: base).map { (child: $0, name: folderName(for: $0)) }
-        if let exact = named.first(where: { $0.name == rest }) { return exact.child }
-        for candidate in named.filter({ rest.hasPrefix($0.name + "-") }).sorted(by: { $0.name.count > $1.name.count }) {
-            if let found = resolve(String(rest.dropFirst(candidate.name.count + 1)), under: base + "/" + candidate.child, depth: depth + 1) {
-                return candidate.child + "/" + found
+        return named.filter { $0.name == rest }.map(\.child)
+            + named.filter { rest.hasPrefix($0.name + "-") }.sorted { $0.name.count > $1.name.count }.flatMap { candidate in
+                resolve(String(rest.dropFirst(candidate.name.count + 1)), under: base + "/" + candidate.child, depth: depth + 1).map { candidate.child + "/" + $0 }
             }
-        }
-        return nil
     }
 
     /// A project whose folder's name is in the old place, so `work/shop` for `old-shop`. The longest

@@ -10,13 +10,15 @@ final class NotesModel {
     @ObservationIgnored var isOpen = false
     /// The folder `look` is from.
     @ObservationIgnored private var readFrom: URL?
+    /// The folder that what the owner pressed is changing.
+    @ObservationIgnored private var changing: URL?
     /// Only the last one started says what the page shows.
     @ObservationIgnored private var runs = 0
 
     /// Reads the page, after bringing over what Claude saved at the old places.
     func open(model: AppModel) async {
         // What the owner pressed is still running, and says how it went when it's done.
-        if isWorking, readFrom == model.outDirectory { return }
+        if isWorking, changing == model.outDirectory { return }
         if readFrom != model.outDirectory { (look, problems) = (NotesLook(), []) }
         await run(model: model, isWorking: readFrom != model.outDirectory) { $0.bringLateNotes().problems }
     }
@@ -44,23 +46,28 @@ final class NotesModel {
     private func run(model: AppModel, isWorking: Bool, _ work: @escaping @Sendable (NotesMover) throws -> [String]) async {
         runs += 1
         let run = runs, data = model.outDirectory, home = model.agentHome
-        if isWorking { self.isWorking = true }
-        let (problems, look) = await withCheckedContinuation { (continuation: CheckedContinuation<([String], NotesLook), Never>) in
+        if isWorking { (self.isWorking, changing) = (true, data) }
+        let (problems, look, cameOrWent) = await withCheckedContinuation { (continuation: CheckedContinuation<([String], NotesLook, Bool), Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 let mover = NotesMover.live(data, home: home)
+                let hadSome = NotesPlaces.hasSome(in: data)
                 var problems: [String] = []
                 if NotesMover.unavailable(data) == nil {
                     do { problems = try work(mover) } catch { problems = [error.localizedDescription] }
+                    // A `CLAUDE.md` that can't be read would show as having nothing of yours.
+                    do { _ = try OwnRules.state(data: data, home: home) } catch {
+                        if !problems.contains(error.localizedDescription) { problems.append(error.localizedDescription) }
+                    }
                 }
-                continuation.resume(returning: (problems, NotesLook.read(mover)))
+                continuation.resume(returning: (problems, NotesLook.read(mover), NotesPlaces.hasSome(in: data) != hadSome))
             }
         }
+        // The other AI tools are told whether there are notes, whichever screen this was pressed on.
+        if cameOrWent, data == model.outDirectory { model.notesCameOrWent() }
         guard run == runs else { return }
         self.isWorking = false
         guard data == model.outDirectory else { return }
-        let hadSome = !self.look.notes.isEmpty, isSame = readFrom == data
         (self.problems, self.look, readFrom) = (problems, look, data)
-        if isSame, hadSome == look.notes.isEmpty { model.notesCameOrWent() }
     }
 }
 
@@ -80,7 +87,7 @@ struct NotesPanel: View {
         let notes = model.notes, look = notes.look, playbook = model.loadPlaybook()
         return NotesView.Status(
             rows: look.rows, notes: { look.notes[$0] ?? [] }, projects: look.projects, brokenLines: look.brokenLines, strays: look.strays, unavailable: look.unavailable,
-            problems: notes.problems, isWorking: notes.isWorking,
+            problems: notes.problems, isWorking: notes.isWorking, ownRules: look.ownRules, rulesToKnow: look.rulesToKnow,
             parts: PlaybookQuestions.habits.filter { !["build", "users"].contains($0.id) }.map { ($0.id, $0.title) },
             isInPlaybook: { NotesPage.isIn(playbook, $0) }
         )
@@ -116,7 +123,9 @@ struct NotesPanel: View {
                 if PlaybookFile.isUnreadable(in: data) || PlaybookFile.hasUnread(in: data) { return "playbook.json can't be read, so nothing was added. Open Playbook to see what's wrong." }
                 return model.savePlaybook(NotesPage.adding(line, to: part, in: model.loadPlaybook()))
             },
-            opened: { place in change { try $0.markSeen(place) } }
+            opened: { place in change { try $0.markSeen(place) } },
+            moveOwnRules: { change { try $0.moveOwnRules() } },
+            putBackOwnRules: { change { try $0.putBackOwnRules() } }
         )
     }
 }

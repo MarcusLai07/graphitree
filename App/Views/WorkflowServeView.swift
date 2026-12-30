@@ -120,6 +120,24 @@ struct WorkflowServeView: View {
     @State private var ticked: Set<String> = []
     /// Rows showing their links and notes.
     @State private var detailed: Set<String> = []
+    /// The Notes page's rows, for what's still with Claude and what Stop Serving leaves here.
+    @State private var notes = NotesLook()
+    /// Counts the times to read them again.
+    @State private var notesReads = 0
+    @State private var isAskingToBring = false
+    @State private var didBring = false
+
+    /// Served projects whose notes haven't come to Graphitree.
+    private var servedNow: Set<String> { Set(rows.filter { !$0.isGone }.map(\.repo.path)) }
+    private var toBring: [NotesRow] {
+        notes.unavailable == nil ? NotesPage.toBring(notes.rows, served: servedNow) : []
+    }
+
+    private struct NotesRead: Equatable {
+        var repos: [String]
+        var count: Int
+        var isWorking, isInSheet: Bool
+    }
 
     typealias Row = WorkflowRepos.Row
     private var rows: [Row] { repos.rows }
@@ -182,6 +200,13 @@ struct WorkflowServeView: View {
                 if !older.isEmpty { olderNote }
                 if !waiting.isEmpty { waitingNote }
                 if !needSetup.isEmpty { setupNote }
+                if !toBring.isEmpty { bringNote }
+                if let stuck = NotesPage.cantBring(notes.unavailable == nil ? notes.rows : [], served: servedNow) {
+                    Text(stuck).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
+                }
+                if didBring, !model.notes.isWorking {
+                    ForEach(model.notes.problems, id: \.self) { Text($0).font(.callout).foregroundStyle(Palette.coral).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                }
                 if !tickedRows.isEmpty { tickedBar }
                 if let unreadable = repos.unreadable {
                     Text(unreadable).font(.callout).foregroundStyle(Palette.coral).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -226,7 +251,13 @@ struct WorkflowServeView: View {
             .environment(model)
         }
         // A setup session, a commit or a pull happens outside Graphitree, so look again on the way back.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in recompute() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            recompute()
+            notesReads += 1
+        }
+        .task(id: NotesRead(repos: rows.map(\.path), count: notesReads, isWorking: model.notes.isWorking, isInSheet: isServing || changing != nil)) {
+            notes = await WorkflowServeActions.notes(model: model)
+        }
         .confirmationDialog(stopTitle, isPresented: Binding(get: { !stopping.isEmpty }, set: { if !$0 { stopping = [] } })) {
             if stopSends {
                 Button("Stop Serving, Commit and Push", role: .destructive) { stop(stopping, sends: true) }
@@ -300,6 +331,25 @@ struct WorkflowServeView: View {
                 .disabled(!canServe)
         }
         .modifier(RowCard(padding: 12))
+    }
+
+    private var bringNote: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(NotesPage.stillWithClaude(toBring.count))
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if model.notes.isWorking { ProgressView().controlSize(.small) }
+            Button("Bring Notes…") { isAskingToBring = true }
+                .buttonStyle(SoftButtonStyle())
+                .disabled(!canServe || model.notes.isWorking)
+        }
+        .modifier(RowCard(padding: 12))
+        .confirmationDialog("Bring these notes to Graphitree?", isPresented: $isAskingToBring) {
+            Button("Bring Notes") { bringNotes() }
+        } message: {
+            Text(NotesPage.askMoveAll(toBring))
+        }
     }
 
     private var tickedBar: some View {
@@ -524,6 +574,18 @@ struct WorkflowServeView: View {
         committing = CommitTarget(items: rows.compactMap { row in looks[row.path].map { WorkflowCommitSheet.Item(path: row.path, repo: row.repo, look: $0) } })
     }
 
+    private func bringNotes() {
+        let rows = toBring
+        didBring = true
+        // One that can't move doesn't stop the rest.
+        model.notes.change(model: model) { mover in
+            rows.compactMap { row in
+                do { _ = try mover.move(row.sources, to: NotesPage.project(of: row) ?? row.title) } catch { return "\(row.title): \(error.localizedDescription)" }
+                return nil
+            }
+        }
+    }
+
     private func update(_ row: Row) {
         // Only links: a notice the person took out stays out.
         var plan = row.plan
@@ -581,6 +643,7 @@ struct WorkflowServeView: View {
         if stopping.contains(where: { looks[$0.path]?.hasSetup == true }) {
             text += " What “\(WorkflowSetup.heading)” says stays, as it's the repo's own."
         }
+        if let stays = NotesPage.whenStopped(notes, projects: stopping.map(\.repo.path)) { text += " " + stays }
         guard stopSends else { return text }
         text += stopping.count == 1 ? " The notice is in its commits, so taking it out is a change to commit and push too." : " Notices already committed are taken out with a commit and push too, if you choose it."
         if stopping.contains(where: { $0.repo.isShared }) {
@@ -645,9 +708,22 @@ enum WorkflowServeActions {
         return saved.reads(as: workflow) ? nil : "Nothing was served: another workflow was saved meanwhile. Close Workflow, open it again, then try once more."
     }
 
-    /// Writes the skills the workflow uses, makes the plan so, and records the repo. Returns what
-    /// went wrong, or nil.
-    static func serve(model: AppModel, workflow: Workflow, path: String, repo: Seeds.Repo, plan: WorkflowServing.Plan, covers: [String: String], previous: WorkflowServing.Repo?) -> String? {
+    /// What brings a served repo's notes, or nil where notes can't be kept.
+    static func notesMover(model: AppModel) -> NotesMover? {
+        NotesMover.unavailable(model.outDirectory) == nil ? .live(model.outDirectory, home: model.agentHome) : nil
+    }
+
+    /// The Notes page as it is now, and what else serving needs to know, read away from the screen.
+    static func notes(model: AppModel) async -> NotesLook {
+        let out = model.outDirectory, home = model.agentHome
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: NotesLook.read(.live(out, home: home), isForServing: true)) }
+        }
+    }
+
+    /// Writes the skills the workflow uses, makes the plan so, and records the repo. With `notes`,
+    /// its notes come to Graphitree too. Returns what went wrong, or nil.
+    static func serve(model: AppModel, workflow: Workflow, path: String, repo: Seeds.Repo, plan: WorkflowServing.Plan, covers: [String: String], previous: WorkflowServing.Repo?, notes: NotesMover? = nil) -> String? {
         if let problem = isBehind(workflow, model: model) { return problem }
         let out = model.outDirectory
         do {
@@ -659,7 +735,16 @@ enum WorkflowServeActions {
             record.skillPurpose = repo.skillPurpose?.id
             book.repos[path] = record
             try WorkflowServing.save(book, to: out)
-            return outcome.problems.isEmpty ? nil : outcome.problems.joined(separator: " ")
+            var problems = outcome.problems
+            if let notes {
+                do {
+                    _ = try notes.moveForServing(repo.path)
+                    model.notesCameOrWent()
+                } catch {
+                    problems.append("Its notes stay with Claude: \(error.localizedDescription)")
+                }
+            }
+            return problems.isEmpty ? nil : problems.joined(separator: " ")
         } catch {
             return "Couldn't serve the workflow: \(error.localizedDescription)"
         }
@@ -711,6 +796,26 @@ enum WorkflowServeActions {
     }
 }
 
+/// What serving does with a project's notes, or nothing when there's nothing to do.
+struct WorkflowServedNotes: View {
+    let look: NotesLook
+    let project: String
+
+    var body: some View {
+        let notes = NotesPage.whenServed(look, project: project)
+        if let words = notes.words {
+            Text(words)
+                .font(.callout)
+                .foregroundStyle(isStaying(notes) ? Palette.gold : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func isStaying(_ notes: NotesWhenServed) -> Bool {
+        if case .stays = notes { true } else { false }
+    }
+}
+
 /// Which station a served repo's own skills cover, and what it gets.
 struct WorkflowServeSheet: View {
     @Environment(AppModel.self) private var model
@@ -733,6 +838,7 @@ struct WorkflowServeSheet: View {
     @State private var suggestProcess: ChatProcess?
     @State private var suggestNote: String?
     @State private var isLoaded = false
+    @State private var notes: NotesLook?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -748,6 +854,7 @@ struct WorkflowServeSheet: View {
                 VStack(alignment: .leading, spacing: 20) {
                     ownSection
                     getsSection
+                    notesSection
                     if !plan.skipped.isEmpty { skippedSection }
                     noticeSection
                     if !plan.exclude.isEmpty { excludeSection }
@@ -764,13 +871,14 @@ struct WorkflowServeSheet: View {
                 Button("Update") { serve() }
                     .buttonStyle(GoldButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!isLoaded)
+                    .disabled(!isLoaded || notes == nil)
             }
             .padding(14)
         }
         .frame(width: 640, height: 660)
         .background(Palette.panel)
         .task { load() }
+        .task { notes = await WorkflowServeActions.notes(model: model) }
         .onChange(of: covers) { replan() }
         .onDisappear { stopSuggesting() }
     }
@@ -838,6 +946,16 @@ struct WorkflowServeSheet: View {
                     Text("\(item.skill), \(item.use.words(in: workflow))").font(.body.weight(.medium))
                     Text(item.links.map(\.path).joined(separator: " and ")).font(.callout.monospaced()).foregroundStyle(.secondary)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var notesSection: some View {
+        if let notes, NotesPage.whenServed(notes, project: repo.path).words != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Notes").font(.subheadline.weight(.semibold))
+                WorkflowServedNotes(look: notes, project: repo.path)
             }
         }
     }
@@ -950,7 +1068,8 @@ struct WorkflowServeSheet: View {
     private func serve() {
         stopSuggesting()
         replan()
-        let problem = WorkflowServeActions.serve(model: model, workflow: workflow, path: path, repo: repo, plan: plan, covers: covers, previous: record)
+        let problem = WorkflowServeActions.serve(model: model, workflow: workflow, path: path, repo: repo, plan: plan, covers: covers, previous: record,
+                                                 notes: WorkflowServeActions.notesMover(model: model))
         close(problem ?? "Updated \(repo.path).")
     }
 

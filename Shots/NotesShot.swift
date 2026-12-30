@@ -2,7 +2,8 @@ import SwiftUI
 
 // The Notes page with made-up notes. No file is read: `shop`, `till` and `menu` only exist here.
 
-/// `notes`, with `-notesState full|empty|problem`. The view's own launch options pick what's open.
+/// `notes`, with `-notesState full|empty|problem`, and `-notesRules kept|added|notTold|nowhere|elsewhere`
+/// for your own rules. The view's own launch options pick what's open.
 @MainActor
 func notesShot() -> some View {
     let now = Date.now
@@ -66,7 +67,11 @@ func notesShot() -> some View {
         status.unavailable = "Notes can't be kept here until Graphitree's files have moved out of graphify's folder."
     default: status.rows = rows
     }
+    let other = "/made/up/Code/graphitree-data/rules/me.md"
+    let rules: [String: OwnRules.State] = ["kept": .kept(more: 0), "added": .kept(more: 2), "notTold": .notTold(beside: 0), "nowhere": .leadsNowhere(other, isHere: true), "elsewhere": .elsewhere(other)]
+    if status.unavailable == nil, !status.rows.isEmpty { status.ownRules = rules[UserDefaults.standard.string(forKey: "notesRules") ?? ""] ?? .withClaude(lines: 24) }
     let nothing = NotesView.Actions(move: { _, _ in }, moveAll: {}, give: { _, _ in }, takeLine: { _, _ in }, putBack: { _ in }, removeOldCopies: { _ in }, delete: { _, _ in }, open: { _ in },
-                                    showInFinder: { _ in }, fixLines: {}, addMissingLines: { _ in }, addToPlaybook: { _, _ in nil }, opened: { _ in })
+                                    showInFinder: { _ in }, fixLines: {}, addMissingLines: { _ in }, addToPlaybook: { _, _ in nil }, opened: { _ in },
+                                    moveOwnRules: {}, putBackOwnRules: {})
     return NotesView(status: status, actions: nothing).background(Palette.panel)
 }

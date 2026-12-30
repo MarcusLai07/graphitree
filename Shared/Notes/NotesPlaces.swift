@@ -193,6 +193,23 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     /// Every folder that Graphitree takes for a project, worktrees included.
     static func projects(in data: URL) -> [String] { ProjectPlaces.list(in: GraphSource(outDirectory: data)) }
 
+    /// The projects without those whose notes are another's: a worktree's are its repo's, and a link's are
+    /// those of the project it leads to.
+    static func withOwnNotes(_ projects: [String], root: String) -> [String] {
+        let all = Set(projects), base = FolderMoves.realPath(root) + "/"
+        return projects.filter { project in
+            let path = root + "/" + project, real = FolderMoves.realPath(path)
+            let leadsTo = real.hasPrefix(base) ? String(real.dropFirst(base.count)) : project
+            return WorkflowServing.mainCheckout(of: path) == nil && (leadsTo == project || !all.contains(leadsTo))
+        }
+    }
+
+    /// Whether a project is there whose notes are another's.
+    static func isAnothers(_ project: String, root: String, data: URL) -> Bool {
+        let all = projects(in: data)
+        return all.contains(project) && !withOwnNotes(all, root: root).contains(project)
+    }
+
     /// Whether a project's settings lead to notes that are nobody's until the owner says.
     func isWaiting(for project: String, root: String, data: URL) -> Bool {
         let names = names(in: data)
@@ -275,16 +292,24 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     }
 
     /// What's with Claude and waits for the owner. What's saved in a folder that some came from comes
-    /// over by itself, as long as it's still one of that project's and always was.
-    func waiting(_ folders: [ClaudeNotes.Folder]) -> [ClaudeNotes.Folder] {
+    /// over by itself, as long as it's still surely that project's and always was. `moves` are the ones
+    /// made in Graphitree: what's surely a project's by its path can be another's that was there before.
+    func waiting(_ folders: [ClaudeNotes.Folder], moves: [FolderMove]) -> [ClaudeNotes.Folder] {
         folders.compactMap { folder in
             let now = places.values.first { folder.isNow($0.project) }
             guard now?.hasLeft(folder.name) == true || now?.cameFrom[folder.name] == nil else { return nil }
             var folder = folder
             folder.files = new(in: folder)
             if now?.left != nil { folder.isHere = false }
+            if case .project(let project) = folder.place, wasAnothers(folder.name, at: folder.path, than: project, moves: moves) { folder.isHere = false }
             return folder.files.isEmpty ? nil : folder
         }
+    }
+
+    /// Whether another project has been at the path of one of Claude's folders, or at one of the same name.
+    func wasAnothers(_ name: String, at path: String, than project: String, moves: [FolderMove]) -> Bool {
+        places.values.contains { $0.project != project && $0.cameFrom[name] != nil }
+            || moves.contains { ClaudeNotes.folderName(for: path) == ClaudeNotes.folderName(for: $0.from) || path.hasPrefix($0.from + "/") }
     }
 
     /// Whether one of Claude's folders has only what came here, and went to this place last.

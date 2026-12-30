@@ -19,6 +19,8 @@ struct NotesView: View {
         /// What went wrong last.
         var problems: [String]
         var isWorking: Bool
+        var ownRules: OwnRules.State = .none
+        var rulesToKnow: String?
         /// The Playbook's How You Work parts, as (id, title).
         var parts: [(id: String, title: String)]
         /// Whether a note's line is in the Playbook already.
@@ -44,6 +46,8 @@ struct NotesView: View {
         var addToPlaybook: (_ line: String, _ part: String) -> String?
         /// The owner opened a project's notes, so they aren't new any more.
         var opened: (_ place: String) -> Void
+        var moveOwnRules: () -> Void
+        var putBackOwnRules: () -> Void
     }
 
     let status: Status
@@ -51,7 +55,7 @@ struct NotesView: View {
 
     /// The button that's waiting for a yes.
     private enum Question: Equatable {
-        case move(String), moveAll, putBack(String), takeLine(String), removeCopies, delete(URL)
+        case move(String), moveAll, putBack(String), takeLine(String), removeCopies, delete(URL), moveRules, putBackRules
     }
 
     private struct Adding {
@@ -88,6 +92,8 @@ struct NotesView: View {
                     if question == .moveAll {
                         confirmation(NotesPage.askMoveAll(status.rows), confirm: "Move All", action: actions.moveAll)
                     }
+                    // With no list of projects to be above General in, it has a card of its own.
+                    if NotesPage.groups(status.rows).projects.isEmpty, status.ownRules != .none { rulesRow.modifier(RowCard(padding: 0)) }
                     if !status.rows.isEmpty { lists } else if !status.isWorking { emptyCard }
                 }
                 .disabled(status.isWorking)
@@ -122,6 +128,7 @@ struct NotesView: View {
             }
             .modifier(RowCard())
         }
+        if let words = status.ownRules.warning { warning(words, color: rulesColor) }
         ForEach(status.strays, id: \.self) { folder in
             HStack(spacing: 12) {
                 warning(NotesPage.stray(folder), color: Palette.gold)
@@ -160,7 +167,19 @@ struct NotesView: View {
         if !groups.projects.isEmpty {
             // "changed today" stays true while the panel is open.
             TimelineView(.everyMinute) { context in
-                card(groups.projects) { projectRow($0, now: context.date) }
+                // Your own rules sit above General, or at the end when there's no General.
+                let general = groups.projects.first { NotesPage.project(of: $0) == "" }?.id
+                card(groups.projects) { row in
+                    if row.id == general, status.ownRules != .none {
+                        rulesRow
+                        hairline
+                    }
+                    projectRow(row, now: context.date)
+                    if general == nil, row.id == groups.projects.last?.id, status.ownRules != .none {
+                        hairline
+                        rulesRow
+                    }
+                }
             }
         }
         if !groups.moved.isEmpty {
@@ -202,6 +221,41 @@ struct NotesView: View {
             .foregroundStyle(.secondary)
             .frame(width: 12)
             .accessibilityHidden(true)
+    }
+
+    // MARK: - Your own rules
+
+    /// What's wrong with where Claude looks for them. Gold is for after a restore, where nothing broke.
+    private var rulesColor: Color { if case .notTold = status.ownRules { Palette.gold } else { Palette.coral } }
+
+    private var rulesRow: some View {
+        let state = status.ownRules
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Color.clear.frame(width: 12, height: 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(OwnRules.title).font(.callout.weight(.medium))
+                    Text(state.sentence).font(.caption).foregroundStyle(state.warning == nil ? .secondary : rulesColor).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if canChange {
+                    if state.canMove {
+                        Button("Move…") { question = .moveRules }
+                            .buttonStyle(SoftButtonStyle())
+                            .accessibilityLabel("Move your own rules")
+                    }
+                    if state.canPutBack {
+                        Button("Put Back…") { question = .putBackRules }
+                            .buttonStyle(SoftButtonStyle())
+                            .accessibilityLabel("Put your own rules back")
+                    }
+                }
+            }
+            if question == .moveRules { confirmation([state.askMove, status.rulesToKnow].compactMap { $0 }.joined(separator: " "), confirm: "Move", action: actions.moveOwnRules) }
+            if question == .putBackRules { confirmation(state.askPutBack, confirm: "Put Back", action: actions.putBackOwnRules) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
     }
 
     // MARK: - A project
@@ -522,9 +576,9 @@ struct NotesView: View {
         }
     }
 
-    /// For screenshots: `-notesOpen shop` opens a kept project, `-notesAsk move`, `give`, `moveAll`, `putBack`
-    /// or `delete` shows what that button asks first, `-notesAdd <note>` its line for the Playbook,
-    /// and `-notesStaying YES` unfolds the ones that stay.
+    /// For screenshots: `-notesOpen shop` opens a kept project, `-notesAsk move`, `give`, `moveAll`, `putBack`,
+    /// `delete`, `moveRules` or `putBackRules` shows what that button asks first, `-notesAdd <note>` its line
+    /// for the Playbook, and `-notesStaying YES` unfolds the ones that stay.
     private func launchOptions() {
         let defaults = UserDefaults.standard
         showsStaying = defaults.bool(forKey: "notesStaying")
@@ -535,6 +589,8 @@ struct NotesView: View {
         case "move": question = status.rows.first(where: NotesPage.canMove).map { .move($0.id) }
         case "give": question = status.rows.first { if case .unclaimed = $0.state { true } else { false } }.map { .move($0.id) }
         case "moveAll": question = .moveAll
+        case "moveRules": question = .moveRules
+        case "putBackRules": question = .putBackRules
         case "putBack": question = .putBack(place ?? "")
         case "delete": question = notes.first.map { .delete($0.file) }
         default: break

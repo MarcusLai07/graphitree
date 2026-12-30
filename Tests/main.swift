@@ -1223,10 +1223,12 @@ try group("rulesBlock") { try rulesBlockChecks() }
 try group("notesPlaces") { try notesPlacesChecks() }
 try group("notesMove") { try notesMoveChecks() }
 try group("notesWhose") { try notesOwnerChecks() }
+try group("notesShared") { try notesSharedChecks() }
 try group("notesPage") { try notesPageChecks() }
 try group("notesRead") { try notesReadChecks() }
 try group("notesSave") { try notesSaveChecks() }
 try group("notesBackup") { try notesBackupChecks() }
+try group("ownRules") { try ownRulesChecks() }
 try group("connection") { try connectionChecks() }
 try group("usage") { try usageChecks() }
 group("usageWeeklyPeriod") { usageWeeklyPeriodChecks() }
@@ -1282,6 +1284,10 @@ try group("lab") { try labChecks() }
 try group("swiftLab") { try swiftLabChecks() }
 
 group("leftovers", always: true) { expectEqual(removeCheckSuites(), [], "the checks leave no defaults suites behind") }
+group("your own files", always: true) {
+    let leads = NotesSetting.notesFolder(in: NSHomeDirectory()).map(NotesSetting.plain) ?? ""
+    check(!leads.hasPrefix(NotesSetting.plain(FileManager.default.temporaryDirectory.path)), "the checks leave Claude's settings in your home folder alone")
+}
 group("asked for", always: true) {
     for word in selection.words where !selection.ran.contains(where: { $0.localizedCaseInsensitiveContains(word) }) {
         check(false, "a group of checks has \"\(word)\" in its name")

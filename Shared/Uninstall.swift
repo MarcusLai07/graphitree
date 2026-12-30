@@ -41,7 +41,7 @@ struct UninstallPlan: Equatable, Sendable {
     var backupCopies: [URL]
     /// The projects and worktrees with an index, or a `codegraph.json` Graphitree wrote.
     var indexes: [URL] = []
-    /// Graphitree's folders that keep notes, which go back to where Claude Code has them.
+    /// Graphitree's folders that keep notes or your own rules, which go back to where Claude Code has them.
     var notes: [URL] = []
     /// Graphitree's folders that are there, the open one first.
     var dataFolders: [URL]
@@ -151,7 +151,7 @@ struct UninstallPlan: Equatable, Sendable {
             trash: trash,
             backupCopies: copies.sorted { $0.path < $1.path },
             indexes: indexes(of: folders),
-            notes: folders.filter { NotesPlaces.problem(in: $0) != nil || !NotesPlaces.load(from: $0).places.isEmpty },
+            notes: folders.filter { NotesPlaces.problem(in: $0) != nil || !NotesPlaces.load(from: $0).places.isEmpty || OwnRules.isToPutBack(data: $0, home: home) },
             dataFolders: folders,
             servedRepos: folders.reduce(0) { $0 + WorkflowServing.load(from: $1).repos.count },
             keepsGraphify: keepsGraphify,
@@ -212,7 +212,7 @@ struct UninstallPlan: Equatable, Sendable {
         if hasClaudeSignIn {
             lines.append("Delete Graphitree's own sign-in to Claude from the Keychain. Claude Code's sign-in stays.")
         }
-        if !notes.isEmpty { lines.append("Put the notes kept in Graphitree back with Claude Code") }
+        if !notes.isEmpty { lines.append("Put the notes and rules kept in Graphitree back with Claude Code") }
         if !indexes.isEmpty {
             lines.append("Delete the index in \(indexes.count) project\(indexes.count == 1 ? "" : "s and worktrees") (\(ProjectIndex.folderName)), and any codegraph.json Graphitree wrote there")
         }
@@ -311,7 +311,7 @@ enum Uninstaller {
                 CFPreferencesAppSynchronize(domain as CFString)
             },
             removeIndex: { try ProjectIndex(folder: $0, program: .at(CodegraphSetup.programPath(support: AppSupport.root)), locks: AppSupport.locks).remove() },
-            putBackNotes: { NotesMover.live($0).putBackAll() }
+            putBackNotes: { NotesMover.live($0).putBackEverything() }
         )
     }
 
