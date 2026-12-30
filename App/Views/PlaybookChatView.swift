@@ -6,8 +6,9 @@ struct PlaybookChatView: View {
     @Environment(AppModel.self) private var model
     let playbook: Playbook
     let scan: StackScanResult?
-    /// Puts one change into the playbook, through the panel's own save.
-    let apply: (PlaybookChange) -> Void
+    /// Puts one change into the playbook, through the panel's own save, or a skill with the changes
+    /// that wait in Workflow. False when it couldn't.
+    let apply: (PlaybookChange) -> Bool
     let openModels: () -> Void
 
     @State private var draft = ""
@@ -149,7 +150,7 @@ struct PlaybookChatView: View {
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Ask about libraries, your stack or how you work").font(.title3.weight(.semibold))
-            Text("It sees your playbook and what your projects use. When it suggests a change, nothing is saved until you apply it. Saved changes go into the guide, so every AI tool sees them.")
+            Text("It sees your playbook, the full text of any skill you name, and what your projects use. When it suggests a change, nothing is saved until you apply it. Saved changes go into the guide, so every AI tool sees them.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -254,7 +255,7 @@ struct PlaybookChatView: View {
                 Button("Apply") { applyChange(change, in: turn) }
                     .buttonStyle(GoldButtonStyle())
             case .applied:
-                Label("Applied", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.jade)
+                Label(change.kind == .skill ? "Waits in Workflow › Skills" : "Applied", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.jade)
             case .dismissed:
                 Text("Skipped").font(.caption).foregroundStyle(.secondary)
             }
@@ -303,12 +304,15 @@ struct PlaybookChatView: View {
             return rule.text.isEmpty ? nil : rule.category.isEmpty ? "Applies everywhere." : "For \(rule.category)."
         case .skill:
             guard let skill = change.skill else { return nil }
-            return skill.description.isEmpty ? "Saved as a draft to check." : skill.description + " Saved as a draft to check."
+            // Once it's applied, the mark beside it says where it is.
+            let waits = change.state == .proposed ? "Apply \(playbook.skills.contains { $0.name == skill.name } ? "replaces its text" : "puts it") in Workflow › Skills, for your review." : ""
+            let text = [skill.description, waits].filter { !$0.isEmpty }.joined(separator: " ")
+            return text.isEmpty ? nil : text
         }
     }
 
     private func applyChange(_ change: PlaybookChange, in turn: ChatTurn) {
-        apply(change)
+        guard apply(change) else { return }
         model.setChange(change.id, in: turn.id, to: .applied)
     }
 

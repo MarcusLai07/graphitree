@@ -20,7 +20,8 @@ import SwiftUI
 // `-playbookOpen <library name>` to open its card, or `-playbookReview YES` to start reviewing drafts.
 // For the workflow: `-workflowTab repos` opens a tab, `-workflowStation <id>` a station, and
 // `-workflowSample YES` shows a made-up change in the preview, without asking a model.
-// `-workflowDraft YES` shows changes that wait to be reviewed.
+// `-workflowDraft YES` shows changes that wait to be reviewed. `-workflowTab skills` with
+// `-workflowSkillOpen <name>` opens a skill.
 // `-workflowTeam YES` runs it as a team, and `-workflowRoles YES` with that sets who runs on what,
 // `-workflowPlace herdr` where workers open, and `-workflowBuilder codex/gpt-6.3-astra` what Builders are on.
 //
@@ -38,7 +39,8 @@ import SwiftUI
 // with made-up skills, in a temporary folder that's removed after. `learn` is what Learn From My
 // Sessions would send, with made-up messages. `skillimport` is adding made-up
 // skills from a temporary folder to the Playbook, or with `-importWorkflow YES` a made-up workflow with them.
-// `workflowreview` is reviewing made-up changes, with `-behind YES` when another workflow was saved
+// `workflowreview` is reviewing made-up changes, with `-reviewOpen YES` to read a skill's old and new
+// text, and `-behind YES` when another workflow was saved
 // meanwhile, and `skillcard` a skill's details.
 //
 // `-settle 6` is how many seconds to let the panel load, and `-height 2000` makes the picture taller
@@ -340,9 +342,13 @@ func shootSheet(_ kind: String, output: URL) async throws {
                                                 importsWorkflow: imports, height: defaults.double(forKey: "height") > 0 ? defaults.double(forKey: "height") : nil, add: { _, _, _, _ in "" }, done: { _ in }))
     } else if kind == "workflowreview" {
         func effect(_ project: String, _ lines: [String], isGone: Bool = false) -> WorkflowServing.Effect { WorkflowServing.Effect(path: "/made/up/" + project, project: project, lines: lines, isGone: isGone) }
+        let skills = [PlaybookSkill(name: "write-spec", description: "Writes the design before building.", body: (1...14).map { "Rule \($0): ask, then write it down." }.joined(separator: "\n")), PlaybookSkill(name: "plan-slices", body: "One slice, one check.")]
+        var edited = skills
+        edited[0].body = edited[0].body.replacingOccurrences(of: "Rule 9: ask, then write it down.", with: "Rule 9: ask only what changes the build.\nRule 9b: write the answer down.")
+        edited[1].drafted = true
         view = AnyView(WorkflowReviewSheet(
-            changes: ["Shape: removed step Ideas and requirements", "Prove no longer uses glaze-notes", "Review uses review-pass"],
-            effects: [effect("personal/kiln", ["Link review-pass", "Take away glaze-notes"]), effect("personal/recipes", []), effect("personal/old-shop", [], isGone: true)],
+            changes: ["Shape: removed step Ideas and requirements", "Prove no longer uses glaze-notes", "Review uses review-pass"], skills: SkillDiff.changes(from: skills, to: edited),
+            effects: [effect("personal/kiln", ["Link review-pass", "Take away glaze-notes", "New text: write-spec"]), effect("personal/recipes", []), effect("personal/old-shop", [], isGone: true)],
             isBehind: defaults.bool(forKey: "behind"), problem: nil, save: {}, discard: {}, close: {}))
     } else if kind == "skillcard" {
         let sample = try ServeSample.make()

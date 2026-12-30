@@ -1200,8 +1200,11 @@ try group("seed") { try seedChecks(); try unlistedChecks() }
 // MARK: - Workflow
 
 try group("workflow") { try workflowChecks() }
+group("workflowSkillGroups") { workflowSkillGroupsChecks() }
 try group("workflowDraft") { try workflowDraftChecks() }
-try group("workflowDraftRename") { try workflowDraftRenameChecks() }
+try group("workflowDraftSkills") { try workflowDraftSkillsChecks() }
+try group("workflowDraftWindows") { try workflowDraftWindowsChecks() }
+try group("workflowDraftChat") { try workflowDraftChatChecks() }
 group("workflowDraftWords") { workflowDraftWordsChecks() }
 try group("workflowServing") { try workflowServingChecks() }
 try group("workflowServeMany") { try workflowServeManyChecks() }

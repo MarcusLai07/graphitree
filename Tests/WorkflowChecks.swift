@@ -164,3 +164,54 @@ func workflowChecks() throws {
     reordered.stations[1].steps.reverse()
     expectEqual(WorkflowDiff.changes(from: standard, to: reordered), ["Shape: steps reordered"], "reordered steps are noticed")
 }
+
+/// Workflow › Skills lists every skill once, at the first place that uses it.
+func workflowSkillGroupsChecks() {
+    var workflow = Workflow.standard
+    func use(_ station: String, _ names: [String]) { if let at = workflow.index(of: station) { workflow.stations[at].skills = names } }
+    use("plan", ["plan-slices", "look-first"])
+    use("build", ["test-first", "plan-slices", "gone-skill"])
+    workflow.always = ["house-rules", "look-first"]
+    workflow.team.leadSkill = "lead-team"
+    let skills = ["house-rules", "test-first", "plan-slices", "look-first", "lead-team", "spare"].map { PlaybookSkill(name: $0) }
+    let groups = SkillGroups.of(workflow, skills: skills)
+    expectEqual(groups.map(\.title), workflow.stations.map(\.name) + ["For all work", "On no station"], "skills: by station in the workflow's order, then for all work, then the rest")
+    func group(_ title: String) -> SkillGroups.Group? { groups.first { $0.title == title } }
+    let plan = group(workflow.name(of: "plan")), build = group(workflow.name(of: "build"))
+    expectEqual(plan?.skills.map(\.skill.name), ["plan-slices", "look-first"], "skills: a station's own are in its order")
+    expectEqual(plan?.skills.map(\.also), [[workflow.name(of: "build")], ["all work"]], "skills: and say where else they're used")
+    expectEqual(build?.skills.map(\.skill.name), ["test-first"], "skills: one listed at an earlier station isn't listed again")
+    expectEqual(build?.again, ["plan-slices"], "skills: only named")
+    expectEqual(build?.missing, ["gone-skill"], "skills: a name nobody has is said to be missing")
+    check(group("For all work")?.skills.map(\.skill.name) == ["house-rules"] && group("For all work")?.again == ["look-first"], "skills: the ones for all work")
+    check(group("On no station")?.skills.map(\.skill.name) == ["lead-team", "spare"] && group("On no station")?.skills.map(\.also) == [["the lead"], []], "skills: the lead's is on no station, and says so")
+    expectEqual(groups.flatMap(\.skills).count, skills.count, "skills: every one is there once")
+    expectEqual(SkillGroups.of(.standard, skills: []).map(\.title), Workflow.standard.stations.map(\.name) + ["For all work"], "skills: without any, there are places to add one to")
+
+    // One that's removed isn't named anywhere either, or tools would be told to use it.
+    var book = Playbook()
+    (book.workflow, book.skills) = (workflow, skills)
+    book.removeSkill(skills[2].id)
+    book.removeSkill(skills[3].id)
+    book.removeSkill(skills[4].id)
+    let left = SkillGroups.of(book.workflow!, skills: book.skills)
+    check(left.flatMap(\.missing) == ["gone-skill"] && left.flatMap(\.again).isEmpty && book.workflow?.team.leadSkill == nil && book.skills.count == 3, "skills: a removed one leaves its stations, all work and the lead")
+
+    // A name reaches the skill and its stations once it can have it. Until then both keep the one it had.
+    var typing = Playbook()
+    (typing.workflow, typing.skills) = (workflow, skills)
+    func type(_ text: String) -> [String] {
+        typing.renameSkill(skills[2].id, typed: text, before: "plan-slices")
+        return [typing.skills[2].name] + (typing.workflow?.station("plan")?.skills ?? [])
+    }
+    expectEqual(type("small-step"), ["small-step", "small-step", "look-first"], "skills: a typed name is its stations' too")
+    expectEqual(type("small-step "), ["small-step", "small-step", "look-first"], "skills: a space at its end changes nothing")
+    expectEqual(type("Small Steps"), ["small-steps", "small-steps", "look-first"], "skills: words are made into a name")
+    expectEqual(type("test-first"), ["plan-slices", "plan-slices", "look-first"], "skills: one another skill has puts back the name it had")
+    check(typing.workflow?.station("build") == workflow.station("build") && typing.skills == skills, "skills: and leaves the other skill's stations alone")
+    expectEqual(type("  "), ["plan-slices", "plan-slices", "look-first"], "skills: a blank one too")
+    let added = PlaybookSkill(name: "")
+    typing.skills.append(added)
+    typing.renameSkill(added.id, typed: "test-first", before: "")
+    check(typing.skills.last?.name == "" && typing.workflow == workflow, "skills: a new one stays without a name until it has one of its own")
+}

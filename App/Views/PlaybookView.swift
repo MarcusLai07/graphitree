@@ -9,10 +9,11 @@ struct PlaybookView: View {
     @Environment(LabRouter.self) private var lab: LabRouter?
     @Environment(\.openWindow) private var openWindow
     let openModels: () -> Void
+    let openSkills: () -> Void
 
     @State private var playbook = Playbook()
-    /// The workflow in playbook.json when this screen last read or wrote it (`PlaybookFile.keepingWorkflow`).
-    @State private var knownWorkflow: Workflow?
+    /// The skills as they are now, with any changes that wait in Workflow, for the chat to build on.
+    @State private var chatSkills: [PlaybookSkill] = []
     /// The graph folder the playbook came from. Saves go back there, even when the panel closes
     /// because the person switched to another graph.
     @State private var loadedFrom: URL?
@@ -80,6 +81,11 @@ struct PlaybookView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                // They were a tab here up to 0.16.
+                HStack(spacing: 8) {
+                    Text("Skills are in Workflow › Skills now.").font(.caption).foregroundStyle(.secondary)
+                    Button("Open Skills", action: openSkills).buttonStyle(.link).font(.caption)
+                }
                 if let message {
                     Text(message).font(.caption).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)
                 }
@@ -89,7 +95,7 @@ struct PlaybookView: View {
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             if tab == .chat {
-                PlaybookChatView(playbook: playbook, scan: scan, apply: applyChange, openModels: openModels)
+                PlaybookChatView(playbook: chatPlaybook, scan: scan, apply: applyChange, openModels: openModels)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -99,7 +105,6 @@ struct PlaybookView: View {
                             case .chat: EmptyView()
                             case .libraries: librariesTab
                             case .rules: rulesTab
-                            case .skills: PlaybookSkillsTab(playbook: playbook, edit: edit)
                             case .starters: PlaybookStartersTab(playbookRevision: playbookRevision) { starterOffers = $0 }
                             case .stack: stackTab
                             case .habits: habitsTab
@@ -125,15 +130,44 @@ struct PlaybookView: View {
         }
         .task { await load() }
         .onDisappear { finishEditing() }
+        // Put there by this chat, or changed or reviewed in another window.
+        .onChange(of: model.workflowWrites) { readChatSkills() }
         .onChange(of: backup) {
             if isLoaded, let loadedFrom { PlaybookBackupStore.save(backup, for: loadedFrom) }
         }
     }
 
-    /// A change the chat suggested, applied the same way as an edit made by hand.
-    private func applyChange(_ change: PlaybookChange) {
-        edit { $0 = PlaybookChat.applying(change, to: $0) }
+    /// A change the chat suggested, applied the same way as an edit made by hand. A skill waits in
+    /// Workflow instead. False when it couldn't be kept.
+    private func applyChange(_ change: PlaybookChange) -> Bool {
         message = nil
+        guard change.kind == .skill else {
+            edit { $0 = PlaybookChat.applying(change, to: $0) }
+            return true
+        }
+        guard let skill = change.skill, let loadedFrom else { return false }
+        do {
+            try WorkflowDraft.keepSkill(skill, in: loadedFrom)
+        } catch {
+            message = "Couldn't keep the skill \(skill.name) for your review: \(error.localizedDescription)"
+            return false
+        }
+        model.workflowWrites += 1
+        return true
+    }
+
+    private func readChatSkills() {
+        guard let loadedFrom else { return }
+        let waiting = WorkflowDraft.load(from: loadedFrom)
+        chatSkills = waiting?.skills?.skills ?? PlaybookFile.load(from: loadedFrom).skills
+        if loadedFrom == model.playbookDirectory { model.workflowChangesWait = waiting != nil }
+    }
+
+    /// The playbook as the chat sees it.
+    private var chatPlaybook: Playbook {
+        var book = playbook
+        book.skills = chatSkills
+        return book
     }
 
     // MARK: - Summary
@@ -1421,7 +1455,7 @@ struct PlaybookView: View {
         let directory = model.playbookDirectory
         loadedFrom = directory
         playbook = PlaybookFile.load(from: directory)
-        knownWorkflow = playbook.workflow
+        readChatSkills()
         backup = PlaybookBackupStore.load(for: directory)
         if PlaybookFile.isUnreadable(in: directory) {
             message = "Graphitree couldn't read \(PlaybookFile.jsonName), so the Playbook starts empty. The file is left as it is. Before anything new is saved, it's kept beside it as playbook.unreadable-….json."
@@ -1471,11 +1505,9 @@ struct PlaybookView: View {
 
     private func save() {
         guard let loadedFrom else { return }
-        playbook = PlaybookFile.keepingWorkflow(playbook, known: knownWorkflow, in: loadedFrom)
+        playbook = PlaybookFile.keepingWorkflowAndSkills(playbook, in: loadedFrom)
         if let error = model.savePlaybook(playbook, in: loadedFrom) {
             message = "Couldn't save the playbook: \(error)"
-        } else {
-            knownWorkflow = playbook.workflow
         }
         playbookRevision += 1
     }
@@ -1611,7 +1643,6 @@ struct PlaybookView: View {
         switch result {
         case .success(let restored):
             playbook = restored
-            knownWorkflow = restored.workflow
             conflict = nil
             isDirty = false
             message = "Brought the playbook from \(Self.place(remote)) here: \(PlaybookBackup.summary(of: restored))."
@@ -1643,7 +1674,7 @@ struct PlaybookView: View {
 }
 
 private enum PlaybookTab: String, CaseIterable, Identifiable {
-    case chat, libraries, rules, skills, starters, stack, habits, storage
+    case chat, libraries, rules, starters, stack, habits, storage
 
     var id: String { rawValue }
     var title: String {
@@ -1651,7 +1682,6 @@ private enum PlaybookTab: String, CaseIterable, Identifiable {
         case .chat: return "Chat"
         case .libraries: return "Libraries"
         case .rules: return "Rules"
-        case .skills: return "Skills"
         case .starters: return "Starters"
         case .stack: return "Stack"
         case .habits: return "How You Work"
@@ -1663,7 +1693,6 @@ private enum PlaybookTab: String, CaseIterable, Identifiable {
         case .chat: return "Ask about libraries, your stack or how you work."
         case .libraries: return "Libraries you trust, filed by area and the job they do. AI tools use these instead of writing their own toast, drawer or command menu. Map shows the whole stack at a glance; List has every detail."
         case .rules: return "What AI tools should follow beyond any one library, such as \"One primitive system per app\". A rule filed under a category shows with that category's libraries."
-        case .skills: return "Skills new repos get, in the Agent Skills format: .agents/skills/<name>/SKILL.md for every tool, and a link in .claude/skills/ for Claude Code. Skills are only written into a repo with its starter. Skills a station in your workflow uses are linked instead of copied, so they change with the Playbook."
         case .starters: return "A starter for each repo with no setup of its own: an AGENTS.md from your rules and stack, a CLAUDE.md that imports it, and your skills. Written once, after you see it. The repo owns it from then on."
         case .stack: return "What new work should start from. Pick your defaults; existing projects keep what they use."
         case .habits: return "How you like to work, written once so every AI tool knows it. Like memory, but yours to edit. The Chat tab can also learn it from your recent sessions."

@@ -77,7 +77,7 @@ func workflowFileChecks() throws {
     let replaced = WorkflowSkillImport.add(found, stations: [:], replacing: ["write-spec"], to: theirs, workflow: named)
     let spec = replaced.playbook.skills.first { $0.name == "write-spec" }
     check(spec?.body.hasPrefix("Write it.") == true && spec?.reach == .personal && spec?.id == theirs.skills[0].id, "a replaced skill gets the new text, and keeps who it's for")
-    check(WorkflowSkillImport.importSummary(replaced) == "Imported the workflow, added 2 skills to the Playbook and replaced 1 skill.", "import says what it did: \(WorkflowSkillImport.importSummary(replaced))")
+    check(WorkflowSkillImport.importSummary(replaced) == "Imported the workflow, added 2 skills and replaced 1 skill.", "import says what it did: \(WorkflowSkillImport.importSummary(replaced))")
 
     // Undo.
     check(WorkflowSkillImport.undo(replaced, before: theirs.skills, in: replaced.playbook.skills) == theirs.skills, "undo puts every skill back")

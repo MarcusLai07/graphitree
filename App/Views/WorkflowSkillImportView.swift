@@ -6,9 +6,9 @@ struct PickedFolder: Identifiable {
     var id: String { url.path }
 }
 
-/// Adding finished skills from a folder to the Playbook. The person reads each one, picks the
-/// station that uses it, and only then is it added. From there it's served to every repo that
-/// follows the workflow. Importing a workflow is the same, with the folder's `workflow.json`
+/// Adding finished skills from a folder. The person reads each one, picks the station that uses it,
+/// and only then does it go with the changes that wait. Once those are saved, it's served to every
+/// repo that follows the workflow. Importing a workflow is the same, with the folder's `workflow.json`
 /// shown first: it replaces the workflow, and its stations say where its skills go.
 struct WorkflowSkillImportSheet: View {
     @Environment(AppModel.self) private var model
@@ -57,7 +57,7 @@ struct WorkflowSkillImportSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(bringsWorkflow ? "Import a Workflow" : "Add Skills to the Playbook").font(.headline)
+                Text(bringsWorkflow ? "Import a Workflow" : "Add Skills").font(.headline)
                 Text(AgentGuide.abbreviate(folder.path)).font(.callout).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -71,7 +71,7 @@ struct WorkflowSkillImportSheet: View {
                         importSection
                         if incoming != nil {
                             if !arrival.unchanged.isEmpty {
-                                Text("In the Playbook already, word for word: \(arrival.unchanged.joined(separator: ", ")).")
+                                Text("You have these already, word for word: \(arrival.unchanged.joined(separator: ", ")).")
                                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                             if !listed.isEmpty {
@@ -127,7 +127,7 @@ struct WorkflowSkillImportSheet: View {
             if let fileError {
                 Text(fileError).font(.callout).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true)
             } else if let incoming {
-                Text("Its workflow replaces yours as soon as you import it\(servedCount == 0 ? "" : servedCount == 1 ? ", also in the repo it's served to" : ", also in the \(servedCount) repos it's served to"). Until you save another change or close Workflow, Undo… brings yours back, with the Playbook's skills as they were.")
+                Text("Its workflow replaces yours as soon as you import it\(servedCount == 0 ? "" : servedCount == 1 ? ", also in the repo it's served to" : ", also in the \(servedCount) repos it's served to"). Until you save another change or close Workflow, Undo… brings yours back, with your skills as they were.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 WorkflowLineView(workflow: incoming, marked: Set(incoming.stations.map(\.id)).subtracting(workflow.stations.map(\.id)))
                     .padding(.vertical, 8)
@@ -141,7 +141,7 @@ struct WorkflowSkillImportSheet: View {
                     }
                 }
                 if !arrival.missing.isEmpty {
-                    Text("Named in it, but not in this folder or the Playbook: \(arrival.missing.joined(separator: ", ")). The workflow keeps the names, and they're served once you add the skills.")
+                    Text("Named in it, but not in this folder or among your skills: \(arrival.missing.joined(separator: ", ")). The workflow keeps the names, and they're served once you add the skills.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             } else {
@@ -158,7 +158,7 @@ struct WorkflowSkillImportSheet: View {
     private var intro: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
-                Text("Read each one before you add it. A skill on a station goes to every repo that follows this workflow, as a link that changes when you change the skill. One with no station stays in the Playbook, for new repos' starters.")
+                Text("Read each one before you add it. A skill on a station goes to every repo that follows this workflow, as a link that changes when you change the skill. One with no station isn't served: only a new repo's starter can have it.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 if !arrival.changed.isEmpty {
@@ -167,7 +167,7 @@ struct WorkflowSkillImportSheet: View {
                         replacing.formUnion(arrival.changed)
                     }
                     .buttonStyle(SoftButtonStyle())
-                    .help("Tick every skill the Playbook has a different version of, so this one replaces it")
+                    .help("Tick every skill you have a different version of, so this one replaces it")
                 }
                 if isSuggesting {
                     ProgressView().controlSize(.small)
@@ -216,14 +216,14 @@ struct WorkflowSkillImportSheet: View {
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if let existing, !isSame, incoming == nil {
-                    Toggle("Replace the Playbook's \(existing.name) with this one", isOn: Binding(get: { replacing.contains(name) }, set: { if $0 { replacing.insert(name) } else { replacing.remove(name) } }))
+                    Toggle("Replace your \(existing.name) with this one", isOn: Binding(get: { replacing.contains(name) }, set: { if $0 { replacing.insert(name) } else { replacing.remove(name) } }))
                         .toggleStyle(.checkbox)
                         .font(.caption)
                         .disabled(!chosen.contains(name))
                 }
                 let problems = item.skill.problems
                 if !problems.isEmpty {
-                    Text("Not served until it's fixed in Playbook › Skills: " + problems.joined(separator: " "))
+                    Text("Not served until it's fixed in Workflow › Skills: " + problems.joined(separator: " "))
                         .font(.caption).foregroundStyle(Palette.coral).fixedSize(horizontal: false, vertical: true)
                 }
                 Button(shown.contains(name) ? "Hide Text" : "Read It") {
@@ -258,9 +258,9 @@ struct WorkflowSkillImportSheet: View {
             notes.append("Left behind, as not text or too big: " + item.leftOut.prefix(4).joined(separator: ", ") + (item.leftOut.count > 4 ? " and \(item.leftOut.count - 4) more" : ""))
         }
         if isSame {
-            notes.append("Already in the Playbook, word for word. Adding it only puts it on the station picked.")
+            notes.append("You have it already, word for word. Adding it only puts it on the station picked.")
         } else if existing != nil {
-            notes.append("The Playbook has a different \(item.skill.name). It stays unless you \(incoming == nil ? "replace it" : "tick this one, which replaces it").")
+            notes.append("You have a different \(item.skill.name). It stays unless you \(incoming == nil ? "replace it" : "tick this one, which replaces it").")
         }
         let using = line.stations.filter { $0.skills.contains(item.skill.name) }.map(\.name)
         if incoming == nil, !using.isEmpty, existing == nil { notes.append("Named on \(using.joined(separator: " and ")) already, waiting for this skill.") }

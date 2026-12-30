@@ -9,11 +9,9 @@ struct WorkflowSkillsView: View {
     let workflow: Workflow
     let playbookSkills: [PlaybookSkill]
     let canAdd: Bool
-    /// Why skills can't be added while changes to the workflow wait.
-    let waitNote: String?
     /// The panel's, so an edited prompt is still there after a look at another tab.
     @Binding var draft: Draft
-    /// Adds skills to the Playbook, each on its station, and returns what to tell the person.
+    /// Puts skills with the changes that wait, each on its station, and returns what to tell the person.
     let add: ([WorkflowSkillImport.Found], [String: String], Set<String>, Workflow?) -> String
 
     /// What a folder is being picked for.
@@ -64,13 +62,13 @@ struct WorkflowSkillsView: View {
         }
     }
 
-    /// Where finished skills come back: into the Playbook, each on the station that uses it.
+    /// Where finished skills come back, each on the station that uses it.
     private var addCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Bring finished skills in").font(.body.weight(.semibold))
-                    Text("When your tool has saved the skills you picked or made, add them to your Playbook and pick the station each one is for. Every repo that follows this workflow gets them, and a change to one reaches them all.")
+                    Text("When your tool has saved the skills you picked or made, add them here and pick the station each one is for. Once you've reviewed them, every repo that follows this workflow gets them.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
@@ -78,9 +76,6 @@ struct WorkflowSkillsView: View {
                     .buttonStyle(SoftButtonStyle())
                     .disabled(!canAdd)
                     .help("Pick a skill's folder, a folder of skills, or a repo, and check each one before it's added")
-            }
-            if let waitNote {
-                Text("\(waitNote) Adding skills saves the workflow too.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let note = draft.addedNote {
                 Text(note).font(.callout).foregroundStyle(Palette.gold).fixedSize(horizontal: false, vertical: true)

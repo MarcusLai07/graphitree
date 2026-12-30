@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // The playbook: what AI tools should reach for when they build. Libraries you trust, the stack
@@ -183,7 +184,7 @@ extension Playbook {
     @discardableResult
     mutating func carrySkillRename(of id: UUID, from known: String) -> Bool {
         guard let name = skills.first(where: { $0.id == id })?.name else { return false }
-        guard !name.trimmingCharacters(in: .whitespaces).isEmpty, !skills.contains(where: { $0.id != id && $0.name == name }) else { return false }
+        guard !name.trimmingCharacters(in: .whitespaces).isEmpty, !isNameTaken(name, except: id) else { return false }
         // Another skill still called `known` is the one the stations mean.
         guard name != known, !skills.contains(where: { $0.id != id && $0.name == known }), var workflow else { return true }
         for index in workflow.stations.indices {
@@ -201,6 +202,29 @@ extension Playbook {
         self.workflow = workflow
         return true
     }
+
+    /// Gives a skill the name being typed, on its stations too, once it can have it. While that's blank or
+    /// another skill's, it gets back `before`, the one it had when the typing started, so nothing half
+    /// typed is kept and its stations never lose it.
+    mutating func renameSkill(_ id: UUID, typed: String, before: String) {
+        guard let index = skills.firstIndex(where: { $0.id == id }) else { return }
+        let known = skills[index].name, name = PlaybookSkill.suggestedName(typed)
+        skills[index].name = name.isEmpty || isNameTaken(name, except: id) ? before : name
+        carrySkillRename(of: id, from: known)
+    }
+
+    func isNameTaken(_ name: String, except id: UUID) -> Bool { skills.contains { $0.id != id && $0.name == name } }
+
+    /// Takes a skill away, and its name off the workflow, unless another skill has that name.
+    mutating func removeSkill(_ id: UUID) {
+        guard let name = skills.first(where: { $0.id == id })?.name else { return }
+        skills.removeAll { $0.id == id }
+        guard var workflow, !skills.contains(where: { $0.name == name }) else { return }
+        for index in workflow.stations.indices { workflow.stations[index].skills.removeAll { $0 == name } }
+        workflow.always.removeAll { $0 == name }
+        if workflow.team.leadSkill == name { workflow.team.leadSkill = nil }
+        self.workflow = workflow
+    }
 }
 
 struct PlaybookSkill: Codable, Identifiable, Hashable, Sendable {
@@ -211,7 +235,7 @@ struct PlaybookSkill: Codable, Identifiable, Hashable, Sendable {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .everywhere: return "Every new repo"
+            case .everywhere: return "Every repo"
             case .personal: return "Personal repos only"
             case .repos: return "Only the repos named"
             }
@@ -483,8 +507,8 @@ extension PlaybookRule {
 extension PlaybookSkill {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        id = values.value(.id, or: UUID())
         name = values.value(.name, or: "")
+        id = values.value(.id, or: Self.id(for: name))
         description = values.value(.description, or: "")
         body = values.value(.body, or: "")
         files = values.value(.files, or: [])
@@ -493,6 +517,14 @@ extension PlaybookSkill {
         claudeOnly = values.value(.claudeOnly, or: false)
         drafted = values.value(.drafted, or: false)
         source = values.value(.source, or: "")
+    }
+
+    /// For one written into the file by hand, without an id: the same on every read, or it would look
+    /// like another skill each time and nothing in Workflow could be saved.
+    fileprivate static func id(for text: String) -> UUID {
+        let bytes = Array(SHA256.hash(data: Data(text.utf8)))
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 }
 
@@ -537,7 +569,9 @@ extension Playbook {
         var skills: [PlaybookSkill] = []
         if var list = try? values.nestedUnkeyedContainer(forKey: .skills) {
             while !list.isAtEnd {
-                if let skill = try? list.decode(PlaybookSkill.self) {
+                if var skill = try? list.decode(PlaybookSkill.self) {
+                    // Two by hand with one name, or one copied with its id.
+                    if skills.contains(where: { $0.id == skill.id }) { skill.id = PlaybookSkill.id(for: "\(skill.name) \(skills.count)") }
                     skills.append(skill)
                 } else if (try? list.decode(SkippedValue.self)) == nil {
                     break
@@ -761,7 +795,7 @@ enum PlaybookFile {
     }
 
     /// The playbook, an empty one when there's no file, or an error when the file can't be read.
-    private static func read(from directory: URL) throws -> Playbook {
+    static func read(from directory: URL) throws -> Playbook {
         let url = directory.appendingPathComponent(jsonName)
         guard FileManager.default.fileExists(atPath: url.path) else { return Playbook() }
         let decoder = JSONDecoder()
@@ -782,17 +816,14 @@ enum PlaybookFile {
         return (try? JSONDecoder().decode(Playbook.Whole.self, from: Data(contentsOf: json))) == nil
     }
 
-    /// `mine` as it should be saved, by a screen that has held it since `known` was the workflow in
-    /// playbook.json. A workflow saved since then stays: only the Workflow screen's review changes it.
-    static func keepingWorkflow(_ mine: Playbook, known: Workflow?, in directory: URL) -> Playbook {
+    /// `mine` as the Playbook screen should save it: with the workflow and the skills that are in
+    /// playbook.json now, since only the review in Workflow changes those.
+    static func keepingWorkflowAndSkills(_ mine: Playbook, in directory: URL) -> Playbook {
         guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(jsonName).path),
-              let saved = try? read(from: directory), !WorkflowDraft.isSame(saved.workflow, known) else { return mine }
+              let saved = try? read(from: directory) else { return mine }
         var book = mine
         book.workflow = saved.workflow
-        for skill in mine.skills {
-            guard let was = saved.skills.first(where: { $0.id == skill.id })?.name, !was.isEmpty, was != skill.name else { continue }
-            book.carrySkillRename(of: skill.id, from: was)
-        }
+        book.skills = saved.skills
         return book
     }
 

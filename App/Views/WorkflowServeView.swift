@@ -824,7 +824,7 @@ struct WorkflowServeSheet: View {
 
     private var getsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            title("Graphitree's skills it gets", detail: "Links to the skills Graphitree keeps for this graph, so they change when you change them in the Playbook.")
+            title("Graphitree's skills it gets", detail: "Links to the skills Graphitree keeps for this graph, so they change when you change them in the Skills tab.")
             if plan.serve.isEmpty {
                 Text(WorkflowServing.uses(workflow).isEmpty
                      ? "The workflow names no skill yet. Add some in Skills. The repo still gets the notice, so its AI tools follow the workflow."

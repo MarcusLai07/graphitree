@@ -290,7 +290,7 @@ enum WorkflowChat {
     static func coverageInstructions(_ workflow: Workflow, skills: [WorkflowServing.OwnSkill], asksForJSON: Bool, forPlaybook: Bool = false) -> String {
         var lines: [String] = []
         if forPlaybook {
-            lines.append("You match AI skills the owner is adding to their Playbook in Graphitree, a Mac app, to the stations of their workflow. A skill fits a station when it does that station's job: every repo that follows the workflow then gets it at that station. Most skills fit one station; many fit none, such as a skill for one library or one file format.")
+            lines.append("You match AI skills the owner is adding to Graphitree, a Mac app, to the stations of their workflow. A skill fits a station when it does that station's job: every repo that follows the workflow then gets it at that station. Most skills fit one station; many fit none, such as a skill for one library or one file format.")
         } else {
             lines.append("You match a code repo's own AI skills to the stations of the owner's workflow in Graphitree, a Mac app. A skill covers a station when it does that station's job, so the owner's own skill for that station isn't needed in this repo. Most skills cover one station; many cover none, such as a skill for one library or one file format.")
         }

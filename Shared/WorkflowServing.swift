@@ -211,7 +211,8 @@ enum WorkflowServing {
         var path: String
         /// Its path under the root, such as `personal/kiln`.
         var project: String
-        /// The links it gains and loses, in words. Empty when they stay as they are.
+        /// The links it gains and loses, and the skills whose text changes, in words. Empty when
+        /// they stay as they are.
         var lines: [String]
         /// Its folder isn't there, so nothing is written for it.
         var isGone = false
@@ -219,8 +220,15 @@ enum WorkflowServing {
     }
 
     /// What saving this workflow would do in each served repo, by path. Nothing is written.
-    static func effects(of workflow: Workflow, playbook: Playbook, outDirectory: URL) -> [Effect] {
-        each(workflow, playbook: playbook, outDirectory: outDirectory) { waiting($1, plan: $2) }
+    /// With `saved`, the Playbook as it is, it also names the linked skills whose text would change.
+    static func effects(of workflow: Workflow, playbook: Playbook, saved: Playbook? = nil, outDirectory: URL) -> [Effect] {
+        func texts(_ book: Playbook) -> [String: String] { Dictionary(book.skills.map { ($0.name, SkillDiff.text(of: $0)) }, uniquingKeysWith: { first, _ in first }) }
+        let before = saved.map(texts) ?? [:], after = saved == nil ? [:] : texts(playbook)
+        return each(workflow, playbook: playbook, outDirectory: outDirectory) { _, record, plan in
+            let linked = Set(record.links)
+            let changed = plan.serve.filter { item in item.links.allSatisfy { linked.contains($0.path) } && before[item.skill] != after[item.skill] }.map(\.skill)
+            return waiting(record, plan: plan) + (changed.isEmpty ? [] : ["New text: \(changed.joined(separator: ", "))"])
+        }
     }
 
     /// What each served repo still lacks after a save, as it is on disk: links that couldn't be
@@ -400,11 +408,11 @@ enum WorkflowServing {
         }
         for (name, use) in uses(workflow) {
             guard let skill = byName[name] else {
-                plan.skipped.append(Skipped(skill: name, reason: "It isn't in the Playbook's skills."))
+                plan.skipped.append(Skipped(skill: name, reason: "There's no skill with this name in Workflow › Skills."))
                 continue
             }
             if skill.drafted {
-                plan.skipped.append(Skipped(skill: name, reason: "It's a draft. Check it in Playbook › Skills first."))
+                plan.skipped.append(Skipped(skill: name, reason: "It's a draft. Check it in Workflow › Skills first."))
                 continue
             }
             if let problem = skill.problems.first {

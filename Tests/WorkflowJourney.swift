@@ -151,10 +151,14 @@ func workflowJourney() throws -> Int {
     }
 
     head("9. What used to go wrong (fixed)")
-    // Renaming a skill in Playbook › Skills, as the Skills tab does it.
+    // Renaming a skill in Workflow › Skills: it waits with its stations, and the save after the review brings both.
+    var edited = book
     let specID = book.skills.first { $0.name == "write-spec" }?.id ?? UUID()
-    if let index = book.skills.firstIndex(where: { $0.id == specID }) { book.skills[index].name = "write-specs" }
-    book.carrySkillRename(of: specID, from: "write-spec")
+    if let index = edited.skills.firstIndex(where: { $0.id == specID }) { edited.skills[index].name = "write-specs" }
+    edited.carrySkillRename(of: specID, from: "write-spec")
+    let waiting = WorkflowDraft(from: book.workflow, to: edited.workflow, skills: .init(from: book.skills, to: edited.skills, startedFrom: book.skills))
+    step(waiting?.changes(from: book.workflow, skills: book.skills) == ["Renamed skill write-spec to write-specs"], "the review says once that write-spec is renamed")
+    book = waiting?.applied(to: book) ?? book
     workflow = book.workflow ?? workflow
     try save(book)
     step(workflow.station("shape")?.skills == ["write-specs"] && WorkflowServing.exists(kiln + "/.agents/skills/write-specs")

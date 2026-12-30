@@ -124,7 +124,7 @@ struct WorkflowTeamSettings: View {
                     Text("Graphitree's short instructions").tag(String?.none)
                     let names = playbookSkills.filter { PlaybookSkill.isValidName($0.name) }.map(\.name)
                     ForEach(names, id: \.self) { Text($0).tag(String?.some($0)) }
-                    if let skill = team.leadSkill, !names.contains(skill) { Text("\(skill) (not in the Playbook)").tag(String?.some(skill)) }
+                    if let skill = team.leadSkill, !names.contains(skill) { Text("\(skill) (no such skill)").tag(String?.some(skill)) }
                 }
                 .labelsHidden()
                 .fixedSize()
@@ -245,9 +245,9 @@ struct WorkflowTeamSettings: View {
     private var leadNote: String? {
         guard let name = team.leadSkill else { return nil }
         guard let skill = playbookSkills.first(where: { $0.name == name }) else {
-            return "\(name) isn't in the Playbook, so sessions get Graphitree's short instructions."
+            return "You have no skill called \(name), so sessions get Graphitree's short instructions."
         }
-        return skill.isReady ? "Linked into every served repo it's for." : "\(name) isn't ready yet, so sessions get Graphitree's short instructions. Check it in Playbook › Skills."
+        return skill.isReady ? "Linked into every served repo it's for." : "\(name) isn't ready yet, so sessions get Graphitree's short instructions. Check it in the Skills tab."
     }
 
     private func splitMenu(_ station: WorkflowStation) -> some View {

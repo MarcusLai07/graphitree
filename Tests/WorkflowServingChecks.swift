@@ -671,10 +671,10 @@ func workflowSkillImportChecks() throws {
           "replacing takes the new text and keeps the Playbook's id and reach")
     expectEqual(replaced.workflow, workflow, "with no station picked, the line doesn't change")
     expectEqual(WorkflowSkillImport.summary(kept, stations: ["write-spec": "shape", "plan-slices": "plan"]),
-                "Added write-spec to the Playbook, kept the Playbook's plan-slices. On stations now: write-spec at Shape and plan-slices at Plan.",
+                "Added write-spec, kept your plan-slices. On stations now: write-spec at Shape and plan-slices at Plan.",
                 "what was added, kept and placed, in words")
     expectEqual(WorkflowSkillImport.summary(replaced, stations: [:]),
-                "Added write-spec to the Playbook, replaced plan-slices. None is on a station, so they go only into new repos' starters.",
+                "Added write-spec, replaced plan-slices. None is on a station, so they go only into new repos' starters.",
                 "and when none is on a station")
 
     // From the folder to a served repo: once added and saved, the repo gets the skill on its station.
@@ -693,9 +693,9 @@ func workflowSkillImportChecks() throws {
     expectEqual(linked, "Fill in each heading.\n", "an added skill on a station reaches a served repo, files and all")
 
     for kind in WorkflowPrompts.Kind.allCases {
-        check(WorkflowPrompts.prompt(kind, for: .standard).contains("\"\(WorkflowPrompts.addSkillsName)\""), "\(kind.title): says how finished skills come into the Playbook")
+        check(WorkflowPrompts.prompt(kind, for: .standard).contains("\"\(WorkflowPrompts.addSkillsName)\""), "\(kind.title): says how finished skills come in")
     }
-    check(WorkflowChat.coverageInstructions(.standard, skills: [], asksForJSON: false, forPlaybook: true).contains("adding to their Playbook"),
+    check(WorkflowChat.coverageInstructions(.standard, skills: [], asksForJSON: false, forPlaybook: true).contains("adding to Graphitree"),
           "Suggest Stations asks which station uses a skill being added")
 }
 

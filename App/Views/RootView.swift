@@ -162,7 +162,10 @@ struct PanelContent: View {
         case .usage:
             UsageView(openModels: { open(.agents) })
         case .playbook:
-            PlaybookView(openModels: { open(.agents) })
+            PlaybookView(openModels: { open(.agents) }, openSkills: {
+                UserDefaults.standard.set(WorkflowTab.skills.rawValue, forKey: WorkflowView.lastTabKey)
+                open(.workflow)
+            })
         case .insights:
             InsightsView(openPlaybook: { open(.playbook) })
         case .workflow:

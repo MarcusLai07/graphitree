@@ -26,6 +26,9 @@ final class AppModel {
     var errorMessage: String?
     /// Changes to the workflow wait to be reviewed, so its row in the rail says so.
     var workflowChangesWait = false
+    /// Goes up when those changes are kept or the playbook is saved, so Workflow and the Playbook's chat
+    /// take it in when they're open in another window.
+    var workflowWrites = 0
 
     private(set) var codegraph: CodegraphState = .missing
     /// "Not now" on the install or the move screen, until the next launch.
@@ -822,6 +825,7 @@ final class AppModel {
         } catch {
             return error.localizedDescription
         }
+        workflowWrites += 1
         // Repos the workflow is served to link to these skills, so they change with the playbook.
         WorkflowServing.refreshStore(outDirectory: directory)
         if directory.standardizedFileURL == playbookDirectory.standardizedFileURL {

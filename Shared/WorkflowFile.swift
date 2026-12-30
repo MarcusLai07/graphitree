@@ -78,7 +78,7 @@ enum WorkflowFile {
         var leftOut: [String] = []
         for (name, _) in WorkflowServing.uses(workflow) {
             guard let skill = byName[name] else {
-                leftOut.append("\(name): it isn't in the Playbook")
+                leftOut.append("\(name): you have no skill called that")
                 continue
             }
             if skill.drafted || !skill.problems.isEmpty {
@@ -181,7 +181,7 @@ extension WorkflowSkillImport {
     static func importSummary(_ outcome: Outcome) -> String {
         func count(_ names: [String]) -> String { names.count == 1 ? "1 skill" : "\(names.count) skills" }
         var parts: [String] = []
-        if !outcome.added.isEmpty { parts.append("added \(count(outcome.added)) to the Playbook") }
+        if !outcome.added.isEmpty { parts.append("added \(count(outcome.added))") }
         if !outcome.replaced.isEmpty { parts.append("replaced \(count(outcome.replaced))") }
         return "Imported the workflow" + (parts.isEmpty ? "." : ", " + parts.joined(separator: " and ") + ".")
     }

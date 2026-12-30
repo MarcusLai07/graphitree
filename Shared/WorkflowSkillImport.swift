@@ -131,9 +131,9 @@ enum WorkflowSkillImport {
             names.count <= 1 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
         }
         var parts: [String] = []
-        if !outcome.added.isEmpty { parts.append("Added \(list(outcome.added)) to the Playbook") }
+        if !outcome.added.isEmpty { parts.append("Added \(list(outcome.added))") }
         if !outcome.replaced.isEmpty { parts.append("replaced \(list(outcome.replaced))") }
-        if !outcome.kept.isEmpty { parts.append("kept the Playbook's \(list(outcome.kept))") }
+        if !outcome.kept.isEmpty { parts.append("kept your \(list(outcome.kept))") }
         var text = parts.joined(separator: ", ")
         if let first = text.first { text = first.uppercased() + text.dropFirst() } else { text = "Nothing changed" }
         let placed = (outcome.added + outcome.replaced + outcome.kept).filter { stations[$0] != nil }

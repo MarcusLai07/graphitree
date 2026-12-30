@@ -26,7 +26,7 @@ struct RuleDraft: Codable, Equatable, Sendable {
     var replaces: String = ""
 }
 
-/// A skill the chat writes or rewrites, named by `name`. It's saved as a draft for the owner to check.
+/// A skill the chat writes or rewrites, named by `name`. It waits in Workflow for the owner's review (`WorkflowDraft.keepSkill`).
 struct SkillDraft: Codable, Equatable, Sendable {
     var name: String
     var description: String = ""
@@ -222,7 +222,7 @@ enum PlaybookChat {
     }
 
     /// What the model is told: its job, the questions, the playbook now and what the projects use.
-    static func instructions(playbook: Playbook, scan: StackScanResult?, searchesWeb: Bool, asksForJSON: Bool, extraContext: String? = nil) -> String {
+    static func instructions(playbook: Playbook, scan: StackScanResult?, searchesWeb: Bool, asksForJSON: Bool, turns: [ChatTurn] = [], extraContext: String? = nil) -> String {
         var lines: [String] = []
         lines.append("You are the Playbook assistant in Graphitree, a Mac app that keeps a developer's code knowledge base. The playbook tells AI coding tools which libraries to reach for, what new work starts from, and how the owner likes to work. Graphitree writes it into the knowledge base, so every AI tool the owner uses sees it.")
         lines.append("")
@@ -239,7 +239,7 @@ enum PlaybookChat {
         lines.append("- A stack change gives the complete new list of choices for one question. Use the option names below where they fit; other names are allowed. notes holds exceptions, or is empty.")
         lines.append("- A habit change gives the complete new text for one prompt. Keep what's already there unless the owner asks to replace it.")
         lines.append("- A rule change adds a rule that isn't about one library, such as \"One primitive system per app\": text is one short instruction, and category is one of the categories below, or empty for a rule that applies everywhere. To change a rule, put its current text in replaces; to remove one, put its text in replaces and leave text empty. Otherwise replaces is empty.")
-        lines.append("- A skill change writes one skill in the Agent Skills format that new repos get as .agents/skills/<name>/SKILL.md: name is lowercase letters, digits and single hyphens (it's also the folder); description says what it does and when to use it, in under 1024 characters; body is the instructions in Markdown, without frontmatter. Write it generically, for any of the owner's repos: no project names, paths or details from one repo. To rewrite a skill already in the playbook, use its exact name.")
+        lines.append("- A skill change writes one skill in the Agent Skills format that new repos get as .agents/skills/<name>/SKILL.md: name is lowercase letters, digits and single hyphens (it's also the folder); description says what it does and when to use it, in under 1024 characters; body is the instructions in Markdown, without frontmatter. Write it generically, for any of the owner's repos: no project names, paths or details from one repo. To rewrite a skill the owner has, use its exact name and start from its text below, keeping what the owner didn't ask to change. If its text isn't below, ask which skill they mean by its name, and leave skills empty. It waits in Workflow › Skills until the owner has reviewed it, and only then do repos get it.")
         if asksForJSON {
             lines.append("- Answer with one JSON object and nothing else: {\"reply\": string, \"libraries\": [...], \"stack\": [...], \"habits\": [...], \"rules\": [...], \"skills\": [...]}, using the fields above, each change with a \"reason\". Stack changes use \"question\", \"choices\" and \"notes\"; habit changes use \"prompt\" and \"text\"; rule changes use \"text\", \"category\" and \"replaces\"; skill changes use \"name\", \"description\" and \"body\".")
         }
@@ -261,6 +261,10 @@ enum PlaybookChat {
         lines.append("")
         lines.append("The playbook now:")
         lines.append(playbookText(playbook))
+        if let texts = skillTexts(playbook, namedIn: turns) {
+            lines.append("")
+            lines.append(texts)
+        }
         if let scan = scanText(scan) {
             lines.append("")
             lines.append(scan)
@@ -328,6 +332,20 @@ enum PlaybookChat {
             lines.append("- \(prompt.id): \(playbook.habits[prompt.id]!.replacingOccurrences(of: "\n", with: " "))")
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// The whole text of each skill the conversation names, since applying a rewrite replaces it. All of
+    /// them would be too much to send every time.
+    static func skillTexts(_ playbook: Playbook, namedIn turns: [ChatTurn]) -> String? {
+        let said = history(turns).map(\.text).joined(separator: "\n").lowercased()
+        let named = playbook.skills.filter { skill in
+            guard !skill.name.isEmpty else { return false }
+            // Also "write spec", as it's said out loud.
+            let name = skill.name.lowercased().split(separator: "-").map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[- ]")
+            return said.range(of: "(?<![a-z0-9-])\(name)(?![a-z0-9-])", options: .regularExpression) != nil
+        }
+        guard !named.isEmpty else { return nil }
+        return named.map { "The text of the skill \($0.name) now:\n<skill-text>\n\($0.body)\n</skill-text>" }.joined(separator: "\n\n")
     }
 
     /// What the owner's projects use, from Graphitree's scan, so suggestions start from what's real.
@@ -535,17 +553,23 @@ enum PlaybookChat {
             } else if !text.isEmpty, !result.rules.contains(where: { key($0.text) == key(text) }) {
                 result.rules.append(PlaybookRule(text: text, category: category))
             }
-        case .skill:
-            guard let draft = change.skill else { return result }
-            if let index = result.skills.firstIndex(where: { $0.name == draft.name }) {
-                if !draft.description.isEmpty { result.skills[index].description = draft.description }
-                result.skills[index].body = draft.body
-                result.skills[index].drafted = true
-            } else {
-                result.skills.append(PlaybookSkill(name: draft.name, description: draft.description, body: draft.body, drafted: true))
-            }
+        // Repos are served the saved skills, so this one waits for a review (`WorkflowDraft.keepSkill`).
+        case .skill: return result
         }
         return result
+    }
+
+    /// `skills` with what the chat wrote in them. One that was checked stays checked, since a draft would
+    /// be taken out of the repos that have it.
+    static func writing(_ draft: SkillDraft, into skills: [PlaybookSkill]) -> [PlaybookSkill] {
+        var skills = skills
+        if let index = skills.firstIndex(where: { $0.name == draft.name }) {
+            if !draft.description.isEmpty { skills[index].description = draft.description }
+            skills[index].body = draft.body
+        } else {
+            skills.append(PlaybookSkill(name: draft.name, description: draft.description, body: draft.body, drafted: true))
+        }
+        return skills
     }
 
     /// A short name for a change, such as "Add Sonner" or "UI components: shadcn/ui, Radix UI".
@@ -584,7 +608,7 @@ enum PlaybookChat {
     ) async throws -> ChatReply {
         switch engine.backend {
         case .claudeCode(let command):
-            let instructions = instructions(playbook: playbook, scan: scan, searchesWeb: true, asksForJSON: false, extraContext: extraContext)
+            let instructions = instructions(playbook: playbook, scan: scan, searchesWeb: true, asksForJSON: false, turns: turns, extraContext: extraContext)
             let arguments = cliArguments(prompt: cliPrompt(turns), instructions: instructions)
             return try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -618,7 +642,7 @@ enum PlaybookChat {
         var body: [String: Any] = [
             "model": model,
             "max_tokens": 16_000,
-            "system": instructions(playbook: playbook, scan: scan, searchesWeb: false, asksForJSON: !structured, extraContext: extraContext),
+            "system": instructions(playbook: playbook, scan: scan, searchesWeb: false, asksForJSON: !structured, turns: turns, extraContext: extraContext),
             "messages": history(turns).map { ["role": $0.role.rawValue, "content": $0.text] },
         ]
         if structured {
@@ -647,7 +671,7 @@ enum PlaybookChat {
     }
 
     private static func sendOpenAI(_ turns: [ChatTurn], playbook: Playbook, scan: StackScanResult?, url: String, headers: [String: String], model: String, extraContext: String?) async throws -> ChatReply {
-        var messages: [[String: Any]] = [["role": "system", "content": instructions(playbook: playbook, scan: scan, searchesWeb: false, asksForJSON: true, extraContext: extraContext)]]
+        var messages: [[String: Any]] = [["role": "system", "content": instructions(playbook: playbook, scan: scan, searchesWeb: false, asksForJSON: true, turns: turns, extraContext: extraContext)]]
         messages += history(turns).map { ["role": $0.role.rawValue, "content": $0.text] }
         let (status, object) = try await post(url, headers: headers, body: ["model": model, "messages": messages])
         guard (200..<300).contains(status) else { throw PlaybookError(message: apiError(object, status: status)) }

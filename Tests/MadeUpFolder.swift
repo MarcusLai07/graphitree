@@ -129,6 +129,21 @@ enum MadeUpFolder {
             playbook.libraries.append(library)
         }
         playbook.habits["always"] = "Explain changes in plain language."
+        func skill(_ name: String, _ about: String, _ text: String, isDraft: Bool = false) -> PlaybookSkill { PlaybookSkill(name: name, description: about, body: text, drafted: isDraft) }
+        playbook.skills = [
+            skill("house-rules", "How to work in any repo. Load it at the start of every task.", "# House rules\n\nAsk before you open a window.\n\nSay what ran and what didn't."),
+            skill("write-spec", "Writes the design before building. Use when a request leaves something open.", "# Write the spec\n\nAsk what it's for.\n\nWrite down what's decided, and why."),
+            skill("plan-slices", "Cuts approved work into slices, each with its own check.", "# Plan in slices\n\nOne slice, one check."),
+            skill("test-first", "Builds a slice from a failing test. Use when a plan is approved.", "# Test first\n\nWatch it fail before you write the code."),
+            skill("review-pass", "Reviews a change before it merges.", "# Review\n\nRead the callers too."),
+            skill("release-notes", "Writes release notes for the people who use the app.", "# Release notes\n\nSay what changed for them.", isDraft: true),
+        ]
+        var workflow = Workflow.standard
+        for (station, names) in [("shape", ["write-spec"]), ("plan", ["plan-slices", "write-spec"]), ("build", ["test-first"]), ("review", ["review-pass", "test-first"])] {
+            if let at = workflow.index(of: station) { workflow.stations[at].skills = names }
+        }
+        workflow.always = ["house-rules"]
+        playbook.workflow = workflow
         try PlaybookFile.save(playbook, to: data, now: now)
 
         // MARK: The index

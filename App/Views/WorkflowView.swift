@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// The workflow: how work moves from idea to production, as one line of stations the person can
-/// change by hand or by asking their AI model. Changes wait in a draft (`WorkflowDraft`) until the
-/// person has reviewed them. Saved, it's in playbook.json, so it's backed up with the playbook and
-/// stays with this graph.
+/// change by hand or by asking their AI model, and the skills used along it. Changes wait in a
+/// draft (`WorkflowDraft`) until the person has reviewed them. Saved, both are in playbook.json, so
+/// they're backed up with the playbook and stay with this graph.
 struct WorkflowView: View {
     @Environment(AppModel.self) private var model
     let openModels: () -> Void
@@ -18,7 +18,7 @@ struct WorkflowView: View {
         _tab = State(initialValue: launchTab ?? lastTab ?? .line)
     }
 
-    private static let lastTabKey = "workflowLastTab"
+    static let lastTabKey = "workflowLastTab"
 
     @State private var tab: WorkflowTab
     /// Kept here, so a tab has what it had when you come back to it.
@@ -50,13 +50,15 @@ struct WorkflowView: View {
     /// What saving would do in each served repo, worked out when the review opens.
     @State private var effects: [WorkflowServing.Effect] = []
     @State private var reviewProblem: String?
-    /// The skill whose details are open, by the place it's named in.
-    @State private var openSkill: String?
     /// Something was saved while Workflow was open, so the playbook's backup is due.
     @State private var isDirty = false
     @State private var backup = PlaybookBackupSettings()
-    /// The Playbook's skills, which stations can name.
+    /// The skills, which stations can name, with any changes that wait to be reviewed.
     @State private var playbookSkills: [PlaybookSkill] = []
+    /// The ones in playbook.json, which repos have.
+    @State private var savedSkills: [PlaybookSkill] = []
+    /// What was saved when the first of the waiting changes to them was made.
+    @State private var skillsStartedFrom: [PlaybookSkill] = []
     /// Goes up after each save, which also brings served repos up to date.
     @State private var saves = 0
 
@@ -97,13 +99,16 @@ struct WorkflowView: View {
 
     /// The changes that wait, or nil when the screen shows what's saved.
     private var draft: WorkflowDraft? {
-        isLoaded ? WorkflowDraft(from: saved, to: isCustom ? workflow : nil, startedFrom: startedFrom) : nil
+        guard isLoaded else { return nil }
+        return WorkflowDraft(from: saved, to: isCustom ? workflow : nil, startedFrom: startedFrom,
+                             skills: .init(from: savedSkills, to: playbookSkills, startedFrom: skillsStartedFrom))
     }
 
     private static let draftFirst = "Save or discard the changes that wait first."
 
     var body: some View {
-        let changes = draft?.changes(from: saved) ?? []
+        let draft = draft
+        let changes = draft?.changes(from: saved, skills: savedSkills) ?? []
         // Read here, not in the sheet's closure: a sheet is handed what this body last read.
         let effects = effects, reviewProblem = reviewProblem
         return VStack(spacing: 0) {
@@ -157,12 +162,8 @@ struct WorkflowView: View {
                         .disabled(!canSave)
                     case .team: teamTab.disabled(!canSave)
                     case .skills:
-                        Group {
-                            alwaysSection
-                            stationSkillsSection
-                        }
-                        .disabled(!canSave)
-                        WorkflowSkillsView(workflow: workflow, playbookSkills: playbookSkills, canAdd: canSave && isLoaded && changes.isEmpty, waitNote: changes.isEmpty ? nil : Self.draftFirst, draft: $skillsDraft, add: addSkills)
+                        WorkflowSkillsList(book: onScreen, edit: editSkills).disabled(!canSave)
+                        WorkflowSkillsView(workflow: workflow, playbookSkills: playbookSkills, canAdd: canSave && isLoaded, draft: $skillsDraft, add: addSkills)
                     case .repos: WorkflowServeView(repos: repos, workflow: saved ?? .standard, draft: workflow, changesWait: !changes.isEmpty, canServe: canSave, edit: edit)
                     }
                 }
@@ -178,6 +179,8 @@ struct WorkflowView: View {
         }
         .onChange(of: tab) { UserDefaults.standard.set(tab.rawValue, forKey: Self.lastTabKey) }
         .onChange(of: saves) { repos.recompute(saved ?? .standard, model: model) }
+        .onChange(of: model.workflowWrites) { takeChanges() }
+        .onChange(of: isReviewing) { if !isReviewing { takeChanges() } }
         .task {
             await load()
             // Only once the workflow is here: each repo is held against it.
@@ -202,10 +205,10 @@ struct WorkflowView: View {
             }
         }
         .sheet(isPresented: $isReviewing) {
-            WorkflowReviewSheet(changes: changes, effects: effects, isBehind: draft?.isBehind(saved) == true, problem: reviewProblem,
+            WorkflowReviewSheet(changes: draft?.workflowChanges(from: saved, skills: savedSkills) ?? [], skills: draft?.skillChanges(from: savedSkills) ?? [], effects: effects, isBehind: draft?.isBehind(saved, skills: savedSkills) == true, problem: reviewProblem,
                                 save: saveDraft, discard: discardDraft) { isReviewing = false }
         }
-        .confirmationDialog(WorkflowReviewSheet.discardTitle(changes), isPresented: $isDiscarding) {
+        .confirmationDialog(WorkflowReviewSheet.discardTitle(changes.count), isPresented: $isDiscarding) {
             Button("Discard", role: .destructive) { discardDraft() }
         } message: {
             Text(WorkflowReviewSheet.discardMessage)
@@ -213,7 +216,7 @@ struct WorkflowView: View {
         .confirmationDialog("Undo the import?", isPresented: $isConfirmingUndo) {
             Button("Undo Import", role: .destructive) { if let undo { undoLast(undo) } }
         } message: {
-            Text("The workflow and the Playbook's skills go back to how they were before it, \(repos.rows.isEmpty ? "at once" : "and every served repo is updated at once").")
+            Text("The workflow and your skills go back to how they were before it, \(repos.rows.isEmpty ? "at once" : "and every served repo is updated at once").")
         }
         .confirmationDialog("Put Graphitree's default workflow back?", isPresented: $isConfirmingReset) {
             Button("Reset Workflow", role: .destructive) { reset() }
@@ -275,7 +278,7 @@ struct WorkflowView: View {
     private func draftBar(_ changes: [String]) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "pencil.circle.fill").foregroundStyle(Palette.gold)
-            Text(changes.count == 1 ? "1 change isn't saved yet: \(changes[0])" : "\(changes.count) changes aren't saved yet. Your repos keep the saved workflow.")
+            Text(changes.count == 1 ? "1 change isn't saved yet: \(changes[0])" : "\(changes.count) changes aren't saved yet. Your repos keep what's saved.")
                 .font(.callout)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -362,127 +365,21 @@ struct WorkflowView: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.gold.opacity(0.3)))
     }
 
-    /// The Playbook skills to use at a station, which repos it's served to get.
+    /// The skills to use at a station, which repos it's served to get.
     private func stationSkills(_ station: WorkflowStation) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Skills").font(.subheadline.weight(.semibold))
             Text(playbookSkills.isEmpty
-                 ? "Skills come from Playbook › Skills. Add one there, then pick it here."
-                 : "Playbook skills to use here. A repo you serve the workflow to gets them when its own skills leave this station empty.")
+                 ? "You have no skills yet. Make one in the Skills tab, then pick it here."
+                 : "Skills to use here. A repo you serve the workflow to gets them when its own skills leave this station empty.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            skillChips(station.skills, id: station.id, place: station.name.isEmpty ? "this station" : station.name) { change in
-                edit { book in
-                    if let at = book.index(of: station.id) { change(&book.stations[at].skills) }
-                }
+            WorkflowSkillChips(names: station.skills, skills: playbookSkills, workflow: workflow, place: station.name.isEmpty ? "this station" : station.name) { name in
+                edit { book in if let at = book.index(of: station.id) { book.stations[at].skills.append(name) } }
+            } remove: { name in
+                edit { book in if let at = book.index(of: station.id) { book.stations[at].skills.removeAll { $0 == name } } }
             }
-        }
-    }
-
-    /// Skills that belong to no single station.
-    private var alwaysSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("For all work").font(.headline)
-                Text("Skills that hold at every station, such as house rules. Every repo you serve the workflow to gets them.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if playbookSkills.isEmpty && workflow.always.isEmpty {
-                Text("No skills in the Playbook yet.").font(.callout).foregroundStyle(.secondary)
-            } else {
-                skillChips(workflow.always, id: "", place: "this list") { change in edit { change(&$0.always) } }
-            }
-        }
-    }
-
-    /// Every station's skills in one list: the same setting as in each station's editor.
-    private var stationSkillsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("By station", detail: playbookSkills.isEmpty
-                         ? "Skills come from Playbook › Skills. Add one there, then pick it here."
-                         : "A repo you serve the workflow to gets a station's skills when its own leave that station empty.")
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(workflow.stations) { station in
-                    if station.id != workflow.stations.first?.id { Rectangle().fill(Palette.hairline).frame(height: 1) }
-                    HStack(alignment: .top, spacing: 12) {
-                        Text(station.name.isEmpty ? "Untitled" : station.name).font(.callout.weight(.semibold)).frame(width: 110, height: 26, alignment: .leading)
-                        skillChips(station.skills, id: station.id, place: station.name.isEmpty ? "this station" : station.name) { change in
-                            edit { book in
-                                if let at = book.index(of: station.id) { change(&book.stations[at].skills) }
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                }
-            }
-            .cardSurface()
-        }
-    }
-
-    /// Skill names, each opening its details, with an × to take it off, and a menu to add one.
-    /// `change` is handed the list to edit.
-    private func skillChips(_ names: [String], id: String, place: String, change: @escaping ((inout [String]) -> Void) -> Void) -> some View {
-        let byName = Dictionary(playbookSkills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        let addable = playbookSkills.filter { !names.contains($0.name) && PlaybookSkill.isValidName($0.name) }
-        return FlowLayout(spacing: 6) {
-            ForEach(names, id: \.self) { name in
-                skillChip(name, skill: byName[name], id: id, place: place) { change { $0.removeAll { $0 == name } } }
-            }
-            if !addable.isEmpty {
-                Menu {
-                    ForEach(addable) { skill in
-                        Button(skill.drafted ? "\(skill.name) (draft)" : skill.name) {
-                            change { $0.append(skill.name) }
-                        }
-                    }
-                } label: {
-                    Label("Add Skill", systemImage: "plus")
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                // As tall as the chips beside it.
-                .frame(height: 26)
-            }
-        }
-    }
-
-    private func skillChip(_ name: String, skill: PlaybookSkill?, id: String, place: String, remove: @escaping () -> Void) -> some View {
-        let note = skill == nil ? "not in the Playbook" : skill?.drafted == true ? "draft" : skill?.isReady == false ? "not ready" : nil
-        let key = id + "/" + name
-        return HStack(spacing: 0) {
-            Button { openSkill = key } label: {
-                HStack(spacing: 5) {
-                    Text(name)
-                    if let note { Text(note).foregroundStyle(Palette.coral) }
-                }
-                .padding(.leading, 10)
-                .padding(.trailing, 4)
-                .frame(height: 26)
-                .contentShape(Rectangle())
-            }
-            .help(note.map { "See what \(name) does. It isn't served while it's \($0 == "draft" ? "a draft" : $0)." } ?? "See what \(name) does")
-            Button(action: remove) {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 4)
-                    .padding(.trailing, 10)
-                    .frame(height: 26)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Take \(name) off \(place)")
-            .help("Take \(name) off \(place)")
-        }
-        .buttonStyle(.plain)
-        .background(Color.white.opacity(0.07), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
-        .popover(isPresented: Binding(get: { openSkill == key }, set: { if !$0, openSkill == key { openSkill = nil } }), arrowEdge: .bottom) {
-            WorkflowSkillCard(name: name, skill: skill, workflow: workflow)
         }
     }
 
@@ -1008,19 +905,9 @@ struct WorkflowView: View {
         } else if PlaybookFile.hasUnread(in: directory) {
             message = "Part of \(PlaybookFile.jsonName) couldn't be read, so some of your workflow or skills may not be shown. Before anything new is saved, the file is kept beside it as playbook.unreadable-….json."
         }
-        let book = PlaybookFile.load(from: directory)
-        saved = book.workflow
-        startedFrom = saved
-        workflow = saved ?? .standard
-        isCustom = saved != nil
         // Without the saved workflow there's nothing to hold changes against, so they stay on disk.
-        if canSave, let waiting = WorkflowDraft.load(from: directory) {
-            keptDraft = waiting
-            startedFrom = waiting.base
-            workflow = waiting.workflow ?? .standard
-            isCustom = waiting.workflow != nil
-        }
-        playbookSkills = book.skills
+        keptDraft = canSave ? WorkflowDraft.load(from: directory) : nil
+        show(keptDraft, over: PlaybookFile.load(from: directory))
         backup = PlaybookBackupStore.load(for: directory)
         isLoaded = true
         model.workflowChangesWait = draft != nil
@@ -1038,6 +925,7 @@ struct WorkflowView: View {
             workflow.stations[0].skills.append("write-spec")
             workflow.stations[1].steps.removeFirst()
             isCustom = true
+            if !playbookSkills.isEmpty { playbookSkills[0].body += "\nSay what you left out." }
         }
         if UserDefaults.standard.bool(forKey: "workflowSample") { showSample() }
     }
@@ -1070,6 +958,53 @@ struct WorkflowView: View {
         keepSoon()
     }
 
+    /// The workflow and the skills on screen, as a Playbook that holds nothing else.
+    private var onScreen: Playbook {
+        var book = Playbook()
+        (book.workflow, book.skills) = (workflow, playbookSkills)
+        return book
+    }
+
+    /// Changes the skills on screen, and the workflow with them when they're renamed, removed or moved.
+    private func editSkills(_ change: (inout Playbook) -> Void) {
+        guard canSave else { return }
+        var book = onScreen
+        change(&book)
+        let losesName = !Set(playbookSkills.map(\.name)).isSubset(of: book.skills.map(\.name))
+        playbookSkills = book.skills
+        if let changed = book.workflow, changed != workflow {
+            workflow = changed
+            isCustom = true
+            dropUndo()
+        } else if losesName {
+            dropUndo()
+        }
+        message = nil
+        keepSoon()
+    }
+
+    /// Undoing a change from before would bring a skill's old name back to its stations, or take back
+    /// what another window changed. An import's Undo is about what's saved, so it stays.
+    private func dropUndo() {
+        if undo?.imported == nil { undo = nil }
+    }
+
+    /// Another window, or the Playbook's chat, kept or saved changes. They come on screen here too, or the
+    /// next edit here would write over them.
+    private func takeChanges() {
+        // A review that's open looks again before it saves, and this is done once it's closed.
+        guard isLoaded, canSave, !isReviewing, let loadedFrom, let book = try? PlaybookFile.read(from: loadedFrom), !WorkflowDraft.isUnreadable(in: loadedFrom) else { return }
+        let there = WorkflowDraft.load(from: loadedFrom)
+        let isSavedAgain = book.skills != savedSkills || !WorkflowDraft.isSame(book.workflow, saved)
+        guard there != keptDraft || isSavedAgain else { return }
+        // Repos plans its links by what's saved.
+        if isSavedAgain { saves += 1 }
+        let joined = WorkflowDraft.joining(draft, kept: keptDraft, there: there)
+        dropUndo()
+        keptDraft = there
+        show(joined, over: book)
+    }
+
     /// Keeps the draft shortly after an edit, so typing doesn't write the file on every key.
     private func keepSoon() {
         keepTask?.cancel()
@@ -1084,17 +1019,24 @@ struct WorkflowView: View {
         keepTask?.cancel()
         keepTask = nil
         guard isLoaded, canSave, let loadedFrom else { return }
+        let draft = draft
+        if draft?.changesWorkflow != true {
+            // The default, edited and put back, is still followed.
+            startedFrom = saved
+            isCustom = saved != nil
+        }
+        if draft?.skills == nil { skillsStartedFrom = savedSkills }
         if let draft {
             do {
                 try WorkflowDraft.keep(draft, in: loadedFrom)
-                keptDraft = draft
+                // As it reads back, which can be tidier than what's typed so far.
+                keptDraft = WorkflowDraft.load(from: loadedFrom)
+                model.workflowWrites += 1
             } catch {
                 message = "Couldn't keep your changes for later: \(error.localizedDescription) They're lost if you close Workflow before saving."
             }
         } else {
-            // The default, edited and put back, is still followed.
-            startedFrom = saved
-            isCustom = saved != nil
+            if keptDraft != nil { model.workflowWrites += 1 }
             try? WorkflowDraft.clear(keptDraft, in: loadedFrom)
             keptDraft = nil
         }
@@ -1112,16 +1054,18 @@ struct WorkflowView: View {
             return nil
         }
         let book = PlaybookFile.load(from: loadedFrom)
-        saved = book.workflow
-        playbookSkills = book.skills
+        show(draft, over: book)
         return book
     }
 
-    /// Puts the saved workflow on screen.
-    private func showSaved() {
-        workflow = saved ?? .standard
-        isCustom = saved != nil
-        startedFrom = saved
+    /// Puts what's saved on screen, with the changes that wait over it.
+    private func show(_ waiting: WorkflowDraft?, over book: Playbook) {
+        // Undoing an import would take back a workflow that was saved after it.
+        if !WorkflowDraft.isSame(saved, book.workflow) { undo = nil }
+        let shown = WorkflowDraft.shown(waiting, over: book)
+        (saved, savedSkills) = (book.workflow, book.skills)
+        (workflow, isCustom, startedFrom) = (shown.workflow, shown.isCustom, shown.startedFrom)
+        (playbookSkills, skillsStartedFrom) = (shown.skills, shown.skillsStartedFrom)
         if let selected, workflow.station(selected) == nil { self.selected = nil }
     }
 
@@ -1132,8 +1076,6 @@ struct WorkflowView: View {
         guard draft == nil else { return (nil, Self.draftFirst) }
         guard let book = readSaved() else { return (nil, "Graphitree can't read \(PlaybookFile.jsonName) any more. Open the Playbook to see what happened.") }
         guard WorkflowDraft.isSame(known, saved) else {
-            showSaved()
-            undo = nil
             saves += 1
             return (nil, "Another workflow was saved meanwhile. It's on screen now, so look at it and try again.")
         }
@@ -1142,45 +1084,59 @@ struct WorkflowView: View {
 
     private func review() {
         keepDraft()
-        guard canSave, let book = readSaved(), let loadedFrom else { return }
-        guard draft != nil else { return }
+        guard canSave, let book = readSaved() else { return }
+        guard let draft else { return nothingLeft() }
         reviewProblem = nil
-        effects = WorkflowServing.effects(of: workflow, playbook: book, outDirectory: loadedFrom)
+        effects = effectsOfSaving(draft.applied(to: book), over: book)
         isReviewing = true
+    }
+
+    /// The same changes were saved elsewhere meanwhile, word for word.
+    private func nothingLeft() {
+        isReviewing = false
+        message = "Nothing was left to save: what's saved is the same now."
+        keepDraft()
+    }
+
+    private func effectsOfSaving(_ book: Playbook, over saved: Playbook) -> [WorkflowServing.Effect] {
+        loadedFrom.map { WorkflowServing.effects(of: book.workflow ?? .standard, playbook: book, saved: saved, outDirectory: $0) } ?? []
     }
 
     /// Saves what was reviewed and brings every served repo up to date. playbook.json is read again
     /// first, so nothing else in it changes.
     private func saveDraft() {
-        let known = saved, shown = effects
-        guard canSave, var book = readSaved(), let loadedFrom else { return }
-        effects = WorkflowServing.effects(of: workflow, playbook: book, outDirectory: loadedFrom)
-        guard WorkflowDraft.isSame(known, saved), effects == shown else {
+        let known = saved, knownSkills = savedSkills, shown = effects
+        guard canSave, let read = readSaved(), let loadedFrom else { return }
+        guard let draft else { return nothingLeft() }
+        let book = draft.applied(to: read)
+        effects = effectsOfSaving(book, over: read)
+        guard WorkflowDraft.isSame(known, saved), knownSkills == savedSkills, effects == shown else {
             reviewProblem = "Nothing was saved yet: something else changed while this was open. The list is up to date now, so look again."
             return
         }
-        book.workflow = isCustom ? workflow : nil
         if let error = model.savePlaybook(book, in: loadedFrom) {
-            reviewProblem = "Couldn't save the workflow: \(error)"
+            reviewProblem = "Couldn't save the changes: \(error)"
             return
         }
-        saved = book.workflow
-        startedFrom = saved
+        show(nil, over: book)
         // Undoing something from before would take back what was just reviewed.
         undo = nil
+        skillsDraft.addedNote = nil
         isDirty = true
         saves += 1
         isReviewing = false
-        message = WorkflowServing.savedSummary(WorkflowServing.leftToDo(workflow, playbook: book, outDirectory: loadedFrom))
+        message = WorkflowServing.savedSummary(WorkflowServing.leftToDo(book.workflow ?? .standard, playbook: book, outDirectory: loadedFrom))
         keepDraft()
     }
 
-    /// Puts the saved workflow back on screen.
+    /// Puts what's saved back on screen.
     private func discardDraft() {
         isReviewing = false
-        showSaved()
-        // An import's Undo is about what's saved, so it stays.
-        if undo?.imported == nil { undo = nil }
+        var book = Playbook()
+        (book.workflow, book.skills) = (saved, savedSkills)
+        show(nil, over: book)
+        dropUndo()
+        skillsDraft.addedNote = nil
         message = nil
         keepDraft()
     }
@@ -1223,47 +1179,39 @@ struct WorkflowView: View {
             message = "Nothing was undone: \(error)"
             return
         }
-        saved = book.workflow
-        showSaved()
-        playbookSkills = book.skills
+        show(nil, over: book)
         isDirty = true
         saves += 1
         message = "The import is undone. " + WorkflowServing.savedSummary(WorkflowServing.leftToDo(workflow, playbook: book, outDirectory: loadedFrom))
     }
 
-    /// Adds skills to the Playbook and names each on its station, in one save, so served repos get
-    /// them at once. With `incoming`, that workflow replaces this one in the same save.
+    /// Puts chosen skills with the changes that wait, each named on its station. With `incoming`, that
+    /// workflow replaces this one and they're saved with it in one go, so served repos get both at once:
     /// playbook.json is read again first, so nothing else in it changes.
     private func addSkills(_ chosen: [WorkflowSkillImport.Found], stations: [String: String], replacing: Set<String>, incoming: Workflow?) -> String {
-        let nothing = incoming == nil ? "Nothing was added" : "Nothing was imported"
+        let nothing = "Nothing was \(incoming == nil ? "added" : "imported")"
         guard canSave, let loadedFrom else { return "\(nothing): the workflow can't be saved right now." }
+        guard let incoming else {
+            let outcome = WorkflowSkillImport.add(chosen, stations: stations, replacing: replacing, to: onScreen, workflow: workflow)
+            editSkills { $0 = outcome.playbook; $0.workflow = outcome.workflow }
+            return WorkflowSkillImport.summary(outcome, stations: stations) + (draft == nil ? "" : " Nothing is saved until you review it.")
+        }
         let now = readForSavingNow()
         guard var book = now.book else { return "\(nothing). \(now.problem)" }
         let before = UndoPoint(workflow: workflow, wasCustom: isCustom)
         let skillsBefore = book.skills
-        let outcome = WorkflowSkillImport.add(chosen, stations: stations, replacing: replacing, to: book, workflow: incoming ?? workflow)
-        let changesLine = outcome.workflow != workflow
+        let outcome = WorkflowSkillImport.add(chosen, stations: stations, replacing: replacing, to: book, workflow: incoming)
         book.skills = outcome.playbook.skills
-        book.workflow = changesLine || saved != nil ? outcome.workflow : nil
+        book.workflow = outcome.workflow != workflow || saved != nil ? outcome.workflow : nil
         if let error = model.savePlaybook(book, in: loadedFrom) { return "\(nothing): \(error)" }
-        saved = book.workflow
-        showSaved()
-        if changesLine {
-            // Undoing an earlier change now would take these skills off their stations too.
-            undo = nil
-        }
+        show(nil, over: book)
         isDirty = true
-        playbookSkills = book.skills
         saves += 1
-        if incoming != nil {
-            let done = WorkflowSkillImport.importSummary(outcome)
-            undo = UndoPoint(workflow: before.workflow, wasCustom: before.wasCustom, done: done, imported: (outcome, skillsBefore))
-            message = nil
-            proposal = nil
-            if let selected, workflow.station(selected) == nil { self.selected = nil }
-            return done
-        }
-        return WorkflowSkillImport.summary(outcome, stations: stations)
+        let done = WorkflowSkillImport.importSummary(outcome)
+        undo = UndoPoint(workflow: before.workflow, wasCustom: before.wasCustom, done: done, imported: (outcome, skillsBefore))
+        message = nil
+        proposal = nil
+        return done
     }
 
     /// Keeps the changes that wait, and backs the playbook up when it's set to and something was saved.

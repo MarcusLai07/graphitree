@@ -28,8 +28,8 @@
 | `~/Library/Application Support/Graphitree/ClaudeUsage` | The app | The last plan reading, a reading every 5 minutes while the app runs (`usage-history.jsonl`, with older ones set aside in numbered files for a year), and a disposable transcript cache. |
 | `~/Library/Group Containers/<team>.com.marcuslai.Graphitree/widget-feed.json` | The app | The latest readings, for the desktop widgets, rewritten after each reading. The widgets only read it. |
 | `~/Library/LaunchAgents/com.marcuslai.Graphitree.menubar.plist` | The app | Only with Open at login on. Starts Graphitree in the menu bar when you log in. |
-| `graphitree-data/served/skills/` | The app | Only once the workflow is served to a repo. The Playbook skills its stations name, rewritten when the Playbook or the workflow is saved. Served repos link here. |
-| `graphitree-data/workflow-draft.json` | The app | Only while changes to the workflow wait for your review. Removed when you save or discard them. Not backed up. |
+| `graphitree-data/served/skills/` | The app | Only once the workflow is served to a repo. The skills its stations name, rewritten when the workflow or a skill is saved. Served repos link here. |
+| `graphitree-data/workflow-draft.json` | The app | Only while changes to the workflow or its skills wait for your review. Removed when you save or discard them. Not backed up. |
 | `graphitree-data/workflow-serving.json` | The app | Which repos the workflow is served to, with the station each repo's own skills cover, and the links, notice and exclude lines Graphitree added. |
 | A served repo's `.agents/skills/`, `.claude/skills/`, `AGENTS.md` or `CLAUDE.md`, and `.git/info/exclude` | The app, then you | Only when you serve the workflow to that repo. Links to served skills, a notice written once, and again only when you choose Update Notice, and exclude lines for the links. Stop Serving takes them away. Graphitree commits and pushes the notice only when you choose it, and only that file. |
 

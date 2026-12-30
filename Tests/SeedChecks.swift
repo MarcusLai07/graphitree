@@ -201,11 +201,10 @@ func seedChecks() throws {
     check(anvil.map { Seeds.starter(for: $0.path, root: root, purpose: $0.skillPurpose, playbook: playbook, tools: [], date: date) }?.contains { $0.path.contains("mac-icons") } == false, "owners: skills for personal repos only stay out of it")
     check(Seeds.survey(root: root, map: map, book: Seeds.load(from: out), moves: []).offers.contains { $0.path == "personal/anvil" }, "owners: without them, the purpose alone decides")
 
-    // The chat can draft a skill, saved as a draft.
+    // The chat can write a skill. It waits in Workflow, so the Playbook itself stays as it is.
     let reply = PlaybookChat.reply(from: ["reply": "Here.", "skills": [["name": "Test Runner", "description": "Runs the tests.", "body": "Run them.", "reason": "Asked"]]])
     expectEqual(reply.changes.first?.skill?.name, "test-runner", "chat: a skill's name is made valid")
-    let applied = PlaybookChat.applying(reply.changes[0], to: Playbook())
-    check(applied.skills.first?.drafted == true && applied.skills.first?.body == "Run them.", "chat: a drafted skill lands as a draft")
+    expectEqual(PlaybookChat.applying(reply.changes[0], to: Playbook()).skills, [], "chat: applying a skill doesn't change the Playbook")
     check(PlaybookChat.schema.contains("\"skills\""), "chat: the schema asks for skills")
 }
 
