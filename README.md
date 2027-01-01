@@ -62,7 +62,7 @@ It works with Claude Code, Codex, Gemini CLI, Antigravity, GitHub Copilot CLI an
 
 Claude Code writes down what it learns about a project, in a place your other AI tools don't look. Move those notes into Graphitree and they can all read them, and add their own. [More about notes](docs/notes.md)
 
-<img src="docs/images/notes.webp" width="100%" alt="The Notes page, with a made-up project called shop open. It lists what AI tools have learned, such as invoice-rounding, saved by Codex: round once, on the total, never on each line.">
+<img src="docs/images/notes.webp" width="100%" alt="The Notes page, with a made-up project called shop open. It lists what AI tools have learned, such as invoice-rounding, saved by Codex: round once, on the total, never on each line. Below the projects are your own rules and the general notes.">
 
 ## One line from idea to shipped
 
