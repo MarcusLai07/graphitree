@@ -881,23 +881,27 @@ final class AppModel {
     }
 
     /// Writes a starter. Nothing that's there is overwritten, and nothing is committed.
-    func seed(_ repo: Seeds.Repo, items: [Seeds.Item]) -> Result<Seeds.WriteResult, Error> {
-        defer { settingsRevision += 1 }
-        let out = outDirectory
-        return Result {
-            if items.contains(where: \.isServed) {
-                // The links need the skills there to point at.
-                let playbook = loadPlaybook()
-                try WorkflowServing.writeStore(workflow: playbook.workflow ?? .standard, playbook: playbook, outDirectory: out)
+    /// Written away from the screen, because another move of notes can keep the repo's waiting for seconds.
+    func seed(_ repo: Seeds.Repo, items: [Seeds.Item]) async -> Result<Seeds.WriteResult, Error> {
+        let out = outDirectory, playbook = loadPlaybook(), tools = starterTools(), root = graphRoot, home = agentHome
+        let outcome: Result<Seeds.WriteResult, Error> = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: Result {
+                    if items.contains(where: \.isServed) {
+                        // The links need the skills there to point at.
+                        try WorkflowServing.writeStore(workflow: playbook.workflow ?? .standard, playbook: playbook, outDirectory: out)
+                    }
+                    var result = try Seeds.write(items, project: repo.path, folder: repo.folder, tools: tools, root: root, outDirectory: out)
+                    result.problems = WorkflowServing.recordStarter(items, written: result, repo: (root as NSString).appendingPathComponent(repo.path), project: repo.path, purpose: repo.skillPurpose,
+                                                                    outDirectory: out, notes: NotesMover.unavailable(out) == nil ? .live(out, home: home) : nil)
+                    return result
+                })
             }
-            var result = try Seeds.write(items, project: repo.path, folder: repo.folder, tools: starterTools(), root: graphRoot, outDirectory: out)
-            let path = (graphRoot as NSString).appendingPathComponent(repo.path)
-            result.problems = WorkflowServing.recordStarter(items, written: result, repo: path, project: repo.path, purpose: repo.skillPurpose, outDirectory: out,
-                                                            notes: NotesMover.unavailable(out) == nil ? .live(out, home: agentHome) : nil)
-            // Its notes can be the first ones here.
-            if WorkflowServing.servesStarter(items) { notesCameOrWent() }
-            return result
         }
+        settingsRevision += 1
+        // Its notes can be the first ones here.
+        if case .success = outcome, WorkflowServing.servesStarter(items), out == outDirectory { notesCameOrWent() }
+        return outcome
     }
 
     @discardableResult

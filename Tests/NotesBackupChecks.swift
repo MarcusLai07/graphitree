@@ -144,6 +144,8 @@ func notesBackupChecks() throws {
     try notesBackupRandomChecks()
     try rulesBackupChecks()
     try rulesRestoreChecks()
+    try restoreOneOfTwoChecks()
+    try indexCopyChecks()
 }
 
 /// Your own rules go where the general notes go, by the same tick.
@@ -246,6 +248,87 @@ private func rulesBackupChecks() throws {
     try GraphPlans.save([GraphPlan(id: "one", name: "One", areaIDs: [], backup: BackupPlan(destination: .local, notesFrom: [NotesBackup.general]), isHome: true)], to: bare.data)
     let alone = try BackupContents.build(graphID: "one", arrangement: BackupJob.arrangement(outDirectory: bare.data), outDirectory: bare.data)
     check(alone.files["rules/me.md"] == Data(mine.utf8) && !alone.files.keys.contains { $0.hasPrefix("notes/") }, "rules backup: with no notes at all, they go by themselves")
+}
+
+/// A clean-up keeps the index as it was, with the line of a note that stays on this Mac.
+private func indexCopyChecks() throws {
+    let kept = try KeptNotes(), made = kept.made, folder = kept.folder("home/blog")
+    try GraphPlans.save([GraphPlan(id: "h", name: "Home", areaIDs: ["home"], backup: BackupPlan(destination: .local, notesFrom: ["home"]), isHome: true), GraphPlan(id: "w", name: "Work", areaIDs: ["work", "jobs"])], to: made.data)
+    func files() throws -> (names: [String], leftOut: [String]) {
+        let bundle = try BackupContents.build(graphID: "h", arrangement: BackupJob.arrangement(outDirectory: made.data), outDirectory: made.data)
+        return (bundle.files.keys.filter { $0.hasPrefix("notes/blog/") }.sorted(), bundle.notesLeftOut)
+    }
+    try made.write(made.text(folder.appendingPathComponent("MEMORY.md"))!, to: folder.appendingPathComponent("history/MEMORY.txt"))
+    try check(files().names.contains("notes/blog/history/MEMORY.txt"), "index copy: it's in the backup, as the notes are")
+    let outage = folder.appendingPathComponent("outage.md")
+    try made.write("---\nname: outage\ndescription: The client's outage\nmetadata:\n  type: project\n---\n\nSame cause as in work/shop.\n", to: outage)
+    var index = NotesIndex.read(in: folder)
+    index.add(Note.read(outage))
+    try made.write(index.text, to: folder.appendingPathComponent("history/MEMORY-2027-01-01.txt"))
+    let now = try files()
+    check(!now.names.contains { $0.contains("history/") } && now.names.contains("notes/blog/blog-deploy.md"), "index copy: it stays here when a note it lists does: \(now.names)")
+    check(now.leftOut.contains { $0.hasPrefix("blog/history/MEMORY-2027-01-01.txt: ") }, "index copy: and that's said: \(now.leftOut)")
+}
+
+/// Both folders were deleted, and only one graph's backup is restored. The other one's next backup would go
+/// over its good copy with nothing.
+private func restoreOneOfTwoChecks() throws {
+    for (what, hasGeneral) in [("only rules", false), ("rules and general notes", true)] {
+        let kept = try KeptNotes(), made = kept.made, store = made.base.appendingPathComponent("store", isDirectory: true)
+        if !hasGeneral {
+            try FileManager.default.removeItem(at: kept.folder(""))
+            var record = NotesPlaces.load(from: made.data)
+            record.places["general"] = nil
+            try record.save(to: made.data)
+        }
+        try made.write("Mine.\n", to: OwnRules.url(made.data))
+        var plans = [GraphPlan(id: "h", name: "Home", areaIDs: ["home"], backup: BackupPlan(destination: .local, notesFrom: [NotesBackup.general]), isHome: true),
+                     GraphPlan(id: "w", name: "Work", areaIDs: ["work", "jobs"], backup: BackupPlan(destination: .local, notesFrom: ["work"]))]
+        try GraphPlans.save(plans, to: made.data)
+        func backUp() throws -> [Bool] { try BackupJob.run(outDirectory: made.data, options: .init(), store: store, confirmed: [:]).map(\.failed) }
+        func fetched(_ graph: Int) throws -> BackupRestore.Decisions {
+            let folder = made.base.appendingPathComponent("fetched-\(UUID().uuidString)", isDirectory: true)
+            try BackupRestore.fetch(BackupRestore.sources(plans: plans, store: store)[graph], into: folder)
+            return try BackupRestore.decisions(from: folder, index: { throw PlaybookError(message: "Only an old backup needs it.") }())
+        }
+        func restore(_ backups: [BackupRestore.Decisions]) throws -> BackupRestore.Added { try BackupRestore.add(backups, to: made.data, now: .now, mover: { _ in kept.mover }) }
+        expectEqual(try backUp(), [false, false], "restore one, \(what): both are backed up")
+        let home = try fetched(0), work = try fetched(1)
+        expectEqual(work.notes.count, 2, "restore one, \(what): work's has its notes")
+        try FileManager.default.removeItem(at: NotesPlaces.folder(in: made.data))
+        try FileManager.default.removeItem(at: OwnRules.folder(made.data))
+        expectEqual(try backUp(), [true, true], "restore one, \(what): with both folders gone, both stop")
+
+        let added = try restore([home])
+        check(added.ownRules == .taken, "restore one, \(what): your rules come back")
+        _ = try backUp()
+        expectEqual(try fetched(1).notes.count, 2, "restore one, \(what): and work's backup still has its notes")
+        check(added.lost.contains { $0.contains("Work") && $0.contains("Pick") } == hasGeneral, "restore one, \(what): what didn't come is said, with what to do: \(added.lost)")
+
+        // Picked, but what it has can't be read.
+        var damaged = work
+        (damaged.notes, damaged.isWithoutNotes) = ([], true)
+        try check(hasGeneral == restore([home, damaged]).lost.contains { $0.contains("Leave Notes Out") }, "restore one, \(what): one whose notes can't be read doesn't count as picked")
+        check(!NotesPlaces.isThere(in: made.data), "restore one, \(what): and there's no new record")
+
+        let all = try restore([home, work])
+        check(all.lost.isEmpty && all.notes > 0 && NotesPlaces.isThere(in: made.data), "restore one, \(what): with both picked, all of it comes: \(all.lost)")
+        expectEqual(try backUp(), [false, false], "restore one, \(what): and both are backed up again")
+        expectEqual(try fetched(1).notes.count, 2, "restore one, \(what): with work's notes")
+
+        // A graph that isn't backed up has nothing to lose.
+        try FileManager.default.removeItem(at: NotesPlaces.folder(in: made.data))
+        plans[1].backup.destination = .none
+        try GraphPlans.save(plans, to: made.data)
+        try check(restore([home]).lost.isEmpty && NotesPlaces.isThere(in: made.data), "restore one, \(what): and alone when work isn't backed up")
+        plans[1].backup.destination = .local
+
+        // Gone for good: with the tick off, the other one can come alone.
+        try FileManager.default.removeItem(at: NotesPlaces.folder(in: made.data))
+        plans[1].backup.notesFrom = []
+        try GraphPlans.save(plans, to: made.data)
+        try check(restore([home]).lost.isEmpty && NotesPlaces.isThere(in: made.data), "restore one, \(what): and alone once work's are unticked")
+    }
 }
 
 private func rulesRestoreChecks() throws {

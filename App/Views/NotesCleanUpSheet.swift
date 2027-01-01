@@ -3,6 +3,7 @@ import SwiftUI
 /// Going through a project's notes again, in a session of the person's AI tool: what the session does
 /// with them, and the ways to start it. Graphitree changes no note here.
 struct NotesCleanUpSheet: View {
+    @Environment(AppModel.self) private var model
     let item: Item
     /// Sets the date of the clean-up without a session.
     let mark: () -> Void
@@ -53,6 +54,8 @@ struct NotesCleanUpSheet: View {
                 prompt: item.prompt, folder: item.path, place: item.project == nil ? "your projects folder" : "this project",
                 sessionName: NotesCleanUp.sessionName(item.project), script: "graphitree-notes-clean-up",
                 mark: ("Mark as Cleaned Up", "They need no session, or they were cleaned up already", { mark(); close() }),
+                // One change to the notes at a time: a second one wouldn't be made.
+                canMark: !model.notes.isWorking,
                 cancel: close, started: close, failed: { failure = $0 }
             )
             .padding(14)

@@ -64,6 +64,9 @@ func notesMoveChecks() throws {
     try notesSettingChecks()
     try notesAccessChecks()
     try notesMoverChecks()
+    try notesWorktreeLineChecks()
+    try notesPastChecks()
+    try notesMeanwhileChecks()
     try notesLateChecks()
     try notesFollowChecks()
     try notesWhoseChecks()
@@ -394,6 +397,10 @@ private func notesMoverChecks() throws {
     try made.write("{ half", to: settings(shop))
     check((try? move.mover.move(move.from(shop), to: "work/shop")) == nil && !manager.fileExists(atPath: move.kept("shop").path), "move: settings are looked at before anything is copied")
     try manager.removeItem(at: settings(shop))
+    // With nothing known of an earlier place of that name.
+    var record = NotesPlaces.load(from: made.data)
+    record.past = nil
+    try record.save(to: made.data)
     try made.write("mine", to: move.kept("shop/own.md"))
     check((try? move.mover.move(move.from(shop), to: "work/shop")) == nil && made.text(move.kept("shop/own.md")) == "mine", "move: a folder the record doesn't know stops it")
     try manager.removeItem(at: move.kept("shop"))
@@ -449,6 +456,244 @@ private func notesMoverChecks() throws {
     try twins.made.write("{\n  \"autoMemoryDirectory\": \"\(twins.made.home)\"\n}\n", to: settings(other))
     expectEqual(moved.fixLines().count, 1, "lines: one that names another folder that's there is left, and said")
     expectEqual(NotesSetting.notesFolder(in: other), twins.made.home, "lines: as it was")
+}
+
+/// A worktree can have a settings file of its own, as `.worktreeinclude` copies it. Another project can
+/// get the place's name later, so no line to it stays behind.
+private func notesWorktreeLineChecks() throws {
+    let manager = FileManager.default
+    func start() throws -> (move: MadeUpMove, shop: String, tree: String) {
+        let move = try MadeUpMove(), made = move.made, shop = try made.project("work/shop"), tree = shop + "/.claude/worktrees/fix"
+        try made.git(shop, "commit", "-q", "--allow-empty", "-m", "first")
+        try made.keep(["mine.md": "Work's."], for: shop)
+        _ = try move.mover.moveForServing("work/shop")
+        try made.git(shop, "worktree", "add", "-q", tree)
+        try manager.createDirectory(atPath: tree + "/.claude", withIntermediateDirectories: true)
+        try manager.copyItem(atPath: settings(shop).path, toPath: settings(tree).path)
+        return (move, shop, tree)
+    }
+    let (back, shop, tree) = try start()
+    try back.mover.putBack("shop")
+    check(NotesSetting.notesFolder(in: tree) == nil && opened(tree).isEmpty, "worktree: Put Back takes both settings out of one's own file too")
+    check(!manager.fileExists(atPath: settings(shop).path) && !back.made.text(URL(fileURLWithPath: shop + "/.git/info/exclude"))!.contains("settings.local.json"), "worktree: and out of the repo, as before")
+    try back.made.keep(["rates.md": "The client's."], for: back.made.project("jobs/shop"))
+    _ = try back.mover.moveForServing("jobs/shop")
+    check(back.places.mapValues(\.project) == ["shop-jobs": "jobs/shop"] && NotesSetting.notesFolder(in: tree) == nil, "worktree: so it doesn't lead to another project's notes")
+
+    // One that Graphitree made has nothing left in it, and git would show it.
+    let (plain, clean, bare) = try start()
+    try seeAll(plain.made, clean)
+    try plain.mover.putBack("shop")
+    check(!manager.fileExists(atPath: settings(bare).path), "worktree: a copy of a file Graphitree made goes as well")
+
+    // One that can't be changed doesn't keep the notes here.
+    for way in ["a link to the repo's", "a link to the repo's folder", "comments in it"] {
+        let (move, repo, tree) = try start()
+        if way == "comments in it" {
+            try move.made.write("// mine\n{ \"model\": \"opus\" }\n", to: settings(tree))
+        } else {
+            let isFile = way == "a link to the repo's", link = isFile ? settings(tree).path : tree + "/.claude"
+            try manager.removeItem(atPath: link)
+            try manager.createSymbolicLink(atPath: link, withDestinationPath: isFile ? settings(repo).path : repo + "/.claude")
+            try move.made.write("{ \"model\": \"opus\", " + String(try String(contentsOf: settings(repo), encoding: .utf8).dropFirst()), to: settings(repo))
+        }
+        let problems = move.mover.putBackEverything()
+        check(problems.isEmpty && move.places.isEmpty && NotesSetting.notesFolder(in: repo) == nil, "worktree: with \(way), the notes still go back: \(problems)")
+    }
+
+    // One that leads somewhere else is the owner's.
+    let (own, _, theirs) = try start()
+    try own.made.write("{\"autoMemoryDirectory\": \"/elsewhere\"}", to: settings(theirs))
+    try own.mover.putBack("shop")
+    expectEqual(NotesSetting.notesFolder(in: theirs), "/elsewhere", "worktree: a line of the owner's stays")
+
+    // The repo is copied twice and goes away, so the owner says which copy has its notes.
+    let (given, first, _) = try start(), root = given.made.root
+    try manager.removeItem(atPath: first + "/.claude/worktrees"); try given.made.git(first, "worktree", "prune")
+    for copy in ["work/one", "work/two"] { try manager.copyItem(atPath: first, toPath: root + "/" + copy) }
+    try manager.removeItem(atPath: first)
+    let left = root + "/work/two/.claude/worktrees/fix"
+    try given.made.git(root + "/work/two", "worktree", "add", "-q", "-b", "later", left)
+    try manager.createDirectory(atPath: left + "/.claude", withIntermediateDirectories: true)
+    try manager.copyItem(atPath: settings(root + "/work/two").path, toPath: settings(left).path)
+    try given.mover.give("shop", to: "work/one")
+    check(NotesSetting.notesFolder(in: root + "/work/one") != nil && NotesSetting.notesFolder(in: root + "/work/two") == nil && NotesSetting.notesFolder(in: left) == nil, "worktree: nor does one of a copy, once the notes are another's")
+}
+
+/// What the record still knows of a place after Put Back.
+private func notesPastChecks() throws {
+    let cash = "---\nname: cash\ndescription: Cash\n---\n\nCash only.\n"
+    // A session that was open goes on saving in the folder that's gone.
+    let move = try MadeUpMove(), made = move.made, work = try made.project("work/shop")
+    try made.project("home/shop")
+    try made.keep(["deploy.md": "On Fridays."], for: work)
+    _ = try move.mover.moveForServing("work/shop")
+    let open = URL(fileURLWithPath: NotesSetting.notesFolder(in: work)!)
+    try move.mover.putBack("shop")
+    _ = try move.mover.moveForServing("home/shop")
+    check(move.places["shop"] == nil && move.places.values.map(\.project) == ["home/shop"], "past: another project doesn't get the name: \(move.places.mapValues(\.project))")
+    try move.later(cash, open.appendingPathComponent("cash.md"))
+    try move.later("- [Cash](cash.md) — how they pay\n", open.appendingPathComponent("MEMORY.md"))
+    expectEqual(move.mover.bringLateNotes().problems, [], "past: what it saves after Put Back is no problem")
+    let claudes = made.claude(FolderMoves.realPath(work))
+    expectEqual(made.contents(claudes).keys.sorted(), ["MEMORY.md", "cash.md", "deploy.md"], "past: it goes to Claude, where the others are")
+    expectEqual(made.text(claudes.appendingPathComponent("MEMORY.md")), "- [deploy](deploy.md) — On Fridays.\n- [Cash](cash.md) — how they pay\n", "past: with its line in the index")
+    check(!FileManager.default.fileExists(atPath: open.path) && NotesLook.read(move.mover).strays.isEmpty, "past: and nothing stays behind")
+    // Saved right before it's served again, and the page's Move has its list from before that.
+    let listed = move.from(FolderMoves.realPath(work))
+    try move.later(cash.replacingOccurrences(of: "Cash", with: "Card"), open.appendingPathComponent("card.md"))
+    _ = try move.mover.move(listed, to: "work/shop")
+    _ = move.mover.bringLateNotes()
+    expectEqual(move.places["shop"]?.project, "work/shop", "past: the project itself gets its name again")
+    expectEqual(made.contents(move.kept("shop")).keys.sorted(), ["MEMORY.md", "card.md", "cash.md", "deploy.md"], "past: with all that was saved since")
+
+    // Renamed while it was here, it still gets that one again, and the session goes on in its notes.
+    try FileManager.default.moveItem(atPath: work, toPath: made.root + "/work/till")
+    _ = move.mover.bringLateNotes()
+    try move.mover.putBack("shop")
+    _ = try move.mover.moveForServing("work/till")
+    expectEqual(move.places["shop"]?.project, "work/till", "past: also once it was renamed")
+    // Renamed while it wasn't, it gets another one. The page asks about what's with Claude, late or not.
+    try move.mover.putBack("shop")
+    try FileManager.default.moveItem(atPath: made.root + "/work/till", toPath: made.root + "/work/kiosk")
+    let tills = FolderMoves.realPath(made.root) + "/work/till"
+    _ = try move.mover.move(move.from(tills), to: "work/kiosk")
+    try move.later("Closed on Sundays.\n", open.appendingPathComponent("MEMORY.md"))
+    try move.later(cash.replacingOccurrences(of: "Cash", with: "Coins"), open.appendingPathComponent("coins.md"))
+    _ = move.mover.bringLateNotes()
+    _ = try move.mover.move(move.from(tills), to: "work/kiosk")
+    check(made.text(move.kept("kiosk/coins.md")) != nil && made.text(move.kept("kiosk/MEMORY.md"))?.contains("Closed on Sundays.") == true, "past: what's saved at the old one can still join it: \(made.text(move.kept("kiosk/MEMORY.md")) ?? "")")
+
+    // Back again, it's the place it was: when it was cleaned up, and which of Claude's folders can have another's.
+    let again = try MadeUpMove(), docs = try again.made.project("work/shop-docs")
+    try again.made.keep(Dictionary(uniqueKeysWithValues: (1...25).map { ("n\($0).md", "Note \($0).") }), for: docs)
+    _ = try again.mover.moveForServing("work/shop-docs")
+    again.time += 60
+    try again.mover.markCleaned("shop-docs")
+    let cleaned = again.places["shop-docs"]?.cleanedAt
+    try again.mover.putBack("shop-docs")
+    _ = try again.mover.moveForServing("work/shop-docs")
+    check(cleaned != nil && again.places["shop-docs"]?.cleanedAt == cleaned, "past: when it was last cleaned up is still known")
+    expectEqual(again.places["shop-docs"]?.left, nil, "past: and that its folder was never another's")
+    let other = try again.made.project("work-shop/docs")
+    try again.later(cash, again.made.claude(FolderMoves.realPath(other)).appendingPathComponent("secret.md"))
+    _ = again.mover.bringLateNotes()
+    try FileManager.default.removeItem(atPath: again.made.root + "/work-shop")
+    FolderScan.forgetDetectedGroups(root: again.made.root)
+    try again.mover.putBack("shop-docs")
+    _ = try? again.mover.moveForServing("work/shop-docs")
+    check(!again.places.keys.contains { again.made.text(again.kept($0 + "/secret.md")) != nil }, "past: a note of another project in a folder they shared is still asked about: \(again.places.keys.sorted())")
+    _ = try again.mover.move(again.from(FolderMoves.realPath(docs)), to: "work/shop-docs")
+    check(again.made.text(again.kept("shop-docs/secret.md")) != nil, "past: and the owner can say it's its")
+
+    // An uninstall takes along what's saved after a Put Back.
+    let leaving = try MadeUpMove(), menu = try leaving.made.project("work/menu")
+    try leaving.made.keep(["menu.md": "Lunch."], for: menu)
+    _ = try leaving.mover.moveForServing("work/menu")
+    try leaving.mover.putBack("menu")
+    try leaving.later(cash, leaving.kept("menu/cash.md"))
+    expectEqual(leaving.mover.putBackEverything(), [], "past: nothing in an uninstall's way")
+    check(leaving.made.contents(leaving.made.claude(FolderMoves.realPath(menu))).keys.contains("cash.md"), "past: and it goes to Claude too")
+
+    // The general notes went to two folders.
+    let all = try MadeUpMove()
+    try all.made.keep(["me.md": "Short answers."], for: all.made.root)
+    _ = try all.mover.move(all.from(all.made.root), to: "")
+    try all.mover.putBack("general")
+    try all.later(cash, all.kept("general/cash.md"))
+    expectEqual(all.mover.bringLateNotes().problems, [], "past: general notes too")
+    for folder in [all.made.root, all.made.home] {
+        check([folder, FolderMoves.realPath(folder)].contains { all.made.contents(all.made.claude($0)).keys.sorted() == ["MEMORY.md", "cash.md", "me.md"] }, "past: in both folders they went back to")
+    }
+
+    // A repo whose notes came here was renamed, and another one is where it was.
+    for isBack in [false, true] {
+        let (move, what) = (try MadeUpMove(), isBack ? "after Put Back" : "before Put Back"), made = move.made, shop = try made.project("work/shop")
+        try made.keep(["deploy.md": "The first shop's."], for: shop)
+        _ = try move.mover.moveForServing("work/shop")
+        move.time += 60
+        try FileManager.default.moveItem(atPath: shop, toPath: made.root + "/work/store")
+        _ = move.mover.bringLateNotes()
+        try made.project("work/shop")
+        if isBack { try move.mover.putBack("shop") }
+        move.time += 60
+        _ = try? move.mover.moveForServing("work/shop")
+        check(!move.places.contains { $0.value.project == "work/shop" && made.text(move.kept($0.key + "/deploy.md")) != nil }, "past: a new repo doesn't get the first one's notes, \(what)")
+    }
+
+    // Given to a project that has notes, and the folder they were in is used no more.
+    let given = try MadeUpMove()
+    for name in ["work/shop", "work/menu", "jobs/shop"] { try given.made.project(name) }
+    try given.made.keep(["deploy.md": "On Fridays."], for: given.made.root + "/work/shop")
+    _ = try given.mover.moveForServing("work/shop"); _ = try given.mover.moveForServing("work/menu")
+    try given.made.project("home/x")
+    try FileManager.default.moveItem(atPath: given.made.root + "/work/shop", toPath: given.made.root + "/home/shop")
+    _ = given.mover.bringLateNotes()
+    try given.mover.give("shop", to: "work/menu")
+    _ = try given.mover.moveForServing("jobs/shop")
+    check(given.places["shop"] == nil && given.places.count == 2, "past: nor does one get the name of notes that joined another's: \(given.places.mapValues(\.project))")
+}
+
+/// What Claude saves in the moment that something is put back, given or taken out.
+private func notesMeanwhileChecks() throws {
+    let made = try MadeUpNotes(), now = Date(timeIntervalSince1970: 1_800_000_000), notes = NotesPlaces.folder("shop", in: made.data)
+    for (name, before) in [("own", "{\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls:*)\"\n    ]\n  }\n}\n"), ("made", nil)] as [(String, String?)] {
+        let repo = try made.project("work/\(name)"), file = settings(repo)
+        try seeAll(made, repo)
+        if let before { try made.write(before, to: file) }
+        let added = try NotesSetting.add(notes, to: repo, copies: made.copies, now: now)
+        var isSaved = false
+        try NotesSetting.remove(from: repo, isOurs: { path in
+            if !isSaved, let all = read(repo).map(NSMutableDictionary.init(dictionary:)) {
+                isSaved = true
+                all["model"] = "opus"
+                try? JSONSerialization.data(withJSONObject: all, options: .prettyPrinted).write(to: file)
+            }
+            return NotesSetting.isSame(path, notes)
+        }, madeFile: added.madeFile, excluded: added.excluded, copies: made.copies, now: now)
+        check(isSaved && read(repo)?["model"] as? String == "opus", "meanwhile: what Claude saves in the settings just then stays, \(name): \(made.text(file) ?? "no file")")
+        check(NotesSetting.notesFolder(in: repo) == nil && opened(repo).isEmpty, "meanwhile: and both settings are out, \(name)")
+    }
+
+    /// Saves a note, and changes one, once the copy of `done` is there.
+    func saving(_ move: MadeUpMove, in place: String, once done: URL) -> NotesMover {
+        var mover = move.mover, isSaved = false
+        mover.now = {
+            if !isSaved, FileManager.default.fileExists(atPath: done.path) {
+                isSaved = true
+                try? move.made.write("Cash only.", to: move.kept(place + "/cash.md"))
+                try? move.made.write("On Mondays.", to: move.kept(place + "/deploy.md"))
+            }
+            return move.time
+        }
+        return mover
+    }
+    let back = try MadeUpMove(), shop = try back.made.project("work/shop"), claudes = back.made.claude(FolderMoves.realPath(shop))
+    try back.made.keep(["deploy.md": "On Fridays."], for: shop)
+    _ = try back.mover.moveForServing("work/shop")
+    try saving(back, in: "shop", once: claudes.appendingPathComponent("deploy.md")).putBack("shop")
+    check(back.made.text(claudes.appendingPathComponent("cash.md")) == "Cash only." && back.made.text(claudes.appendingPathComponent("deploy.md")) == "On Mondays.", "meanwhile: what's saved during Put Back goes along: \(back.made.contents(claudes).keys.sorted())")
+
+    let given = try MadeUpMove()
+    for name in ["work/shop", "work/menu"] { try given.made.project(name) }
+    try given.made.project("home/x")
+    try given.made.keep(["deploy.md": "On Fridays."], for: given.made.root + "/work/shop")
+    _ = try given.mover.moveForServing("work/shop"); _ = try given.mover.moveForServing("work/menu")
+    try FileManager.default.moveItem(atPath: given.made.root + "/work/shop", toPath: given.made.root + "/home/shop")
+    _ = given.mover.bringLateNotes()
+    try saving(given, in: "shop", once: given.kept("menu/deploy.md")).give("shop", to: "work/menu")
+    let texts = given.made.contents(given.kept("menu")).values.map { String(decoding: $0, as: UTF8.self) }
+    check(texts.contains("Cash only.") && texts.contains("On Mondays."), "meanwhile: and what's saved while they join another project's: \(given.made.contents(given.kept("menu")).keys.sorted())")
+
+    // Claude's old copies are gone, so a note it makes there is no newer version of one here.
+    let old = try MadeUpMove(), menu = try old.made.project("work/menu")
+    try old.made.keep(["deploy.md": "Only on Fridays, after the till is closed."], for: menu)
+    _ = try old.mover.moveForServing("work/menu")
+    old.time += 60
+    try old.mover.removeOldCopies("menu")
+    try old.later("---\nname: deploy\ndescription: Staging\n---\n\nStaging moved.\n", old.made.claude(menu).appendingPathComponent("deploy.md"))
+    expectEqual(old.mover.bringLateNotes().brought, 1, "meanwhile: a note made after the old copies went comes over")
+    check(old.made.text(old.kept("menu/deploy.md"))?.contains("after the till is closed") == true && old.made.text(old.kept("menu/deploy-2.md"))?.contains("Staging moved.") == true, "meanwhile: beside the one of that name: \(old.made.contents(old.kept("menu")).keys.sorted())")
 }
 
 private func notesLateChecks() throws {
@@ -837,7 +1082,7 @@ private func notesWhoseChecks() throws {
     try manager.removeItem(at: settings(first))
 
     _ = try hand.mover.move(hand.from(second), to: "personal/shop")
-    check(hand.places["shop"]?.project == "personal/shop" && opened(second) == [hand.kept("shop").path] && !opened(first).contains(hand.kept("shop").path), "put back: so another project's notes don't open there")
+    check(hand.places.mapValues(\.project) == ["shop-personal": "personal/shop"] && opened(second) == [hand.kept("shop-personal").path] && !opened(first).contains { $0.hasPrefix(hand.kept("").path) }, "put back: so another project's notes don't open there, and it gets a name of its own")
 
     // Deleted in Finder: the line can still be taken out.
     try manager.removeItem(at: kept)

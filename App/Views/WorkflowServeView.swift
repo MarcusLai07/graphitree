@@ -590,9 +590,11 @@ struct WorkflowServeView: View {
         // Only links: a notice the person took out stays out.
         var plan = row.plan
         plan.notice = .present(row.record.notice ?? Seeds.agentsFile)
-        repos.message = WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, repo: row.repo, plan: plan, covers: row.record.covers, previous: row.record)
-            ?? "Updated \(row.repo.path)."
-        recompute()
+        Task {
+            repos.message = await WorkflowServeActions.serve(model: model, workflow: workflow, path: row.path, repo: row.repo, plan: plan, covers: row.record.covers, previous: row.record)
+                ?? "Updated \(row.repo.path)."
+            recompute()
+        }
     }
 
     /// Only the notice, where it stands. Links and what's on record stay as they are.
@@ -722,8 +724,9 @@ enum WorkflowServeActions {
     }
 
     /// Writes the skills the workflow uses, makes the plan so, and records the repo. With `notes`,
-    /// its notes come to Graphitree too. Returns what went wrong, or nil.
-    static func serve(model: AppModel, workflow: Workflow, path: String, repo: Seeds.Repo, plan: WorkflowServing.Plan, covers: [String: String], previous: WorkflowServing.Repo?, notes: NotesMover? = nil) -> String? {
+    /// its notes come to Graphitree too, away from the screen: another move of notes can keep them
+    /// waiting for seconds. Returns what went wrong, or nil.
+    static func serve(model: AppModel, workflow: Workflow, path: String, repo: Seeds.Repo, plan: WorkflowServing.Plan, covers: [String: String], previous: WorkflowServing.Repo?, notes: NotesMover? = nil) async -> String? {
         if let problem = isBehind(workflow, model: model) { return problem }
         let out = model.outDirectory
         do {
@@ -737,12 +740,17 @@ enum WorkflowServeActions {
             try WorkflowServing.save(book, to: out)
             var problems = outcome.problems
             if let notes {
-                do {
-                    _ = try notes.moveForServing(repo.path)
-                    model.notesCameOrWent()
-                } catch {
-                    problems.append("Its notes stay with Claude: \(error.localizedDescription)")
+                let problem: String? = await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        do {
+                            _ = try notes.moveForServing(repo.path)
+                            continuation.resume(returning: nil)
+                        } catch {
+                            continuation.resume(returning: "Its notes stay with Claude: \(error.localizedDescription)")
+                        }
+                    }
                 }
+                if let problem { problems.append(problem) } else if out == model.outDirectory { model.notesCameOrWent() }
             }
             return problems.isEmpty ? nil : problems.joined(separator: " ")
         } catch {
@@ -834,6 +842,7 @@ struct WorkflowServeSheet: View {
     @State private var covers: [String: String] = [:]
     @State private var plan = WorkflowServing.Plan()
     @State private var isSuggesting = false
+    @State private var isServing = false
     @State private var suggestTask: Task<Void, Never>?
     @State private var suggestProcess: ChatProcess?
     @State private var suggestNote: String?
@@ -868,7 +877,7 @@ struct WorkflowServeSheet: View {
                 Button("Cancel") { close(nil) }
                     .buttonStyle(SoftButtonStyle())
                     .keyboardShortcut(.cancelAction)
-                Button("Update") { serve() }
+                Button(isServing ? "Updating…" : "Update") { serve() }
                     .buttonStyle(GoldButtonStyle())
                     .keyboardShortcut(.defaultAction)
                     .disabled(!isLoaded || notes == nil)
@@ -877,6 +886,7 @@ struct WorkflowServeSheet: View {
         }
         .frame(width: 640, height: 660)
         .background(Palette.panel)
+        .disabled(isServing)
         .task { load() }
         .task { notes = await WorkflowServeActions.notes(model: model) }
         .onChange(of: covers) { replan() }
@@ -1068,9 +1078,12 @@ struct WorkflowServeSheet: View {
     private func serve() {
         stopSuggesting()
         replan()
-        let problem = WorkflowServeActions.serve(model: model, workflow: workflow, path: path, repo: repo, plan: plan, covers: covers, previous: record,
-                                                 notes: WorkflowServeActions.notesMover(model: model))
-        close(problem ?? "Updated \(repo.path).")
+        isServing = true
+        Task {
+            let problem = await WorkflowServeActions.serve(model: model, workflow: workflow, path: path, repo: repo, plan: plan, covers: covers, previous: record,
+                                                           notes: WorkflowServeActions.notesMover(model: model))
+            close(problem ?? "Updated \(repo.path).")
+        }
     }
 
     private func close(_ outcome: String?) {

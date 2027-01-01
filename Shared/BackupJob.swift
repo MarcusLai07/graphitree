@@ -352,6 +352,8 @@ enum BackupRestore {
         var playbook: Playbook?
         /// By project, where the owner ticked them for the backup.
         var notes: [NotesBackup.Saved] = []
+        /// Whether it should have some, and none of them can be read.
+        var isWithoutNotes = false
         /// Your own rules, where the general notes' tick took them along.
         var ownRules: Data?
         /// Whether the folder it's from had more graphs than this one.
@@ -384,6 +386,7 @@ enum BackupRestore {
         let notes = NotesBackup.saved(in: folder)
         found.notes = notes.notes
         found.lost += notes.lost
+        found.isWithoutNotes = notes.notes.isEmpty && !notes.lost.isEmpty
         let rules = NotesBackup.savedRules(in: folder)
         found.ownRules = rules.rules
         found.lost += rules.lost
@@ -532,15 +535,23 @@ enum BackupRestore {
             } catch { added.lost.append("Your own rules: \(error.localizedDescription)") }
         }
 
+        // With the record gone, each backup that takes notes stops. Any record lets them go on, and one whose
+        // notes aren't back yet would go over its good copy with nothing.
+        let back = Set(backups.filter { !$0.isWithoutNotes }.flatMap(\.graphs).map(\.id))
+        let missing = NotesPlaces.isThere(in: folder) ? [] : (GraphPlans.load(from: folder) ?? [])
+            .filter { $0.backup.destination != .none && !$0.backup.notesFrom.isEmpty && !back.contains($0.id) }.map(\.name)
         // After the labels, which say what a project is. It stops nothing else when they can't come.
         if backups.contains(where: { !$0.notes.isEmpty }) {
             do {
                 if let problem = NotesMover.unavailable(folder) { throw PlaybookError(message: problem) }
+                guard missing.isEmpty else {
+                    throw PlaybookError(message: "They weren't added, because \(missing.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))) had notes here too, and the next backup there would go over the good one. Pick that backup as well. If its notes can't come back, press Leave Notes Out there in Folders › Back Up first.")
+                }
                 let notes = try mover(folder).restore(backups.flatMap(\.notes))
                 (added.notes, added.waiting) = (notes.added, notes.waiting)
                 added.lost += notes.problems
             } catch { added.lost.append("The notes: \(error.localizedDescription)") }
-        } else if added.graphs == .taken || added.ownRules == .taken, !NotesPlaces.isThere(in: folder), backups.allSatisfy(\.lost.isEmpty) {
+        } else if missing.isEmpty, NotesBackup.isTicked(in: folder), !NotesPlaces.isThere(in: folder), backups.allSatisfy(\.lost.isEmpty) {
             // With a tick and no notes there were none, so the next backup misses nothing.
             try NotesPlaces().save(to: folder)
         }

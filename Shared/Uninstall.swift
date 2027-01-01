@@ -39,6 +39,8 @@ struct UninstallPlan: Equatable, Sendable {
     var trash: [URL]
     /// Copies Graphitree made of other tools' files before changing them. Moved to the Trash too.
     var backupCopies: [URL]
+    /// The files those are copies of, because putting your own rules back makes one more.
+    var changedFiles: [String] = []
     /// The projects and worktrees with an index, or a `codegraph.json` Graphitree wrote.
     var indexes: [URL] = []
     /// Graphitree's folders that keep notes or your own rules, which go back to where Claude Code has them.
@@ -60,6 +62,14 @@ struct UninstallPlan: Equatable, Sendable {
     /// Set by versions before 0.12 when they installed graphify.
     static let installedGraphifyKey = "installedGraphify"
     static let customAgentFilesKey = "customAgentFiles"
+
+    /// The copies Graphitree left beside files it changed.
+    static func copies(of files: [String]) -> [URL] {
+        files.flatMap { file -> [URL] in
+            let folder = (file as NSString).deletingLastPathComponent, start = (file as NSString).lastPathComponent + ".graphitree-backup-"
+            return ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasPrefix(start) }.map { URL(fileURLWithPath: folder).appendingPathComponent($0) }
+        }.sorted { $0.path < $1.path }
+    }
 
     /// The plan for an app at `appURL`. `home` is the home folder, so the checks can use a made-up one.
     static func make(appURL: URL, bundleIdentifier: String, home: String, dataFolders: [URL], customFiles: [String], keyCount: Int, hasClaudeSignIn: Bool = false, installedGraphify: Bool = false) -> UninstallPlan {
@@ -126,16 +136,6 @@ struct UninstallPlan: Equatable, Sendable {
         trash.append(appURL)
         trash = trash.filter { exists($0.path) }
 
-        var copies: [URL] = []
-        for file in files {
-            let folder = (file as NSString).deletingLastPathComponent
-            let name = (file as NSString).lastPathComponent
-            for entry in (try? manager.contentsOfDirectory(atPath: folder)) ?? []
-            where entry.hasPrefix(name + ".graphitree-backup-") {
-                copies.append(URL(fileURLWithPath: folder).appendingPathComponent(entry))
-            }
-        }
-
         let folders = dataFolders.filter { exists($0.path) }
         let keepsGraphify = installedGraphify && exists(home + "/.local/bin/graphify")
         return UninstallPlan(
@@ -149,7 +149,8 @@ struct UninstallPlan: Equatable, Sendable {
             hasClaudeSignIn: hasClaudeSignIn,
             preferenceDomains: domains,
             trash: trash,
-            backupCopies: copies.sorted { $0.path < $1.path },
+            backupCopies: copies(of: files),
+            changedFiles: files,
             indexes: indexes(of: folders),
             notes: folders.filter { NotesPlaces.problem(in: $0) != nil || !NotesPlaces.load(from: $0).places.isEmpty || OwnRules.isToPutBack(data: $0, home: home) },
             dataFolders: folders,
@@ -374,7 +375,8 @@ enum Uninstaller {
         if plan.keyCount > 0 || plan.hasClaudeSignIn { effects.deleteKeys(plan.keychainServices) }
         for domain in plan.preferenceDomains { effects.removeDefaults(domain) }
 
-        for url in trash + plan.backupCopies.filter({ !trash.contains($0) }) {
+        let copies = Set(plan.backupCopies + UninstallPlan.copies(of: plan.changedFiles)).sorted { $0.path < $1.path }
+        for url in trash + copies.filter({ !trash.contains($0) }) {
             // The app goes last, below, so the rest is gone before it is.
             guard url != plan.appURL else { continue }
             do { try effects.trash(url) } catch { problems.append("Couldn't move \(abbreviate(url.path)) to the Trash: \(error.localizedDescription)") }

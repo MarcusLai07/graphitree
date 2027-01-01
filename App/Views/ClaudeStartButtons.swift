@@ -14,6 +14,7 @@ struct ClaudeStartButtons: View {
     let script: String
     /// The button for when it needs no session.
     let mark: (title: String, help: String, action: () -> Void)
+    var canMark = true
     let cancel: () -> Void
     let started: () -> Void
     let failed: (String) -> Void
@@ -34,7 +35,7 @@ struct ClaudeStartButtons: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                Button(mark.title, action: mark.action).buttonStyle(SoftButtonStyle()).help(mark.help)
+                Button(mark.title, action: mark.action).buttonStyle(SoftButtonStyle()).help(mark.help).disabled(!canMark)
                 Spacer()
                 Button("Cancel", action: cancel).buttonStyle(SoftButtonStyle()).keyboardShortcut(.cancelAction)
                 if hasClaudeApp || claudeCommand != nil {

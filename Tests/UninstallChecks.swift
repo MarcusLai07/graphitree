@@ -261,6 +261,20 @@ func uninstallChecks() throws {
     expectEqual(Uninstaller.perform(onlyNotes, effects: effects), ["The notes of shop couldn't be put back."], "what can't be put back is said")
     expectEqual(putBack, [dataFolder.path], "each of Graphitree's folders with notes is asked")
 
+    // Putting your own rules back changes Claude's file, so there's a copy more than when it was planned.
+    do {
+        let move = try MadeUpMove(), made = move.made, folder = made.home + "/.claude"
+        try made.write("Mine.\n", to: URL(fileURLWithPath: folder + "/CLAUDE.md"))
+        try move.mover.moveOwnRules()
+        func copies() throws -> [String] { try manager.contentsOfDirectory(atPath: folder).filter { $0.contains(".graphitree-backup-") } }
+        for copy in try copies() { try manager.removeItem(atPath: folder + "/" + copy) }
+        let late = UninstallPlan.make(appURL: made.base.appendingPathComponent("Graphitree.app"), bundleIdentifier: "com.marcuslai.Graphitree", home: made.home, dataFolders: [made.data], customFiles: [], keyCount: 0)
+        check(late.backupCopies.isEmpty && late.notes == [made.data], "rules moved earlier have no copy beside them when it's planned")
+        expectEqual(Uninstaller.perform(late, effects: .init(trash: { try manager.removeItem(at: $0) }, run: { _, _ in }, deleteKeys: { _ in }, removeDefaults: { _ in }, removeIndex: { _ in }, putBackNotes: { _ in move.mover.putBackEverything() })), [], "and putting them back has no problems")
+        check(made.text(URL(fileURLWithPath: folder + "/CLAUDE.md"))?.contains("Mine.") == true, "they're in Claude's file again")
+        expectEqual(try copies(), [], "and the copy made then goes too")
+    }
+
     // A Mac with nothing of Graphitree's, and someone else's `graphitree` file.
     let bare = manager.temporaryDirectory.appendingPathComponent("graphitree-bare-\(UUID().uuidString)")
     defer { try? manager.removeItem(at: bare) }

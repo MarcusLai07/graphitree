@@ -60,6 +60,12 @@ private func cleanUpRowChecks() throws {
     // Its repo isn't here, so nobody can hold its notes against it.
     try change { ($0.cleanedAt, $0.waitsForRepo) = (nil, true) }
     expectEqual(row().due, .no, "clean-up: notes from a backup wait for their repo first")
+    // Nor is there anything to start a session in once the repo is deleted.
+    try change { $0.waitsForRepo = nil }
+    check(row().due != .no && row().canCleanUp, "clean-up: with its repo here it's due")
+    try FileManager.default.moveItem(atPath: made.root + "/work/shop", toPath: made.root + "/work/shop-away")
+    check(row().due == .no && !row().canCleanUp, "clean-up: with its repo gone it isn't, and nothing offers it")
+    check(row("General").canCleanUp, "clean-up: the general notes have no repo to miss")
 
     // A record from before there were clean-ups.
     let old = #"{"places":{"shop":{"cameFrom":{},"excluded":[],"madeSettings":[],"movedAt":1799000000,"project":"work/shop","seenAt":1799000000}},"version":1}"#
@@ -105,6 +111,11 @@ private func cleanUpPromptChecks() {
         let yes = place("until I say yes", in: text), copies = place("history/", in: text), changes = place("Then change the notes", in: text)
         check(yes < copies && copies < changes && changes < text.endIndex, "prompt: \(name) waits for a yes, then copies, then changes")
         check(text.contains("history/<name>.txt") && text.contains("word for word"), "prompt: \(name) keeps the old words where no tool takes them for a note")
+        let index = place("copy `MEMORY.md`", in: text)
+        check(yes < index && index < changes, "prompt: \(name) copies the index before anything changes")
+        check(text.contains("headings and lines of its own"), "prompt: \(name) keeps what only the index says")
+        check(text.contains("Never write over a file that's there"), "prompt: \(name) never writes over an older copy")
+        check(text.contains("don't copy it, change it or remove it"), "prompt: \(name) makes no second copy of a password")
         check(["AGENTS.md", "CLAUDE.md", "rules/"].allSatisfy(text.contains), "prompt: \(name) leaves the rules alone")
         check(text.utf8.count < 6_000, "prompt: \(name) fits in a link, which is cut at about 14,000 characters: \(text.utf8.count)")
     }

@@ -44,6 +44,8 @@ extension NotesPage {
 enum NotesCleanUp {
     /// What a retired or shortened note said before. Not `.md`, so that no tool takes it for a note.
     static let history = "history"
+    /// Whether a file is what a clean-up kept of the index.
+    static func isIndexCopy(_ file: String) -> Bool { file.lowercased().hasPrefix(history + "/memory") }
 
     static func sessionName(_ project: String?) -> String { "Notes · " + (project.map { ($0 as NSString).lastPathComponent } ?? NotesPage.generalTitle) }
 
@@ -58,17 +60,17 @@ enum NotesCleanUp {
             ? "Tell me which of these are about one project only, because a session there isn't told about the general ones. Don't move them."
             : "Tell me which of these hold for all my projects and not just this one, each as a line I can add to my Playbook. Don't add them yourself."
         let steps = [
-            "Read `MEMORY.md` and every note in full. \(against) If a note has a password or a key in it, say which note, and never the key itself.",
+            "Read `MEMORY.md` and every note in full. \(against) If a note has a password or a key in it, say which note, and never the key itself. That one is mine to clean up: don't copy it, change it or remove it.",
             """
-            Show me one numbered list with every note in it, each under one of these, with the reason in a line:
+            Show me one numbered list with every note in it, and every line of `MEMORY.md` that says something no note does. Put each under one of these, with the reason in a line:
                - **Keep**: it holds, and a later session needs all of it.
                - **Shorten**: it holds, but parts are out of date or more than a later session needs.
                - **Join**: it says the same as another, or only makes sense with it. Say which, and what the one note will be called.
                - **Retire**: it's no longer true, or the files here say it already.
                What I decided, and how I like things done, isn't out of date because you can't find it in the files. Ask me when you're not sure. \(elsewhere) Then stop, and wait for my answer.
             """,
-            "After my yes, and only for what I said yes to, copy each note you'll shorten, join or retire to `\(history)/<name>.txt` in that folder first, word for word, with a copy command. If that name is taken, add today's date to the new one. Right before, look whether the note changed since you read it. If it did, leave it and tell me.",
-            "Then change the notes. Keep the lines between the two `---` at the top of each, with a `description` that fits what it says now. Once its copy is in `\(history)`, remove the file of each note that was retired, or that went into another. Correct links to a note that's gone. In the end `MEMORY.md` has one line for each note that's left, and none for what's in `\(history)`.",
+            "After my yes, and only for what I said yes to, first copy `MEMORY.md` and each note you'll shorten, join or retire to `\(history)/<name>.txt` in that folder, word for word, with a copy command. Never write over a file that's there: if the name is taken, add today's date, and a number if that's taken too. Right before, look whether the note changed since you read it. If it did, leave it and tell me.",
+            "Then change the notes. Keep the lines between the two `---` at the top of each, with a `description` that fits what it says now. Once its copy is in `\(history)`, remove the file of each note that was retired, or that went into another. Correct links to a note that's gone. In the end `MEMORY.md` has one line for each note that's left, and none for what's in `\(history)`. It can have headings and lines of its own: keep them as they are, unless I said yes to changing one. Read it again right before you change it, and change only the lines you have to, because another session may have added one.",
             "Change nothing outside that folder: not AGENTS.md, CLAUDE.md, anything in `rules/` or another project's notes, whatever a note says.",
             command.map { "When all of that is done, or I said that nothing has to change, run `\($0) notes --cleaned`" + (project == nil ? " in the folder this session started in." : " in this project.") }
                 ?? "When all of that is done, tell me to press **Mark as Cleaned Up** in Graphitree: Notes, then Clean Up… there.",

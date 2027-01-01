@@ -81,7 +81,7 @@ enum NotesPage {
             case .moved, .outside: return nil
             }
         }
-        let waiting = places.waiting(folders, moves: FolderMoves.load(from: data))
+        let root = GraphSource(outDirectory: data).rootPath, waiting = places.waiting(folders, root: root, moves: FolderMoves.load(from: data))
         func changed(_ folders: [ClaudeNotes.Folder]) -> Date? {
             folders.flatMap { folder in folder.notes.map { folder.folder.appendingPathComponent($0) } }
                 .compactMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date }.max()
@@ -93,6 +93,8 @@ enum NotesPage {
             return NotesRow(id: "kept:" + name, title: place.lastProject, state: .unclaimed(name, suggestion: isListed ? only : ""), count: notes.count, changed: notes.first?.changed, sources: [], holders: here, isHolderUnlisted: !only.isEmpty && !isListed)
         }
         var rows = places.places.filter { $0.value.was == nil }.map { name, place -> NotesRow in
+            // A session starts in the repo, so it has to be there. The general notes have none to miss.
+            let isRepoHere = place.waitsForRepo != true && (place.project.isEmpty || FileManager.default.fileExists(atPath: root + "/" + place.project))
             let folder = NotesPlaces.folder(name, in: data), notes = Note.all(in: folder), index = NotesIndex.read(in: folder)
             return NotesRow(
                 id: "kept:" + name, title: title(place.project), state: .kept(name), count: notes.count, changed: notes.first?.changed,
@@ -100,8 +102,8 @@ enum NotesPage {
                 new: notes.filter { $0.changed > place.seenAt }.count,
                 unlisted: notes.filter { !index.notes.contains($0.path) }.count,
                 hasOldCopies: folders.contains { places.isOldCopy($0, of: place) },
-                due: place.waitsForRepo == true ? .no : due(changed: notes.map(\.changed), cleanedAt: place.cleanedAt, movedAt: place.movedAt, now: now),
-                canCleanUp: !notes.isEmpty && place.waitsForRepo != true,
+                due: !isRepoHere ? .no : due(changed: notes.map(\.changed), cleanedAt: place.cleanedAt, movedAt: place.movedAt, now: now),
+                canCleanUp: !notes.isEmpty && isRepoHere,
                 problem: problem(place.project), holders: (holders[name] ?? []).filter { $0 != place.project }
             )
         }
@@ -419,7 +421,7 @@ extension NotesPage {
 
     /// A folder in `notes/` that the record doesn't know.
     static func stray(_ folder: String) -> String {
-        "Graphitree has no record of notes/\(folder), so no AI tool reads what's in it. A session that was still open after Put Back can have saved there."
+        "Graphitree has no record of notes/\(folder), so no AI tool reads what's in it. A session that was still open when its notes went somewhere else can have saved there."
     }
 
     static func askTakeLine(_ project: String) -> String {

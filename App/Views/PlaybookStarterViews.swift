@@ -21,6 +21,7 @@ struct PlaybookStartersTab: View {
     @State private var checksRemotes = true
     @State private var isLoaded = false
     @State private var previewing: Seeds.Repo?
+    @State private var isWriting = false
     @State private var opened: String?
     @State private var message: String?
 
@@ -79,7 +80,16 @@ struct PlaybookStartersTab: View {
     }
 
     private func write(_ repo: Seeds.Repo, items: [Seeds.Item]) {
-        switch model.seed(repo, items: items) {
+        isWriting = true
+        Task {
+            say(await model.seed(repo, items: items), about: repo, items: items)
+            isWriting = false
+            await reload()
+        }
+    }
+
+    private func say(_ outcome: Result<Seeds.WriteResult, Error>, about repo: Seeds.Repo, items: [Seeds.Item]) {
+        switch outcome {
         case .success(let result):
             var parts = ["Wrote \(result.written.count) file\(result.written.count == 1 ? "" : "s") in \(repo.path)"]
             let served = Set(items.filter(\.isServed).map(\.path))
@@ -92,7 +102,6 @@ struct PlaybookStartersTab: View {
         case .failure(let error):
             message = "Couldn't write the starter: \(error.localizedDescription)"
         }
-        Task { await reload() }
     }
 
     @ViewBuilder
@@ -119,7 +128,7 @@ struct PlaybookStartersTab: View {
             }
             Spacer()
             Button("Skip") { setSkipped(repo, true) }.controlSize(.small)
-            Button("Preview…") { previewing = repo }.controlSize(.small)
+            Button("Preview…") { previewing = repo }.controlSize(.small).disabled(isWriting)
         }
     }
 

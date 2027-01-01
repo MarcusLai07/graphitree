@@ -357,12 +357,14 @@ extension OwnRules.State {
 
     var askMove: String {
         switch self {
-        case .kept: return "The added lines go to the end of your rules in Graphitree, and leave ~/.claude/CLAUDE.md."
-        case .notTold: return "One line pointing to your rules goes into ~/.claude/CLAUDE.md. Anything else of your own there joins them in Graphitree."
+        case .kept: return "The added lines go to the end of your rules in Graphitree, and leave ~/.claude/CLAUDE.md. \(Self.inBackup)"
+        case .notTold: return "One line pointing to your rules goes into ~/.claude/CLAUDE.md. Anything else of your own there joins them in Graphitree. \(Self.inBackup)"
         case .leadsNowhere: return "The line in ~/.claude/CLAUDE.md is changed to point to your rules in this folder."
-        case .none, .withClaude, .elsewhere: return "Your own text in ~/.claude/CLAUDE.md goes to Graphitree, and one line pointing there stays. Graphitree's own lines stay where they are. A backup that has General ticked takes your rules along. Put Back undoes this."
+        case .none, .withClaude, .elsewhere: return "Your own text in ~/.claude/CLAUDE.md goes to Graphitree, and one line pointing there stays. Graphitree's own lines stay where they are. \(Self.inBackup) Put Back undoes this."
         }
     }
+
+    private static let inBackup = "A backup that has General ticked takes your rules along."
 
     var askPutBack: String { "Your rules go back into ~/.claude/CLAUDE.md, and the file in Graphitree goes to the Trash." }
 }

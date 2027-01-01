@@ -73,6 +73,44 @@ func notesSharedChecks() throws {
     expectEqual(try gone.mover.moveForServing("home/acme"), 1, "shared: nor to move them")
     expectEqual(said(gone, "home/acme").flatMap { NotesPage.waiting($0) }, "1 more with Claude, from home/acme/api", "shared: they wait, with where they seem to be from")
 
+    // A repo in another project, or a folder in one that's in no git at all: Claude saves under its own path.
+    for nested in [true, false] {
+        let (two, of) = try fresh("acme", "acme-web"), what = nested ? "a repo in a project" : "a folder that's in no git"
+        try two.made.project("acme/web", isRepo: false)
+        try two.made.project("acme/web/app", isRepo: nested)
+        try two.made.project("acme-web/app")
+        try two.made.keep(["rates.md": "What acme pays."], for: of("acme/web/app"))
+        guard case .stays(let why) = words(two, "acme-web/app") else { check(false, "shared: \(what) has the name too: \(words(two, "acme-web/app"))"); continue }
+        check(why.contains("acme/web/app and acme-web/app") || why.contains("acme-web/app and acme/web/app"), "shared: \(what) has the name too, and it's said: \(why)")
+        check((try? two.mover.moveForServing("acme-web/app")) == nil && two.places.isEmpty, "shared: so serving doesn't take the notes of \(what)")
+    }
+    // In a repo, it's the repo's.
+    let (mono, its2) = try fresh("acme", "acme-web")
+    try mono.made.project("acme/web"); try mono.made.project("acme/web/app", isRepo: false); try mono.made.project("acme-web/app")
+    try mono.made.keep(["rates.md": "What acme-web pays."], for: its2("acme-web/app"))
+    expectEqual(try mono.mover.moveForServing("acme-web/app"), 1, "shared: a folder in a repo saves under the repo's name, so it's in nobody's way")
+
+    // The disk takes `Web-App` and `web-app` for one.
+    let (capitals, by2) = try fresh("Acme", "acme-web")
+    try capitals.made.project("acme-web/app"); try capitals.made.project("Acme/Web-App")
+    try capitals.made.keep(["rates.md": "What acme-web pays."], for: by2("acme-web/app"))
+    for project in ["Acme/Web-App", "acme-web/app"] {
+        guard case .stays = words(capitals, project) else { check(false, "shared: names that differ in capitals are one to the disk: \(project) \(words(capitals, project))"); continue }
+        check((try? capitals.mover.moveForServing(project)) == nil && capitals.places.isEmpty, "shared: names that differ in capitals are one to the disk: \(project)")
+    }
+
+    // What Graphitree moved away had a repo in it, whose notes are still in the folder of that name.
+    let (away, from) = try fresh("acme", "acme-web", "past")
+    try away.made.project("acme/web", isRepo: false); try away.made.project("acme/web/app"); try away.made.project("past/x")
+    try away.made.project("acme/shop"); try away.made.project("acme/shop-app")
+    try away.made.keep(["rates.md": "What acme pays."], for: from("acme/web/app"))
+    try away.made.keep(["paint.md": "Blue."], for: from("acme/shop-app"))
+    for item in ["acme/web", "acme/shop"] { _ = try FolderMoves.perform(MoveRequest(item: item, newParent: "past"), root: away.made.root, outDirectory: away.made.data, arrangement: nil) }
+    try away.made.project("acme-web/app")
+    _ = try? away.mover.moveForServing("acme-web/app")
+    check(away.made.text(away.kept("app/rates.md")) == nil, "shared: the notes of a repo that moved along with its folder aren't taken")
+    expectEqual(try away.mover.moveForServing("acme/shop-app"), 1, "shared: and a project isn't held up because one with a shorter name moved")
+
     // A link to another project is that one by another name.
     let (link, of) = try fresh("home", "work")
     try link.made.project("work/till")
@@ -131,25 +169,34 @@ private func notesSharedRandomChecks(seeds: Range<UInt64>, steps: Int) throws {
         var dice = Dice(state: seed), story: [String] = []
         let move = try MadeUpMove(), made = move.made, root = made.root
         try FolderFile.save(labels("a", "a-b", "z"), to: made.data)
-        // The first three and the last are all `a-b-c` to Claude.
+        // The first three and the last are all `a-b-c` to Claude. In half of them `a/b` is a repo, and then
+        // sessions in a folder of it save under `a-b`, unless that folder is a repo too.
         let one = "a/b-c", two = "a-b/c", sub = "a/b/c", outside = "~/Code-a/b-c"
         func at(_ place: String) -> String { place == outside ? root + "-a/b-c" : root + "/" + place }
-        try made.project("a/b", isRepo: false); try made.project("z/d", isRepo: false)
+        let isInRepo = seed.isMultiple(of: 2)
+        try made.project("a/b", isRepo: isInRepo); try made.project("z/d", isRepo: false)
         /// What's at `one`: a project, or a worktree or link of another.
         enum Kind: Equatable { case project, worktree(String), link }
-        var kind: Kind?, writers: [String: (project: String, step: Int, place: String, made: Int)] = [:], madeAt: [String: Int] = [:], since: [String: Int] = [:], seen: [String: Set<String>] = [:], shared: Set<String> = []
+        var kind: Kind?, writers: [String: (project: String, step: Int, place: String, made: Int)] = [:], madeAt: [String: Int] = [:], since: [String: Int] = [:], seen: [String: Set<String>] = [:], shared: Set<String> = [], cameHere: [String: Set<String>] = [:]
         func isThere(_ place: String) -> Bool { manager.fileExists(atPath: at(place)) }
+        func savesInSub() -> Bool { isThere(sub) && (!isInRepo || isThere(sub + "/.git")) }
         /// Whose sessions can save in the folder of a place's name now.
         func owners(_ place: String) -> Set<String> {
             var all: Set<String> = []
             if ClaudeNotes.folderName(for: at(place)) == ClaudeNotes.folderName(for: at(one)) {
                 if kind == .project { all.insert(one) } else if case .worktree(let repo) = kind { all.insert(repo) }
                 for other in [two, outside] where isThere(other) { all.insert(other) }
+                if savesInSub() { all.insert(sub) }
             } else {
                 all.insert(place)
                 if place == "a/b", isThere("a-b") { all.insert("a-b") }
             }
             return all
+        }
+        /// A worktree or a link that has the name too: whose the notes are is asked, and nothing comes by itself.
+        func isAsked(_ project: String) -> Bool {
+            let all = owners(one).union(kind == .link ? [one] : [])
+            return all.count > 1 && all.contains(project)
         }
         func ids(_ folder: URL) -> Set<String> { Set(ClaudeNotes.files(in: folder).filter(Note.isNote).compactMap { file in made.text(folder.appendingPathComponent(file))?.split(separator: " ").first { $0.hasPrefix("note#") }.map(String.init) }) }
 
@@ -170,11 +217,11 @@ private func notesSharedRandomChecks(seeds: Range<UInt64>, steps: Int) throws {
                 story.append("\(isThere(two) ? "make" : "remove") \(two)")
             case 5, 6:
                 let place = Bool.random(using: &dice) ? sub : outside
-                if isThere(place) { try manager.removeItem(atPath: at(place)) } else { try manager.createDirectory(atPath: at(place) + (place == outside ? "/.git" : ""), withIntermediateDirectories: true) }
+                if isThere(place) { try manager.removeItem(atPath: at(place)) } else { try manager.createDirectory(atPath: at(place) + (place == outside || Bool.random(using: &dice) ? "/.git" : ""), withIntermediateDirectories: true) }
                 madeAt[place] = step
                 story.append("\(isThere(place) ? "make" : "remove") \(place)")
             case 7, 8, 9, 10, 11:
-                let place = (projects + (isThere(outside) ? [outside] : [])).filter { $0 != one || kind != .link }.randomElement(using: &dice)!
+                let place = (projects + (isThere(outside) ? [outside] : []) + (savesInSub() ? [sub] : [])).filter { $0 != one || kind != .link }.randomElement(using: &dice)!
                 var writer = place
                 if place == one, case .worktree(let repo) = kind { writer = repo }
                 // With its line, it saves in Graphitree.
@@ -185,7 +232,7 @@ private func notesSharedRandomChecks(seeds: Range<UInt64>, steps: Int) throws {
             case 12, 13, 14, 15, 16:
                 let project = projects.randomElement(using: &dice)!, isGuest = project == one && kind != .project
                 let had = move.places.values.contains { $0.project == project }, waiting = ids(made.claude(at(project))).subtracting(seen.values.flatMap { $0 })
-                let isKnown = move.places.values.contains { $0.project != project && $0.cameFrom[ClaudeNotes.folderName(for: at(project))] != nil }
+                let isKnown = cameHere[ClaudeNotes.folderName(for: at(project))]?.subtracting([project]).isEmpty == false
                 story.append("serve \(project)")
                 do {
                     _ = try move.mover.moveForServing(project)
@@ -200,7 +247,7 @@ private func notesSharedRandomChecks(seeds: Range<UInt64>, steps: Int) throws {
                     if !waiting.isSubset(of: got) { say("\(waiting.subtracting(got)) are hidden from Claude") }
                 } catch {
                     refused += 1
-                    if owners(project) == [project], !isKnown, !shared.contains(project) { say("\(project) is refused: \(error.localizedDescription)") }
+                    if owners(project) == [project], !isKnown, !isAsked(project), !shared.contains(project) { say("\(project) is refused: \(error.localizedDescription)") }
                     if NotesSetting.notesFolder(in: at(project)) != nil { say("\(project) has the line, though it was refused") }
                 }
             case 17:
@@ -208,10 +255,19 @@ private func notesSharedRandomChecks(seeds: Range<UInt64>, steps: Int) throws {
                 _ = try move.mover.restore([.init(project: project, files: ["saved.md": Data("From a backup.\n".utf8)])])
                 if move.places.values.contains(where: { $0.project == project }) { since[project] = step }
                 story.append("restore \(project)")
+            case 18:
+                guard let (name, place) = move.places.sorted(by: { $0.key < $1.key }).randomElement(using: &dice) else { continue }
+                // Refused when another repo is in its place, until the owner says whose they are.
+                guard (try? move.mover.putBack(name)) != nil else { continue }
+                (since[place.project], seen[name]) = (nil, nil)
+                // Claude has them under that name now.
+                cameHere[ClaudeNotes.folderName(for: at(place.project)), default: []].insert(place.project)
+                story.append("put back \(place.project)")
             default: story.append("look")
             }
             _ = move.mover.bringLateNotes()
             for (name, place) in move.places {
+                for folder in place.cameFrom.keys { cameHere[folder, default: []].insert(place.project) }
                 let inIt = ids(move.kept(name))
                 for id in inIt.subtracting(seen[name] ?? []) {
                     guard let writer = writers[id], writer.project != place.project else { continue }

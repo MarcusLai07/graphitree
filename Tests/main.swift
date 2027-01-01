@@ -1224,6 +1224,7 @@ try group("notesPlaces") { try notesPlacesChecks() }
 try group("notesMove") { try notesMoveChecks() }
 try group("notesWhose") { try notesOwnerChecks() }
 try group("notesShared") { try notesSharedChecks() }
+try group("notesSessions") { try notesSessionsChecks() }
 try group("notesPage") { try notesPageChecks() }
 try group("notesRead") { try notesReadChecks() }
 try group("notesSave") { try notesSaveChecks() }

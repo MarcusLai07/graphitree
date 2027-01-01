@@ -95,14 +95,33 @@ enum ClaudeNotes {
 
     /// The place that one of Claude's names stands for, whose it surely is, and the other ones it can be.
     /// Only a project's own path or its worktree's counts, and a folder of projects'. Sessions in a repo's
-    /// subfolder save under the repo's name, so what has a subfolder's can be from a repo that's gone.
+    /// subfolder save under the repo's name, so what has a subfolder's can be from a repo that's gone. A repo
+    /// in another project, or a folder in no git at all, saves by itself, so it can be that one's.
     private static func fits(_ rest: String, root: String, groups: Set<String>) -> (path: String?, isSure: Bool, owner: String?, others: [String]) {
         let found = resolve(rest, under: root).map { (path: $0, owner: project(of: $0, root: root, groups: groups)) }
         let own = found.filter { $0.path == $0.owner && !groups.contains($0.path) }
         let worktrees = found.filter { $0.path != $0.owner && isWorktree(root + "/" + $0.path) }
         let all = own + worktrees + found.filter { groups.contains($0.path) }, first = all.first
-        let others = all.dropFirst().map(\.owner).filter { $0 != first?.owner } + beside(root, rest)
-        return (first?.path ?? found.first?.path, first != nil && others.isEmpty, first?.owner, others)
+        let known = all.isEmpty ? Array(found.prefix(1)) : all
+        let inside = found.map(\.path).filter { path in !known.contains { $0.path == path } && savesByItself(path, root: root) }
+        let others = all.dropFirst().map(\.owner).filter { $0 != first?.owner } + inside + beside(root, rest)
+        // Where a project was whose notes are still here, a folder of another one can have the name by now.
+        let owner = first?.owner ?? found.first.flatMap { savesByItself($0.path, root: root) ? $0.owner : nil }
+        return (first?.path ?? found.first?.path, first != nil && others.isEmpty, owner, others)
+    }
+
+    /// Whether sessions in a folder save under its own name: it's a repo, or there's none above it.
+    private static func savesByItself(_ path: String, root: String) -> Bool {
+        func isRepo(_ folder: String) -> Bool { FileManager.default.fileExists(atPath: root + "/" + folder + "/.git") }
+        if isRepo(path) { return !isWorktree(root + "/" + path) }
+        let parts = path.split(separator: "/")
+        return !(1..<max(parts.count, 1)).contains { isRepo(parts.prefix($0).joined(separator: "/")) }
+    }
+
+    /// Whether a folder that was moved in Graphitree took along another place with this one's name: `a/b`
+    /// with the repo `c` in it has what sessions saved for `a/b/c` left where `a-b/c` has its own.
+    static func wasAnothers(_ path: String, root: String, moves: [FolderMove]) -> Bool {
+        following(folderName(for: path), through: moves).map { resolve($0, under: root).contains { $0 != path && savesByItself($0, root: root) } } ?? false
     }
 
     private static func isWorktree(_ path: String) -> Bool {
@@ -112,9 +131,9 @@ enum ClaudeNotes {
     /// Repos beside the projects folder that Claude names as if they were in it: `Code-old/shop` is `old/shop`
     /// in `Code`.
     private static func beside(_ root: String, _ rest: String) -> [String] {
-        let folder = (root as NSString).deletingLastPathComponent, start = folderName(for: (root as NSString).lastPathComponent) + "-"
+        let folder = (root as NSString).deletingLastPathComponent, start = folderName(for: (root as NSString).lastPathComponent).lowercased() + "-", rest = rest.lowercased()
         return ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted().flatMap { child -> [String] in
-            let name = folderName(for: child)
+            let name = folderName(for: child).lowercased()
             guard name.hasPrefix(start) else { return [] }
             let left = name.dropFirst(start.count), path = folder + "/" + child
             if left == rest { return [path] }
@@ -159,10 +178,11 @@ enum ClaudeNotes {
     }
 
     /// The folders under `base` that Claude would call `rest`, by their paths from there. Exact names come
-    /// first, then longer ones, so `weather-widget` wins over `weather` with `widget` in it.
+    /// first, then longer ones, so `weather-widget` wins over `weather` with `widget` in it. The disk takes
+    /// `Shop` and `shop` for one, so both save in the same folder.
     private static func resolve(_ rest: String, under base: String, depth: Int = 0) -> [String] {
         guard depth < 8, !rest.isEmpty else { return [] }
-        let named = subfolders(of: base).map { (child: $0, name: folderName(for: $0)) }
+        let rest = rest.lowercased(), named = subfolders(of: base).map { (child: $0, name: folderName(for: $0).lowercased()) }
         return named.filter { $0.name == rest }.map(\.child)
             + named.filter { rest.hasPrefix($0.name + "-") }.sorted { $0.name.count > $1.name.count }.flatMap { candidate in
                 resolve(String(rest.dropFirst(candidate.name.count + 1)), under: base + "/" + candidate.child, depth: depth + 1).map { candidate.child + "/" + $0 }

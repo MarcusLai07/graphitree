@@ -149,7 +149,7 @@ func ownRulesChecks() throws {
     expectEqual(states.map { "\($0.canMove) \($0.canPutBack)" }, ["false false", "true false", "false true", "true true", "true true", "true false", "false false", "false false"], "rules: and its buttons, and none that can only fail")
     expectEqual(states.map { $0.warning != nil }, [false, false, false, false, true, true, true, false], "rules: ones that Claude doesn't read are said at the top")
     check(states[6].sentence.contains("Get the file back") && !states[5].sentence.contains("Get the file back"), "rules: with what to do where no button can help")
-    check(states[1].askMove.contains("backup") && !states[3].askMove.contains("backup"), "rules: the question says that a backup takes them along")
+    expectEqual(states.filter(\.canMove).map { $0.askMove.contains("A backup that has General ticked takes") }, [true, true, true, false], "rules: the question says that a backup takes along what joins them")
     check(states[7].sentence.contains("/a/graphitree-data") && !states[7].sentence.contains("me.md"), "rules: kept in another folder, it says which")
 
     check(OwnRules.State.notTold(beside: 2).warning == nil && OwnRules.State.notTold(beside: 2).sentence.contains("2 lines"), "rules: with some still in Claude's file it reads those, so the top says nothing and the row does")

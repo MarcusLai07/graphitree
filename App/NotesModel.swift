@@ -31,7 +31,7 @@ final class NotesModel {
         } else {
             let data = model.outDirectory, home = model.agentHome
             DispatchQueue.global(qos: .utility).async {
-                guard NotesMover.unavailable(data) == nil, !NotesPlaces.load(from: data).places.isEmpty else { return }
+                guard NotesMover.unavailable(data) == nil, NotesPlaces.isThere(in: data) else { return }
                 _ = NotesMover.live(data, home: home).bringLateNotes()
             }
         }

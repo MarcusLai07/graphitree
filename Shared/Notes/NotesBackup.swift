@@ -131,6 +131,11 @@ enum NotesBackup {
                     texts[file] = text
                 }
             }
+            // What a clean-up kept of the index can have the lines of those too, also of one that's retired since.
+            for file in texts.keys.sorted() where !held.isEmpty && NotesCleanUp.isIndexCopy(file) {
+                leftOut.append("\(name)/\(file): it lists notes that stay on this Mac")
+                (files["\(NotesPlaces.folderName)/\(name)/\(file)"], texts[file]) = (nil, nil)
+            }
             let index = texts.removeValue(forKey: NotesIndex.fileName)
             guard !texts.isEmpty else { continue }
             if let index {

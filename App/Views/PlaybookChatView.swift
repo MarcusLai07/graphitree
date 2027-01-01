@@ -255,7 +255,7 @@ struct PlaybookChatView: View {
                 Button("Apply") { applyChange(change, in: turn) }
                     .buttonStyle(GoldButtonStyle())
             case .applied:
-                Label(change.kind == .skill ? "Waits in Workflow › Skills" : "Applied", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.jade)
+                Label(change.kind == .skill ? "Sent to Workflow › Skills" : "Applied", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.jade)
             case .dismissed:
                 Text("Skipped").font(.caption).foregroundStyle(.secondary)
             }

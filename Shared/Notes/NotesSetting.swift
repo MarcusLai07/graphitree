@@ -101,10 +101,16 @@ enum NotesSetting {
     static func remove(from folder: String, isOurs: (String) -> Bool, andLine: Bool = true, madeFile: Bool, excluded: Bool, copies: URL, now: Date) throws {
         guard manager.fileExists(atPath: folder) else { return }
         if manager.fileExists(atPath: file(folder).path) {
-            let old = read(folder), new = removing(from: old, isOurs: isOurs, andLine: andLine), isGone = madeFile && new.flatMap(settings)?.count == 0
+            func left() -> (old: Data, new: Data?, isGone: Bool) {
+                let old = read(folder), new = removing(from: old, isOurs: isOurs, andLine: andLine)
+                return (old, new, madeFile && new.flatMap(settings)?.count == 0)
+            }
+            let before = left()
             // A file that nothing comes out of can be anyone's, git's too.
-            if new != old || isGone {
+            if before.new != before.old || before.isGone {
                 if let problem = unusable(folder) { throw PlaybookError(message: problem) }
+                // Asking git takes a moment, and Claude writes the file too, so it's read again.
+                let (_, new, isGone) = left()
                 guard let new else { throw PlaybookError(message: "Graphitree's settings couldn't be taken out of \(shown(folder)) without changing something else. Take them out by hand.") }
                 try keepCopy(of: folder, in: copies, now: now)
                 if isGone { try manager.removeItem(at: file(folder)) } else { try AgentSetup.write(new, to: file(folder).path) }
