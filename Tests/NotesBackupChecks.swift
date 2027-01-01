@@ -551,7 +551,7 @@ private func notesRestoreChecks() throws {
     expectEqual(mover(mac).bringLateNotes().brought, 1, "notes restore: when the repo comes, what Claude noted there meanwhile joins")
     check(line(mac, "home/blog").map { NotesSetting.isSame($0, place(mac, "home/blog")!) } == true, "notes restore: and it gets its line")
     expectEqual(Set(place(mac, "home/blog").map { mac.contents($0) }?.keys.map { $0 } ?? []), ["MEMORY.md", "blog-deploy.md", "draft.md"], "notes restore: with both notes")
-    try NotesSetting.remove(from: mac.root + "/home/blog", madeFile: true, excluded: true, copies: mac.copies, now: .now)
+    try NotesSetting.remove(from: mac.root + "/home/blog", isOurs: { _ in true }, madeFile: true, excluded: true, copies: mac.copies, now: .now)
     _ = mover(mac).bringLateNotes()
     check(line(mac, "home/blog") == nil && mover(mac).brokenLines() == ["blog"], "notes restore: a line you take out later isn't put back by itself")
 

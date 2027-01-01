@@ -83,7 +83,7 @@ private func notesReplacedChecks() throws {
     expectEqual(move.unclaimed.map(\.state), [.unclaimed("shop", suggestion: "personal/shop")], "replaced: the page asks whose they are")
     let asked = move.unclaimed[0]
     check(NotesPage.whyUnclaimed(asked).hasPrefix("The settings of personal/shop lead to these notes now.") && NotesPage.askGive(asked, to: "personal/shop").contains("the rest of personal's")
-          && !NotesPage.askGive(asked, to: "personal/shop").contains("comes out") && NotesPage.askGive(asked, to: "work/shop").contains("comes out of the personal settings file of shop"), "replaced: with why, and what an answer does")
+          && !NotesPage.askGive(asked, to: "personal/shop").contains("come out") && NotesPage.askGive(asked, to: "work/shop").contains("come out of the personal settings file of shop"), "replaced: with why, and what an answer does")
     try move.keep("personal/kiln", "Fire it slowly.")
     try check(!move.say(in: "personal/kiln", all: true).contains("shop"), "replaced: a question about every project leaves them out")
 
@@ -345,7 +345,7 @@ private func notesJoiningChecks() throws {
     check(move.unclaimed.first.map { NotesPage.askGive($0, to: "personal/copy", among: move.rows) }?.contains("personal/copy's settings lead to personal/till's notes now") == true, "giving: the question says that a copy's settings change")
     try move.made.keep(["old.md": "From an older place."], for: move.at("older/place"))
     do { _ = try move.mover.move(move.from(move.at("older/place")), to: "personal/copy"); check(false, "giving: Move doesn't take a copy's line") } catch {
-        check(error.localizedDescription.contains("lead to personal/till's notes") && error.localizedDescription.hasSuffix("Take that line out on the Notes page first."), "giving: Move says what to do first")
+        check(error.localizedDescription.contains("lead to personal/till's notes") && error.localizedDescription.hasSuffix("Take those settings out on the Notes page first."), "giving: Move says what to do first")
     }
     try move.mover.give("kiosk", to: "personal/copy")
     let copys = try move.say(in: "personal/copy"), tills = try move.say(in: "personal/till")
@@ -542,7 +542,7 @@ private func notesRandomChecks(seeds: Range<UInt64>, steps: Int) throws {
                 story.append("put back \(place)")
             case 23:
                 guard let some else { continue }
-                try NotesSetting.remove(from: move.at(some), madeFile: false, excluded: false, copies: made.copies, now: move.time)
+                try NotesSetting.remove(from: move.at(some), isOurs: { _ in true }, madeFile: false, excluded: false, copies: made.copies, now: move.time)
                 story.append("line out of \(some)")
             case 24:
                 let problems = move.mover.fixLines()

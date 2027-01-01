@@ -1,9 +1,12 @@
 import Foundation
 
-/// The one line in a folder's `.claude/settings.local.json` that tells Claude Code where its notes
-/// are. It's put in and taken out as text, so the rest of the file stays as its owner wrote it.
+/// The line in a folder's `.claude/settings.local.json` that tells Claude Code where its notes are, and
+/// with it that Claude may open that one folder without asking. Both are put in and taken out as text,
+/// so the rest of the file stays as its owner wrote it.
 enum NotesSetting {
     static let key = "autoMemoryDirectory"
+    /// Claude's setting for folders outside the repo that it may open, and the one that's in.
+    private static let folders = "additionalDirectories", permissions = "permissions"
     private static let local = ".claude/settings.local.json"
     private static let header = "# Graphitree's notes line, so it stays out of git"
     private static var manager: FileManager { .default }
@@ -79,11 +82,11 @@ enum NotesSetting {
         let excluded = try exclude(folder)
         do {
             let isNew = !manager.fileExists(atPath: file(folder).path), old = read(folder)
-            let new = isNew ? Data("{\n  \(entry(notes.path))\n}\n".utf8) : inserting(notes.path, into: old)
-            let after = NSMutableDictionary(dictionary: settings(old) ?? [:])
-            guard after[key] == nil else { throw PlaybookError(message: "\(shown(folder)) was changed just now. Try again.") }
-            after[key] = notes.path
-            guard settings(new) == after else { throw PlaybookError(message: "The line couldn't be added to \(shown(folder)) without changing something else, so it wasn't changed.") }
+            guard settings(old)?[key] == nil else { throw PlaybookError(message: "\(shown(folder)) was changed just now. Try again.") }
+            let path = notes.path, isEmpty = !isNew && isBlank(old)
+            let start = isEmpty ? Data("{\(access(path))}".utf8) : allowing(path, in: isNew ? Data("{\n}\n".utf8) : old)
+            let new = isEmpty ? old + Data(blank(entry(path) + ", " + access(path)).utf8) : inserting(entry(path), into: start)
+            guard settings(new) == with(path, for: key, in: settings(start) ?? [:]) else { throw PlaybookError(message: "The line couldn't be added to \(shown(folder)) without changing something else, so it wasn't changed.") }
             try keepCopy(of: folder, in: copies, now: now)
             try AgentSetup.write(new, to: file(folder).path)
             return (isNew, excluded)
@@ -93,17 +96,16 @@ enum NotesSetting {
         }
     }
 
-    static func remove(from folder: String, madeFile: Bool, excluded: Bool, copies: URL, now: Date) throws {
+    /// `isOurs` says which folders were opened for these notes. The line stays, with `andLine` off, when it's
+    /// the owner's own by now.
+    static func remove(from folder: String, isOurs: (String) -> Bool, andLine: Bool = true, madeFile: Bool, excluded: Bool, copies: URL, now: Date) throws {
         guard manager.fileExists(atPath: folder) else { return }
         if manager.fileExists(atPath: file(folder).path) {
-            if let problem = unusable(folder) { throw PlaybookError(message: problem) }
-            let old = read(folder), before = settings(old) ?? [:]
-            let after = NSMutableDictionary(dictionary: before)
-            after.removeObject(forKey: key)
-            let isGone = madeFile && after.count == 0
-            if before[key] != nil || isGone {
-                let new = before[key] == nil ? old : removing(from: old, value: before[key] as? String ?? "", leaving: after)
-                guard let new else { throw PlaybookError(message: "The line couldn't be taken out of \(shown(folder)) without changing something else. Take it out by hand.") }
+            let old = read(folder), new = removing(from: old, isOurs: isOurs, andLine: andLine), isGone = madeFile && new.flatMap(settings)?.count == 0
+            // A file that nothing comes out of can be anyone's, git's too.
+            if new != old || isGone {
+                if let problem = unusable(folder) { throw PlaybookError(message: problem) }
+                guard let new else { throw PlaybookError(message: "Graphitree's settings couldn't be taken out of \(shown(folder)) without changing something else. Take them out by hand.") }
                 try keepCopy(of: folder, in: copies, now: now)
                 if isGone { try manager.removeItem(at: file(folder)) } else { try AgentSetup.write(new, to: file(folder).path) }
             }
@@ -112,41 +114,113 @@ enum NotesSetting {
         if excluded, !(madeFile && manager.fileExists(atPath: file(folder).path)) { try include(folder) }
     }
 
-    // MARK: The line
+    // MARK: The two settings, as text
 
-    private static func entry(_ path: String) -> String {
-        let quoted = (try? JSONSerialization.data(withJSONObject: path, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data()
-        return "\"\(key)\": " + String(decoding: quoted, as: UTF8.self)
+    /// Any text in JSON. What a program made of a letter or a slash in it doesn't matter.
+    private static let string = "\"(?:[^\"\\\\]|\\\\.)*\""
+
+    private static func quoted(_ text: String) -> String {
+        String(decoding: (try? JSONSerialization.data(withJSONObject: text, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data(), as: UTF8.self)
     }
 
-    /// Right after the first `{`, on a line of its own where the file has lines. A blank file gets a
-    /// shape nothing else gives, so that it can be made blank again.
-    private static func inserting(_ path: String, into data: Data) -> Data {
-        if isBlank(data) { return data + Data("{ \(entry(path)) }\n".utf8) }
+    private static func entry(_ path: String) -> String { "\"\(key)\": " + quoted(path) }
+    private static func list(_ path: String) -> String { "\"\(folders)\": [\(quoted(path))]" }
+    private static func access(_ path: String) -> String { "\"\(permissions)\": {\(list(path))}" }
+
+    /// What's put in a blank file: a shape nothing else gives, so that it can be made blank again.
+    private static func blank(_ entries: String) -> String { "{ \(entries) }\n" }
+
+    private static func with(_ value: Any?, for key: String, in settings: NSDictionary) -> NSDictionary {
+        let all = NSMutableDictionary(dictionary: settings)
+        all[key] = value
+        return all
+    }
+
+    /// Right after the first `{`.
+    private static func inserting(_ entry: String, into data: Data) -> Data {
         let text = String(decoding: data, as: UTF8.self) as NSString
-        let brace = text.range(of: "{").location + 1
-        let rest = text.substring(from: brace)
+        return inserting(entry, at: NSMaxRange(text.range(of: "{")), in: text)
+    }
+
+    /// First in the object or the list that opens just before `place`, on a line of its own where that has lines.
+    private static func inserting(_ entry: String, at place: Int, in text: NSString) -> Data {
+        let rest = text.substring(from: place)
         let lineEnd = rest.range(of: "^[ \t]*\r?\n", options: .regularExpression).map { rest[$0].utf8.contains(13) ? "\r\n" : "\n" }
         let indent = rest.range(of: "(?<=\n)[ \t]+(?=\")", options: .regularExpression).map { String(rest[$0]) } ?? "  "
-        let isEmpty = rest.range(of: "^\\s*\\}", options: .regularExpression) != nil
-        let line = (lineEnd.map { $0 + indent } ?? "") + entry(path) + (isEmpty ? "" : lineEnd == nil ? ", " : ",")
-        return Data(text.replacingCharacters(in: NSRange(location: brace, length: 0), with: line).utf8)
+        let isEmpty = rest.range(of: "^\\s*[}\\]]", options: .regularExpression) != nil
+        let line = (lineEnd.map { $0 + indent } ?? "") + entry + (isEmpty ? "" : lineEnd == nil ? ", " : ",")
+        return Data(text.replacingCharacters(in: NSRange(location: place, length: 0), with: line).utf8)
     }
 
-    private static func removing(from data: Data, value: String, leaving: NSDictionary) -> Data? {
+    /// With the notes' folder among the ones Claude may open. Without it Claude still reads and saves its
+    /// notes, so a file whose own permissions can't take it is left as it is.
+    private static func allowing(_ path: String, in data: Data) -> Data {
+        guard !isBlank(data), let before = settings(data), let own = (before[permissions] ?? [:]) as? NSDictionary, let had = (own[folders] ?? []) as? [String],
+              !had.contains(where: { isSame($0, URL(fileURLWithPath: path)) }) else { return data }
+        let (opening, entry) = own[folders] != nil ? ("\"\(folders)\"\\s*:\\s*\\[", quoted(path))
+            : before[permissions] != nil ? ("\"\(permissions)\"\\s*:\\s*\\{", list(path)) : ("\\{", access(path))
+        let after = with(with([path] + had, for: folders, in: own), for: permissions, in: before)
+        // The same words can be somewhere else in the file too. Only one of the places gives these settings.
         let text = String(decoding: data, as: UTF8.self) as NSString
-        let blank = "{ \(entry(value)) }\n"
-        if text.hasSuffix(blank) {
-            let start = Data(text.substring(to: text.length - (blank as NSString).length).utf8)
-            if isBlank(start) { return start }
+        return matches(opening, text).lazy.map { inserting(entry, at: NSMaxRange($0), in: text) }.first { settings($0) == after } ?? data
+    }
+
+    /// Without the line and what was opened for the notes, or nil when that can't be done without changing
+    /// something else.
+    private static func removing(from data: Data, isOurs: (String) -> Bool, andLine: Bool) -> Data? {
+        guard let before = settings(data) else { return nil }
+        if andLine, let line = before[key] as? String {
+            let text = String(decoding: data, as: UTF8.self)
+            // One from before there was a second setting has only the line.
+            for shape in [blank(entry(line) + ", " + access(line)), blank(entry(line))] where text.hasSuffix(shape) {
+                let start = Data(text.dropLast(shape.count).utf8)
+                if isBlank(start) { return start }
+            }
         }
-        let found = "\"\(key)\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\""
-        // As it was added, with the comma after it. Then where someone has since put it last, with
-        // the comma before it. Then on its own.
+        guard let data = disallowing(isOurs, in: data), !opens(isOurs, in: data), let now = settings(data) else { return nil }
+        return !andLine || now[key] == nil ? data : removing("\"\(key)\"\\s*:\\s*\(string)", from: data, leaving: with(nil, for: key, in: now))
+    }
+
+    private static func disallowing(_ isOurs: (String) -> Bool, in data: Data) -> Data? {
+        var data = data
+        while let now = settings(data), let own = now[permissions] as? NSDictionary, var left = own[folders] as? [Any], let index = left.firstIndex(where: { ($0 as? String).map(isOurs) ?? false }) {
+            left.remove(at: index)
+            let list = "\"\(folders)\"\\s*:\\s*\\[\\s*\(string)\\s*,?\\s*\\]"
+            // With nothing left in it, the list goes, and so do permissions with only that. A file where they
+            // can't keeps an empty one, which means the same.
+            let ways = left.isEmpty ? [("\"\(permissions)\"\\s*:\\s*\\{\\s*\(list)\\s*,?\\s*\\}", with(nil, for: permissions, in: now)),
+                                       (list, with(with(nil, for: folders, in: own), for: permissions, in: now))] : []
+            // A whole entry: between two that have a comma at their ends, there's text that looks like one.
+            let entry = (string + "(?=\\s*[,\\]])", with(with(left, for: folders, in: own), for: permissions, in: now))
+            guard let new = (ways + [entry]).lazy.compactMap({ removing($0.0, from: data, leaving: $0.1) }).first else { return nil }
+            data = new
+        }
+        return data
+    }
+
+    /// Whether any list of folders in the text still has one of these. Of a setting that's there twice,
+    /// `settings` has the first and Claude goes by the last.
+    private static func opens(_ isOurs: (String) -> Bool, in data: Data) -> Bool {
+        let text = String(decoding: data, as: UTF8.self) as NSString
+        return matches("\"\(folders)\"\\s*:\\s*\\[(?:[^\"\\]]|\(string))*+\\]", text).contains { place in
+            let list = text.substring(with: place) as NSString
+            return matches(string, list).contains { item in
+                ((try? JSONSerialization.jsonObject(with: Data(list.substring(with: item).utf8), options: .fragmentsAllowed)) as? String).map(isOurs) ?? false
+            }
+        }
+    }
+
+    private static func matches(_ pattern: String, _ text: NSString) -> [NSRange] {
+        ((try? NSRegularExpression(pattern: pattern))?.matches(in: text as String, range: NSRange(location: 0, length: text.length)) ?? []).map(\.range)
+    }
+
+    /// Takes out the one place that leaves these settings: as it was added, with the comma after it. Then
+    /// where someone has since put it last, with the comma before it. Then on its own.
+    private static func removing(_ found: String, from data: Data, leaving: NSDictionary) -> Data? {
+        let text = String(decoding: data, as: UTF8.self) as NSString
         for pattern in ["\r?\n[ \t]*\(found)\\s*,", "\(found)\\s*, ?", "\\s*,\\s*\(found)", "(?:\r?\n[ \t]*)?\(found)"] {
-            let matches = (try? NSRegularExpression(pattern: pattern))?.matches(in: text as String, range: NSRange(location: 0, length: text.length)) ?? []
-            for match in matches {
-                let new = Data(text.replacingCharacters(in: match.range, with: "").utf8)
+            for match in matches(pattern, text) {
+                let new = Data(text.replacingCharacters(in: match, with: "").utf8)
                 if settings(new) == leaving { return new }
             }
         }

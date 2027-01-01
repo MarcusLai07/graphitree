@@ -350,6 +350,7 @@ extension NotesPage {
     // MARK: Asking first
 
     private static let settingsFile = "personal settings file (.claude/settings.local.json)"
+    private static let settingsDo = "tell Claude to read and save them there, and let it open that folder without asking."
     private static let bothFolders = "of your home folder and your projects folder"
 
     static func askMove(_ row: NotesRow, to project: String) -> String {
@@ -364,21 +365,21 @@ extension NotesPage {
         case .withClaude, .unclaimed, .outside: copied = " copied to Graphitree's folder and compared with Claude's."
         }
         let file = project.isEmpty ? "the \(settingsFile) \(bothFolders)" : "the repo's \(settingsFile)"
-        return what + copied + " Then one line in \(file) tells Claude to read and save them there." + originals
+        return what + copied + " Then two settings in \(file) \(settingsDo)" + originals
     }
 
     static func askMoveAll(_ rows: [NotesRow]) -> String {
         let moving = moveAll(rows).compactMap { project(of: $0) }
         let what = moving.count > 4 ? "\(moving.count) projects" : listed(moving)
         let general = rows.contains { canMove($0) && project(of: $0) == "" }
-        return "The notes of \(what) are copied to Graphitree's folder and compared with Claude's. Then one line in \(moving.count == 1 ? "the" : "each") repo's \(settingsFile) tells Claude to read and save them there. Claude's own copies stay until you remove them."
+        return "The notes of \(what) are copied to Graphitree's folder and compared with Claude's. Then two settings in \(moving.count == 1 ? "the" : "each") repo's \(settingsFile) \(settingsDo) Claude's own copies stay until you remove them."
             + whose(moveAll(rows))
             + (general ? " General moves with its own button." : "")
     }
 
     static func askPutBack(_ row: NotesRow) -> String {
         let file = project(of: row) == "" ? "the personal settings files \(bothFolders)" : "the repo's personal settings file"
-        return "The notes are copied back to Claude's folder, and the line comes out of \(file), so Claude reads and saves them there again. The copies kept here go to the Trash."
+        return "The notes are copied back to Claude's folder, and the settings come out of \(file), so Claude reads and saves them there again. The copies kept here go to the Trash."
     }
 
     /// Why the owner is asked whose they are.
@@ -397,7 +398,7 @@ extension NotesPage {
     /// `rows` are the page's, for what the project has already.
     static func askGive(_ row: NotesRow, to project: String, among rows: [NotesRow] = []) -> String {
         let others = row.holders.filter { $0 != project }
-        let line = others.isEmpty ? "" : " The line comes out of the personal settings file of \(listed(others))."
+        let line = others.isEmpty ? "" : " The settings come out of the personal settings file of \(listed(others))."
         let own = switch rows.first(where: { $0.id != row.id && self.project(of: $0) == project })?.state {
         case .kept: " They join the ones that \(project) has here."
         case .withClaude: " The notes that Claude has for \(project) stay there, and it doesn't load them until you move them here too."
@@ -416,7 +417,7 @@ extension NotesPage {
     }
 
     static func askTakeLine(_ project: String) -> String {
-        "The line comes out of the \(settingsFile) of \(project), so Claude reads and saves that repo's notes in its own folder. The notes kept here stay."
+        "The settings come out of the \(settingsFile) of \(project), so Claude reads and saves that repo's notes in its own folder. The notes kept here stay."
     }
 
     static func askRemoveCopies(_ row: NotesRow) -> String {

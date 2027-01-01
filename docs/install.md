@@ -37,7 +37,7 @@ Choose **Graphitree › Uninstall Graphitree…**. It lists what it removes and 
 It removes:
 
 - Graphitree's lines in your AI tools' instructions files, your Always and Never lines among them, and its MCP server in chat apps. A copy of each file as it was goes to the Trash.
-- The lines that tell Claude Code to keep its notes in Graphitree. The notes go back to where Claude Code had them first, and your own rules to `~/.claude/CLAUDE.md`. Any that can't are named, and stay in `graphitree-data/`.
+- The settings that tell Claude Code to keep its notes in Graphitree and let it open them. The notes go back to where Claude Code had them first, and your own rules to `~/.claude/CLAUDE.md`. Any that can't are named, and stay in `graphitree-data/`.
 - The `graphitree` command link, the background job, and the open-at-login job.
 - Its AI keys and its own sign-in to Claude in the Keychain. These can't be put back. Claude Code's sign-in stays.
 - Its Privacy & Security permissions. macOS doesn't let it reset the `graphitree` command's own Documents access, which the background job asks for, so if you turned that job on, check System Settings › Privacy & Security › Files & Folders afterwards.

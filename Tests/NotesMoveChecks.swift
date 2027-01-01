@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 
 // Checks for moving Claude's notes into Graphitree's folder and putting them back, on made-up repos
 // and a made-up home. Called from main.swift.
@@ -45,8 +46,23 @@ private func seeAll(_ made: MadeUpNotes, _ repo: String) throws { try made.git(r
 
 private func settings(_ folder: String) -> URL { URL(fileURLWithPath: folder + "/.claude/settings.local.json") }
 
+private func read(_ folder: String) -> NSDictionary? {
+    (try? Data(contentsOf: settings(folder))).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? NSDictionary
+}
+
+/// The file as Claude Code reads it: nothing when there's a comma too many, and the last of a setting
+/// that's there twice. Foundation forgives the one and goes by the first of the other.
+private func asClaude(_ folder: String) -> NSDictionary? {
+    guard let text = try? String(contentsOf: settings(folder), encoding: .utf8), let script = JSContext() else { return nil }
+    return script.objectForKeyedSubscript("JSON")?.invokeMethod("parse", withArguments: [text])?.toDictionary() as NSDictionary?
+}
+
+/// The folders outside the repo that Claude may open there without asking.
+private func opened(_ folder: String) -> [String] { (read(folder)?["permissions"] as? NSDictionary)?["additionalDirectories"] as? [String] ?? [] }
+
 func notesMoveChecks() throws {
     try notesSettingChecks()
+    try notesAccessChecks()
     try notesMoverChecks()
     try notesLateChecks()
     try notesFollowChecks()
@@ -63,7 +79,7 @@ private func notesSettingChecks() throws {
     try seeAll(made, repo)
     func add(_ folder: String = repo) throws -> (madeFile: Bool, excluded: Bool) { try NotesSetting.add(notes, to: folder, copies: made.copies, now: now) }
     func remove(_ added: (madeFile: Bool, excluded: Bool), _ folder: String = repo) throws {
-        try NotesSetting.remove(from: folder, madeFile: added.madeFile, excluded: added.excluded, copies: made.copies, now: now)
+        try NotesSetting.remove(from: folder, isOurs: { NotesSetting.isSame($0, notes) }, madeFile: added.madeFile, excluded: added.excluded, copies: made.copies, now: now)
     }
     func copies() -> Int { (try? manager.contentsOfDirectory(atPath: made.copies.path))?.count ?? 0 }
     func status() throws -> String { try made.git(repo, "status", "--porcelain", "-uall") }
@@ -72,6 +88,7 @@ private func notesSettingChecks() throws {
     let fresh = try add()
     check(fresh.madeFile && fresh.excluded, "setting: a file is made and hidden from git")
     expectEqual(NotesSetting.notesFolder(in: repo), notes.path, "setting: it names the folder")
+    expectEqual(read(repo), ["autoMemoryDirectory": notes.path, "permissions": ["additionalDirectories": [notes.path]]], "setting: and lets Claude open that one, and nothing else")
     expectEqual(try status(), "", "setting: nothing for git to commit")
     try remove(fresh)
     check(!manager.fileExists(atPath: file.path), "setting: a file Graphitree made is removed again")
@@ -96,7 +113,7 @@ private func notesSettingChecks() throws {
         try made.write(shape, to: file)
         let was = manager.contents(atPath: file.path)
         let added = try add()
-        check(!added.madeFile && NotesSetting.notesFolder(in: repo) == notes.path, "setting: added to \(shape.debugDescription)")
+        check(!added.madeFile && NotesSetting.notesFolder(in: repo) == notes.path && opened(repo) == [notes.path], "setting: added to \(shape.debugDescription)")
         try remove(added)
         expectEqual(manager.contents(atPath: file.path), was, "setting: and back to \(shape.debugDescription)")
     }
@@ -121,7 +138,7 @@ private func notesSettingChecks() throws {
     try made.write("{}", to: file)
     try made.git(repo, "add", "-f", ".claude/settings.local.json")
     check(NotesSetting.problem(in: repo, for: notes) != nil && (try? add()) == nil && made.text(file) == "{}", "setting: a file git tracks isn't written")
-    check((try? NotesSetting.remove(from: repo, madeFile: true, excluded: false, copies: made.copies, now: now)) == nil && made.text(file) == "{}", "setting: nor removed")
+    check((try? NotesSetting.remove(from: repo, isOurs: { NotesSetting.isSame($0, notes) }, madeFile: true, excluded: false, copies: made.copies, now: now)) == nil && made.text(file) == "{}", "setting: nor removed")
 
     let linked = try made.project("work/linked"), outside = made.base.appendingPathComponent("dotfiles")
     try made.write("{}", to: outside.appendingPathComponent("settings.local.json"))
@@ -161,7 +178,161 @@ private func notesSettingChecks() throws {
     let plain = try made.project("notes-only", isRepo: false)
     let folder = try add(plain)
     check(!folder.excluded, "setting: a plain folder needs none either")
-    check((try? NotesSetting.remove(from: made.root + "/gone", madeFile: true, excluded: true, copies: made.copies, now: now)) != nil, "setting: a folder that has gone has nothing to take out")
+    check((try? NotesSetting.remove(from: made.root + "/gone", isOurs: { _ in true }, madeFile: true, excluded: true, copies: made.copies, now: now)) != nil, "setting: a folder that has gone has nothing to take out")
+}
+
+/// Claude reads and saves its notes without asking, but asks before it lists their folder, unless the
+/// folder is one it may open. That goes in and out with the line, whatever else the file says.
+private func notesAccessChecks() throws {
+    let made = try MadeUpNotes(), now = Date(timeIntervalSince1970: 1_800_000_000)
+    let plain = try made.project("notes-only", isRepo: false), file = settings(plain)
+    let notes = NotesPlaces.folder("shop", in: made.data), other = made.home + "/drawings"
+    func add() throws -> (madeFile: Bool, excluded: Bool) { try NotesSetting.add(notes, to: plain, copies: made.copies, now: now) }
+    func remove(madeFile: Bool = false, andLine: Bool = true) throws {
+        try NotesSetting.remove(from: plain, isOurs: { NotesSetting.isSame($0, notes) }, andLine: andLine, madeFile: madeFile, excluded: false, copies: made.copies, now: now)
+    }
+
+    // As Claude writes the file, by hand, with a list of folders already, and with names that mislead.
+    let trap = "\"x\": { \"permissions\": { \"additionalDirectories\": [\"/a\"] } }", said = "\"y\": \"\\\"permissions\\\": {\""
+    for shape in [
+        "{\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls:*)\"\n    ]\n  }\n}\n", "{\"permissions\":{\"allow\":[]}}",
+        "{\n  \"permissions\": {\n    \"additionalDirectories\": [\n      \"\(other)\"\n    ],\n    \"deny\": []\n  }\n}",
+        "{ \"permissions\": { \"additionalDirectories\": [\"\(other)\", \"/b\"] } }", "{\r\n\t\"permissions\": {\r\n\t\t\"ask\": []\r\n\t}\r\n}\r\n",
+        "{ \(trap), \"permissions\": { \"deny\": [] } }", "{\n  \(trap),\n  \(said)\n}\n", "{ \(said), \"permissions\": { \"additionalDirectories\": [\"/a\"], \"allow\": [\"/a\"] } }",
+    ] {
+        try made.write(shape, to: file)
+        let before = read(plain), had = opened(plain)
+        _ = try add()
+        check(NotesSetting.notesFolder(in: plain) == notes.path && opened(plain).sorted() == (had + [notes.path]).sorted(), "access: added to \(shape.debugDescription)")
+        try remove()
+        check(made.text(file) == shape && read(plain) == before, "access: and back to \(shape.debugDescription)")
+    }
+
+    // Where the file's own permissions are something else, the notes still move.
+    for shape in ["{ \"permissions\": \"none\" }", "{ \"permissions\": { \"additionalDirectories\": \"/a\" } }", "{ \"permissions\": { \"additionalDirectories\": [1] } }"] {
+        try made.write(shape, to: file)
+        _ = try add()
+        check(NotesSetting.notesFolder(in: plain) == notes.path && opened(plain) == [], "access: left out of \(shape)")
+        try remove()
+        expectEqual(made.text(file), shape, "access: and back to \(shape)")
+    }
+
+    // Claude can have asked, and saved the answer itself, before the notes came here.
+    try made.write("{ \"permissions\": { \"additionalDirectories\": [\"\(notes.path)/\"], \"allow\": [] } }", to: file)
+    _ = try add()
+    expectEqual(opened(plain), [notes.path + "/"], "access: not added twice")
+    try remove()
+    expectEqual(read(plain), ["permissions": ["allow": []]], "access: it goes with the line, because the folder goes too")
+
+    // The file as Claude writes it anew, with an answer of the owner's in it.
+    let line = "\"autoMemoryDirectory\": \"\(notes.path)\"", open = "\"additionalDirectories\": [\n      \"\(notes.path)\"\n    ]"
+    try made.write("{\n  \(line),\n  \"permissions\": {\n    \(open),\n    \"allow\": [\n      \"Bash(ls:*)\"\n    ]\n  }\n}\n", to: file)
+    try remove(madeFile: true)
+    expectEqual(made.text(file), "{\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls:*)\"\n    ]\n  }\n}\n", "access: written anew, the owner's answer stays")
+    try made.write("{\n  \"permissions\": {\n    \(open)\n  },\n  \(line)\n}\n", to: file)
+    try remove(madeFile: true)
+    check(made.text(file) == nil, "access: written anew without one, the file goes as well")
+
+    // From before there was a second setting, and with the line taken out by hand.
+    try made.write("  \n{ \(line) }\n", to: file)
+    try remove()
+    expectEqual(made.text(file), "  \n", "access: a file that was blank is blank again, also without it")
+    try made.write("{\n  \(line),\n  \"a\": 1\n}\n", to: file)
+    try remove()
+    expectEqual(made.text(file), "{\n  \"a\": 1\n}\n", "access: a file that never had it loses only the line")
+    try made.write("{\n  \"permissions\": {\n    \(open)\n  },\n  \"a\": 1\n}\n", to: file)
+    try remove()
+    expectEqual(made.text(file), "{\n  \"a\": 1\n}\n", "access: without the line it still goes when the notes do")
+    try made.write("{ \"permissions\": { \"additionalDirectories\": [\"\(other)\"] }, \"a\": 1 }", to: file)
+    try remove()
+    expectEqual(opened(plain), [other], "access: another folder is the owner's own")
+
+    // The line is the owner's own by now. What's for these notes goes, and nothing of theirs.
+    let theirs = "{\n  \"autoMemoryDirectory\": \"\(other)\",\n  \"permissions\": {\"additionalDirectories\": [\"\(other)\"]}\n}\n"
+    try made.write(theirs.replacingOccurrences(of: "[\"", with: "[\"\(notes.path)\", \""), to: file)
+    try remove(madeFile: true, andLine: false)
+    expectEqual(made.text(file), theirs, "access: a line of the owner's stays, with its folder")
+
+    // Written by another program, with a comma too many, and with a setting that's there twice.
+    let accented = NotesPlaces.folder("caf\u{E9}", in: made.data), odd = quotedAsPython(accented.path)
+    for (text, left) in [
+        ("{\"permissions\": {\"additionalDirectories\": [\(odd), \"/a\"]}, \"autoMemoryDirectory\": \(odd)}", "{\"permissions\": {\"additionalDirectories\": [\"/a\"]}}"),
+        ("{\"permissions\": {\"additionalDirectories\": [\(odd)]}, \"autoMemoryDirectory\": \(odd), \"a\": 1}", "{\"a\": 1}"),
+        ("{\"permissions\": {\"additionalDirectories\": [\(odd),],}, \"autoMemoryDirectory\": \(odd), \"a\": 1}", "{\"a\": 1}"),
+        ("{\"permissions\": {\"additionalDirectories\": [\(odd)]}, \"permissions\": {\"allow\": []}, \"autoMemoryDirectory\": \(odd)}", nil),
+    ] as [(String, String?)] {
+        try made.write(text, to: file)
+        try NotesSetting.remove(from: plain, isOurs: { NotesSetting.isSame($0, accented) }, madeFile: false, excluded: false, copies: made.copies, now: now)
+        let claude = (asClaude(plain)?["permissions"] as? NSDictionary)?["additionalDirectories"] as? [String] ?? []
+        check(claude.filter { $0 != "/a" } == [], "access: nor does Claude see it in \(made.text(file) ?? "nothing")")
+        check(NotesSetting.notesFolder(in: plain) == nil && opened(plain).filter { $0 != "/a" } == [] && (left == nil || made.text(file) == left), "access: taken out of \(text), leaving \(made.text(file) ?? "nothing")")
+    }
+
+    // Where Graphitree and Claude read different ones of two, taking out can't be sure. Then it says so.
+    let ours = "\"additionalDirectories\": [\"\(notes.path)\"]"
+    for text in ["{\"permissions\": {\"allow\": []}, \(line), \"permissions\": {\(ours)}}", "{\(line), \"permissions\": {\"additionalDirectories\": [\"/a\"], \(ours)}}"] {
+        try made.write(text, to: file)
+        check((try? remove()) == nil && made.text(file) == text, "access: there twice, it's said and nothing is written: \(text)")
+    }
+    try made.write("{\(line), \"permissions\": {\"additionalDirectories\": [\"\(notes.path)\", null]}}", to: file)
+    try remove()
+    expectEqual(made.text(file), "{\"permissions\": {\"additionalDirectories\": [null]}}", "access: beside something that's no folder, only ours goes")
+
+    // Any settings, written in any way: both in, everything else as it was, and the same text again after.
+    var dice = Dice(state: 31), wrong: [String] = []
+    for _ in 0..<300 {
+        let text = anySettings(&dice, folders: [other, "/a", "/a,", ", ", "/b]}", notes.path + "-old"])
+        try made.write(text, to: file)
+        let before = read(plain), had = opened(plain)
+        _ = try add()
+        let after = NSMutableDictionary(dictionary: read(plain) ?? [:]), allowed = NSMutableDictionary(dictionary: after["permissions"] as? NSDictionary ?? [:])
+        let isIn = NotesSetting.notesFolder(in: plain) == notes.path && opened(plain) == [notes.path] + had
+        after["autoMemoryDirectory"] = nil
+        allowed["additionalDirectories"] = (before?["permissions"] as? NSDictionary)?["additionalDirectories"]
+        after["permissions"] = before?["permissions"] == nil ? nil : allowed
+        let claude = asClaude(plain)
+        try remove()
+        if !isIn || claude == nil || after != before || made.text(file) != text { wrong.append(text) }
+        // With ours last in the list, as someone may have put it.
+        if had.isEmpty { continue }
+        let swapped = NSMutableDictionary(dictionary: before ?? [:]), own = NSMutableDictionary(dictionary: before?["permissions"] as? NSDictionary ?? [:])
+        own["additionalDirectories"] = had + [notes.path]
+        swapped["permissions"] = own
+        try JSONSerialization.data(withJSONObject: swapped, options: dice.chance(50) ? [.prettyPrinted] : []).write(to: file)
+        try remove()
+        if asClaude(plain) != before { wrong.append("ours last: \(text), left \(made.text(file) ?? "nothing")") }
+    }
+    check(wrong.isEmpty, "access, at random: \(wrong.count) wrong, such as \(wrong.first ?? "")")
+}
+
+/// Text in JSON as Python writes it, with every letter beyond ASCII as a number, and slashes as some others do.
+private func quotedAsPython(_ text: String) -> String {
+    "\"" + text.utf16.map { $0 == 47 ? "\\/" : $0 < 128 ? String(UnicodeScalar(UInt8($0))) : String(format: "\\u%04x", $0) }.joined() + "\""
+}
+
+/// Settings with some of what Claude Code keeps there, in one of the ways a file can be laid out. A list
+/// of folders or a `permissions` that's empty isn't among them: those go with the line.
+private func anySettings(_ dice: inout Dice, folders: [String]) -> String {
+    let isTall = Bool.random(using: &dice), end = Bool.random(using: &dice) ? "\n" : "\r\n", colon = [":", ": ", " : "].randomElement(using: &dice)!
+    let step = ["  ", "    ", "\t"].randomElement(using: &dice)!, pad = Bool.random(using: &dice) ? " " : ""
+    func list(_ open: String, _ items: [String], _ close: String, _ depth: Int) -> String {
+        if items.isEmpty { return open + close }
+        if !isTall { return open + pad + items.joined(separator: "," + pad) + pad + close }
+        let inner = end + String(repeating: step, count: depth + 1)
+        return open + inner + items.joined(separator: "," + inner) + end + String(repeating: step, count: depth) + close
+    }
+    func some(_ from: [String]) -> [String] { from.filter { _ in Bool.random(using: &dice) }.shuffled(using: &dice) }
+    func strings(_ from: [String], _ depth: Int) -> String { list("[", some(from).map { "\"\($0)\"" }, "]", depth) }
+    func permissions(_ depth: Int) -> String {
+        var parts = some(["allow", "deny", "ask"]).map { "\"\($0)\"\(colon)" + strings(["Bash(ls:*)", "Read(//a/**)", "say \\\"permissions\\\": {"], depth + 1) }
+        let own = some(folders)
+        if !own.isEmpty || parts.isEmpty { parts.append("\"additionalDirectories\"\(colon)" + list("[", (own.isEmpty ? [folders[0]] : own).map { "\"\($0)\"" }, "]", depth + 1)) }
+        return list("{", parts.shuffled(using: &dice), "}", depth)
+    }
+    var parts = some(["\"model\"\(colon)\"opus\"", "\"env\"\(colon){}", "\"n\"\(colon)1.5", "\"z\"\(colon)null"])
+    if Bool.random(using: &dice) { parts.append("\"permissions\"\(colon)" + permissions(1)) }
+    if Bool.random(using: &dice) { parts.append("\"hooks\"\(colon)" + list("{", ["\"permissions\"\(colon)" + permissions(2)], "}", 1)) }
+    return list("{", parts.shuffled(using: &dice), "}", 0) + (Bool.random(using: &dice) ? end : "")
 }
 
 private func notesMoverChecks() throws {
@@ -232,11 +403,12 @@ private func notesMoverChecks() throws {
     // The general notes.
     expectEqual(try move.mover.move(move.from(made.home, made.root), to: ""), 2, "general: both folders' notes move")
     expectEqual([NotesSetting.notesFolder(in: made.home), NotesSetting.notesFolder(in: made.root)], [move.kept("general").path, move.kept("general").path], "general: both get the line")
+    expectEqual(opened(made.home) + opened(made.root), [move.kept("general").path, move.kept("general").path], "general: and may open that folder")
     expectEqual(NotesIndex.read(in: move.kept("general")).notes.sorted(), ["code.md", "home.md"], "general: one index for both")
     try move.mover.putBack("general")
     expectEqual(made.contents(made.claude(made.home)).keys.sorted(), ["MEMORY.md", "code.md", "home.md"], "general: put back, the home folder has them all")
     expectEqual(made.contents(made.claude(made.root)), made.contents(made.claude(made.home)), "general: and so has the projects folder")
-    check(NotesSetting.notesFolder(in: made.home) == nil && NotesSetting.notesFolder(in: made.root) == nil, "general: the lines are out")
+    check(NotesSetting.notesFolder(in: made.home) == nil && NotesSetting.notesFolder(in: made.root) == nil && opened(made.home) + opened(made.root) == [], "general: the lines are out")
 
     // Two folders with a note of one name, and more joining later.
     let old = made.root + "/old/shop", third = made.root + "/older/shop", twins = try MadeUpMove()
@@ -272,6 +444,7 @@ private func notesMoverChecks() throws {
     expectEqual(moved.brokenLines(), ["shop"], "lines: one that names the old folder is broken")
     expectEqual(moved.fixLines(), [], "lines: and can be corrected")
     expectEqual(NotesSetting.notesFolder(in: other), NotesPlaces.folder("shop", in: moved.data).path, "lines: to where the notes are now")
+    expectEqual(opened(other), [NotesPlaces.folder("shop", in: moved.data).path], "lines: and Claude may open that folder, not the old one")
     expectEqual(moved.brokenLines(), [], "lines: none left")
     try twins.made.write("{\n  \"autoMemoryDirectory\": \"\(twins.made.home)\"\n}\n", to: settings(other))
     expectEqual(moved.fixLines().count, 1, "lines: one that names another folder that's there is left, and said")
@@ -639,10 +812,37 @@ private func notesWhoseChecks() throws {
     expectEqual(NotesIndex.read(in: kept).notes.filter { $0.contains("first") }, ["old/first.md"], "lines: a note in a subfolder is listed by its path")
     expectEqual(NotesPage.rows(places: NotesPlaces.load(from: made.data), folders: [], data: made.data).first { $0.title == "personal/shop" }?.unlisted, 0, "lines: and counts as listed")
 
+    // Someone changed the line by hand. Another project can get the name of this place later, so what
+    // was for these notes goes with them.
+    let hand = try MadeUpMove(), first = try hand.made.project("work/shop"), second = try hand.made.project("personal/shop"), mine = hand.made.home + "/mine"
+    try manager.createDirectory(atPath: mine, withIntermediateDirectories: true)
+    try hand.made.keep(["deploy.md": "On Fridays."], for: second)
+    for line in [nil, mine, hand.made.home + "/not-there"] {
+        try? manager.removeItem(at: settings(first))
+        try hand.made.keep(["till.md": "Count twice."], for: first)
+        _ = try hand.mover.move(hand.from(first), to: "work/shop")
+        let own = line.map { "\"autoMemoryDirectory\": \"\($0)\", " } ?? ""
+        try hand.made.write("{ \(own)\"permissions\": { \"additionalDirectories\": [\"\(hand.kept("shop").path)\", \"\(line ?? "/a")\"] } }", to: settings(first))
+        try hand.mover.putBack("shop")
+        check(opened(first) == [line ?? "/a"] && NotesSetting.notesFolder(in: first) == (line == mine ? mine : nil), "put back: with \(line ?? "no line") written by hand, only what was for these notes goes")
+    }
+    // A file nothing has to come out of isn't Graphitree's to judge, whoever keeps it.
+    try? manager.removeItem(at: settings(first))
+    _ = try hand.mover.move(hand.from(first), to: "work/shop")
+    try hand.made.write("{ \"autoMemoryDirectory\": \"\(mine)\" }", to: settings(first))
+    try hand.made.git(first, "add", "-f", ".claude/settings.local.json")
+    try hand.mover.putBack("shop")
+    check(hand.places.isEmpty && NotesSetting.notesFolder(in: first) == mine, "put back: a line of the owner's in a file git tracks doesn't stop it")
+    try hand.made.git(first, "rm", "-q", "--cached", "-f", ".claude/settings.local.json")
+    try manager.removeItem(at: settings(first))
+
+    _ = try hand.mover.move(hand.from(second), to: "personal/shop")
+    check(hand.places["shop"]?.project == "personal/shop" && opened(second) == [hand.kept("shop").path] && !opened(first).contains(hand.kept("shop").path), "put back: so another project's notes don't open there")
+
     // Deleted in Finder: the line can still be taken out.
     try manager.removeItem(at: kept)
     try move.mover.putBack("till")
-    check(move.places["till"] == nil && NotesSetting.notesFolder(in: made.root + "/personal/shop") == nil, "put back: with the notes' folder gone, the line and the record go")
+    check(move.places["till"] == nil && NotesSetting.notesFolder(in: made.root + "/personal/shop") == nil && opened(made.root + "/personal/shop") == [], "put back: with the notes' folder gone, the line and the record go")
     check(manager.fileExists(atPath: at.appendingPathComponent("cash.md").path), "put back: and Claude's own copies stay")
 }
 
@@ -681,7 +881,22 @@ private func notesRenamedRootChecks() throws {
     expectEqual(mover.brokenLines(), ["shop"], "renamed: the line leads to the old folder")
     expectEqual(mover.fixLines(), [], "renamed: it can be corrected, though a session made the old folder again")
     expectEqual(NotesSetting.notesFolder(in: root + "/work/shop").map { NotesSetting.isSame($0, now) }, true, "renamed: it leads here")
+    expectEqual(opened(root + "/work/shop").map { NotesSetting.isSame($0, now) }, [true], "renamed: and Claude may open it, not the old one")
     expectEqual(NotesIndex.read(in: now).notes, ["deploy.md", "since.md"], "renamed: with the note that was saved there since")
+
+    // Put back instead, with the old folder made again and a note saved there.
+    let late = try MadeUpMove(), till = try late.made.project("work/till")
+    try late.made.keep(["cash.md": "Count twice."], for: till)
+    _ = try late.mover.move(late.from(till), to: "work/till")
+    var after = late.mover
+    after.data = late.made.base.appendingPathComponent("moved/\(late.made.data.lastPathComponent)", isDirectory: true)
+    try manager.createDirectory(at: after.data.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try manager.moveItem(at: late.made.data, to: after.data)
+    try late.made.write("---\nname: since\ndescription: Since then\n---\nText", to: late.kept("till/since.md"))
+    try late.made.write("- [since](since.md) — Since then\n", to: late.kept("till/MEMORY.md"))
+    try after.putBack("till")
+    check(NotesSetting.notesFolder(in: till) == nil && opened(till) == [], "renamed: put back, nothing leads to the old folder")
+    expectEqual(late.made.contents(late.made.claude(till)).keys.sorted(), ["MEMORY.md", "cash.md", "since.md"], "renamed: and Claude has what was saved there since")
 
     // A line of someone else's isn't touched.
     try made.write("{\"autoMemoryDirectory\": \"\(made.home)/mine/notes/shop\"}", to: settings(root + "/work/shop"))

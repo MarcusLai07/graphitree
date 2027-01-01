@@ -326,10 +326,10 @@ struct NotesView: View {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(NotesPage.copy(copy)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
-                            if canChange { Button("Take Line Out…") { question = .takeLine(copy) }.buttonStyle(SoftButtonStyle()) }
+                            if canChange { Button("Take Settings Out…") { question = .takeLine(copy) }.buttonStyle(SoftButtonStyle()) }
                         }
                         if question == .takeLine(copy) {
-                            confirmation(NotesPage.askTakeLine(copy), confirm: "Take Line Out") { actions.takeLine(copy, place) }
+                            confirmation(NotesPage.askTakeLine(copy), confirm: "Take Settings Out") { actions.takeLine(copy, place) }
                         }
                     }
                     .padding(.leading, 34)

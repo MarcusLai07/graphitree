@@ -38,7 +38,7 @@ struct NotesMover {
         let target = NotesPlaces.folder(name, in: data)
         var place = places.places[name] ?? .init(project: project)
         if let theirs = try another(ledToBy: project, places) {
-            throw PlaybookError(message: "\(project)'s settings lead to \(theirs.project)'s notes, as a copy's do. Take that line out on the Notes page first.")
+            throw PlaybookError(message: "\(project)'s settings lead to \(theirs.place.project)'s notes, as a copy's do. Take those settings out on the Notes page first.")
         }
         for folder in place.settingsFolders {
             if let problem = NotesSetting.problem(in: path(place, folder), for: target) { throw PlaybookError(message: problem) }
@@ -88,7 +88,7 @@ struct NotesMover {
             for folder in place.settingsFolders {
                 let settings = path(place, folder), hadLine = NotesSetting.notesFolder(in: settings) != nil
                 let added = try NotesSetting.add(target, to: settings, copies: copies, now: now())
-                if !hadLine { undo.append { try NotesSetting.remove(from: settings, madeFile: added.madeFile, excluded: added.excluded, copies: copies, now: now()) } }
+                if !hadLine { undo.append { try takeOut(name, of: settings, madeFile: added.madeFile, excluded: added.excluded) } }
                 note(added, for: folder, in: &place)
             }
             places.places[name] = place
@@ -261,6 +261,12 @@ struct NotesMover {
                 place.project = holders.count == 1 ? holders[0] : was
             }
 
+            // A session can have made the folder again where Graphitree's was before it moved.
+            for line in Set(place.settingsFolders.compactMap({ NotesSetting.notesFolder(in: path(place, $0)) })) where isHere && NotesPlaces.isLeftBehind(line, name, data) && manager.fileExists(atPath: line) {
+                let there = URL(fileURLWithPath: line)
+                _ = try join(ClaudeNotes.files(in: there), of: there, into: kept)
+            }
+
             for folder in place.settingsFolders where isHere {
                 // Claude goes by the true path. A folder the notes came from may spell it the other way.
                 let settings = path(place, folder), real = ClaudeNotes.folderName(for: FolderMoves.realPath(settings))
@@ -282,15 +288,16 @@ struct NotesMover {
             do {
                 // Also out of a copy of the repo, because the notes go away.
                 for settings in holders.filter({ $0 != place.project }).map({ root + "/" + $0 }) {
-                    try takeLine(out: settings, of: place)
+                    try takeLine(out: settings, of: name, place)
                     undo.append { _ = try NotesSetting.add(kept, to: settings, copies: copies, now: now()) }
                 }
                 for folder in place.settingsFolders {
                     let settings = path(place, folder), line = NotesSetting.notesFolder(in: settings)
-                    // A line that names another folder isn't ours to take out.
-                    if let line, !NotesSetting.isSame(line, kept), manager.fileExists(atPath: line) { continue }
-                    try NotesSetting.remove(from: settings, madeFile: place.madeSettings.contains(folder), excluded: place.excluded.contains(folder), copies: copies, now: now())
-                    if line != nil { undo.append { _ = try NotesSetting.add(kept, to: settings, copies: copies, now: now()) } }
+                    // A line that names another folder isn't ours to take out. What was opened for these notes
+                    // still is, because another project can get this place's name.
+                    let isTheirs = line.map { !NotesSetting.isSame($0, kept) && !NotesPlaces.isLeftBehind($0, name, data) && manager.fileExists(atPath: $0) } ?? false
+                    try takeOut(name, of: settings, andLine: !isTheirs, madeFile: place.madeSettings.contains(folder), excluded: !isTheirs && place.excluded.contains(folder))
+                    if line != nil, !isTheirs { undo.append { _ = try NotesSetting.add(kept, to: settings, copies: copies, now: now()) } }
                 }
                 places.places[name] = nil
                 try places.save(to: data)
@@ -336,7 +343,7 @@ struct NotesMover {
                             if let line = NotesSetting.notesFolder(in: settings), !manager.fileExists(atPath: line) || NotesPlaces.isLeftBehind(line, name, data) {
                                 let there = URL(fileURLWithPath: line)
                                 if manager.fileExists(atPath: line) { _ = try join(ClaudeNotes.files(in: there), of: there, into: target) }
-                                try NotesSetting.remove(from: settings, madeFile: false, excluded: false, copies: copies, now: now())
+                                try takeOut(name, of: settings, madeFile: false, excluded: false)
                             }
                             note(try NotesSetting.add(target, to: settings, copies: copies, now: now()), for: folder, in: &place)
                         } catch {
@@ -367,7 +374,7 @@ struct NotesMover {
             try recover(name)
             let given = NotesPlaces.folder(name, in: data), real = FolderMoves.realPath(root + "/" + project)
             let holders = (places.holders(in: data, root: root)[name] ?? []).map { root + "/" + $0 }, others = holders.filter { FolderMoves.realPath($0) != real }
-            func takeLines() throws { for other in others { try takeLine(out: other, of: had) } }
+            func takeLines() throws { for other in others { try takeLine(out: other, of: name, had) } }
 
             if places.folder(of: project) != nil {
                 _ = try add(to: project, &places, now(), from: { _ in [(given, ClaudeNotes.files(in: given))] }) { place, added in
@@ -387,7 +394,7 @@ struct NotesMover {
             var place = had
             if others.count == holders.count {
                 // A copy of another project's repo still has that one's line.
-                if let theirs = try another(ledToBy: project, places) { try takeLine(out: root + "/" + project, of: theirs) }
+                if let theirs = try another(ledToBy: project, places) { try takeLine(out: root + "/" + project, of: theirs.name, theirs.place) }
                 (place.madeSettings, place.excluded) = ([], [])
                 note(try NotesSetting.add(given, to: root + "/" + project, copies: copies, now: now()), for: NotesPlaces.Place.own, in: &place)
             }
@@ -400,10 +407,10 @@ struct NotesMover {
 
     /// The place of another project that this one's settings lead to, as those of a copy do. The ones that
     /// are nobody's come first: with the line gone, nobody would know that they were this project's.
-    private func another(ledToBy project: String, _ places: NotesPlaces) throws -> NotesPlaces.Place? {
+    private func another(ledToBy project: String, _ places: NotesPlaces) throws -> (name: String, place: NotesPlaces.Place)? {
         guard !project.isEmpty, let name = places.place(ledToBy: project, root: root, data: data), let place = places.places[name], place.project != project else { return nil }
         if let was = place.was { throw PlaybookError(message: "\(project)'s settings lead to other notes, which were \(was)'s. Say whose those are first.") }
-        return place
+        return (name, place)
     }
 
     /// The record follows a folder that Graphitree has just moved.
@@ -414,13 +421,20 @@ struct NotesMover {
         try locked {
             let places = try record()
             guard let place = places.places[name], place.project != project, places.holders(in: data, root: root)[name]?.contains(project) == true else { return }
-            try takeLine(out: root + "/" + project, of: place)
+            try takeLine(out: root + "/" + project, of: name, place)
         }
     }
 
     /// What Graphitree made in a repo is in its copies too.
-    private func takeLine(out settings: String, of place: NotesPlaces.Place) throws {
-        try NotesSetting.remove(from: settings, madeFile: place.madeSettings.contains(NotesPlaces.Place.own), excluded: place.excluded.contains(NotesPlaces.Place.own), copies: copies, now: now())
+    private func takeLine(out settings: String, of name: String, _ place: NotesPlaces.Place) throws {
+        try takeOut(name, of: settings, madeFile: place.madeSettings.contains(NotesPlaces.Place.own), excluded: place.excluded.contains(NotesPlaces.Place.own))
+    }
+
+    /// Takes the settings for a place's notes out of a folder, also those from before Graphitree's folder moved.
+    private func takeOut(_ name: String, of settings: String, andLine: Bool = true, madeFile: Bool, excluded: Bool) throws {
+        let kept = NotesPlaces.folder(name, in: data)
+        try NotesSetting.remove(from: settings, isOurs: { NotesSetting.isSame($0, kept) || NotesPlaces.isLeftBehind(($0 as NSString).expandingTildeInPath, name, data) },
+                                andLine: andLine, madeFile: madeFile, excluded: excluded, copies: copies, now: now())
     }
 
     /// The names Claude gives a project's own folder where they're surely nobody else's, now or before. The

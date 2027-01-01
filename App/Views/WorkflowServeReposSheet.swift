@@ -70,7 +70,7 @@ struct WorkflowServeReposSheet: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(isDone ? servedTitle : isWorking ? "Serving…" : "Serve the Workflow").font(.headline)
-                Text(isDone ? resultSummary : "Each repo gets links to your skills, kept out of git, and a short notice in its agent file. Sessions find the workflow through that notice.")
+                Text(isDone ? resultSummary : "Each repo gets links to your skills, kept out of git, and a short notice in its agent file. Sessions find the workflow through that notice. When a repo's notes go to Graphitree here, Claude Code may open them without asking.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
