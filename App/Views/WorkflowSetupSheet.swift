@@ -20,7 +20,6 @@ struct WorkflowSetupSheet: View {
     @State private var facts: WorkflowSetup.Facts?
     @State private var prompt = ""
     @State private var showsPrompt = UserDefaults.standard.bool(forKey: "setupPrompt")
-    @State private var isCopied = false
     @State private var failure: String?
 
     private var hasOwn: Bool { facts?.hasOwn == true }
@@ -40,7 +39,7 @@ struct WorkflowSetupSheet: View {
                     if let facts {
                         hasSection(facts)
                         doesSection
-                        promptSection
+                        PromptText(prompt: prompt, isShown: $showsPrompt)
                     } else {
                         Text("Looking at the repo…").foregroundStyle(.secondary)
                     }
@@ -112,75 +111,21 @@ struct WorkflowSetupSheet: View {
     private var doesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("What the session does with you").font(.subheadline.weight(.semibold))
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(index + 1).").foregroundStyle(.secondary).monospacedDigit()
-                        Text(step).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .font(.callout)
+            NumberedSteps(steps: steps)
             Text("The result goes in the repo's agent file under “\(WorkflowSetup.heading)”, where every later session reads it.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var promptSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button(showsPrompt ? "Hide Prompt" : "Show Prompt") { showsPrompt.toggle() }.buttonStyle(.link)
-            if showsPrompt {
-                Text(prompt)
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-        }
-    }
-
     // MARK: - The bottom
 
-    private var claudeCommand: String? { ToolLocator.command(["claude"], home: model.agentHome) }
-
-    /// The Claude app is on this Mac, so it opens the link.
-    private var hasClaudeApp: Bool {
-        URL(string: "claude://code/new").flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) } != nil
-    }
-
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if hasClaudeApp {
-                Text("Open in Claude starts a Code session in this repo with the prompt filled in. Claude asks you to confirm the folder, and you press send.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: 8) {
-                Button("Mark as Set Up", action: mark)
-                    .buttonStyle(SoftButtonStyle())
-                    .help("It needs no session, or it's set up already")
-                Spacer()
-                Button("Cancel") { done(nil) }.buttonStyle(SoftButtonStyle()).keyboardShortcut(.cancelAction)
-                if hasClaudeApp || claudeCommand != nil {
-                    Button(isCopied ? "Copied" : "Copy Prompt", action: copy).buttonStyle(SoftButtonStyle()).help("For any other AI tool, in a session in this repo")
-                } else {
-                    Button(isCopied ? "Copied" : "Copy Prompt", action: copy).buttonStyle(GoldButtonStyle())
-                }
-                if claudeCommand != nil {
-                    if hasClaudeApp {
-                        Button("Start in Terminal", action: startInTerminal).buttonStyle(SoftButtonStyle()).help("Terminal opens Claude Code here with this prompt")
-                    } else {
-                        Button("Start in Terminal", action: startInTerminal).buttonStyle(GoldButtonStyle()).help("Terminal opens Claude Code here with this prompt")
-                    }
-                }
-                if hasClaudeApp {
-                    Button("Open in Claude", action: openInClaude).buttonStyle(GoldButtonStyle()).keyboardShortcut(.defaultAction)
-                }
-            }
-            .disabled(facts == nil)
-        }
+        ClaudeStartButtons(
+            prompt: prompt, folder: item.path, place: "this repo", sessionName: WorkflowSetup.sessionName(for: item.path), script: "graphitree-workflow-setup",
+            mark: ("Mark as Set Up", "It needs no session, or it's set up already", mark),
+            cancel: { done(nil) }, started: { done(started) }, failed: { failure = $0 }
+        )
+        .disabled(facts == nil)
     }
 
     // MARK: - Doing it
@@ -205,29 +150,6 @@ struct WorkflowSetupSheet: View {
 
     private var started: String {
         "The session opens in \(item.name). Its row says Ready once “\(WorkflowSetup.heading)” is " + (item.isShared ? "in its agent file." : "on its main branch.")
-    }
-
-    private func openInClaude() {
-        guard let link = WorkflowSetup.claudeLink(prompt: prompt, folder: item.path), NSWorkspace.shared.open(link) else {
-            failure = "Couldn't open the Claude app. Copy the prompt and paste it into a new session in this repo."
-            return
-        }
-        done(started)
-    }
-
-    private func startInTerminal() {
-        guard let claudeCommand else { return }
-        if model.startClaudeCode(claudeCommand, in: item.path, prompt: prompt, sessionName: WorkflowSetup.sessionName(for: item.path), script: "graphitree-workflow-setup") { done(started) }
-    }
-
-    private func copy() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(prompt, forType: .string)
-        isCopied = true
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            isCopied = false
-        }
     }
 
     private func mark() {

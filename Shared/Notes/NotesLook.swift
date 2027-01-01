@@ -32,7 +32,7 @@ struct NotesLook: Sendable {
         }
         let folders = ClaudeNotes.folders(root: root, home: mover.home, map: map, moves: FolderMoves.load(from: data))
         let all = NotesPlaces.projects(in: data), projects = NotesPlaces.withOwnNotes(all, root: root).sorted(), unavailable = NotesMover.unavailable(data)
-        let rows = NotesPage.rows(places: places, folders: folders, data: data, holders: places.holders(in: data, root: root), projects: projects, problem: problem)
+        let rows = NotesPage.rows(places: places, folders: folders, data: data, holders: places.holders(in: data, root: root), projects: projects, now: mover.now(), problem: problem)
         // What a row suggests for notes from a folder that's gone was asked about nothing.
         let asked = Set(rows.flatMap { row in
             switch row.state {

@@ -42,6 +42,8 @@ struct NotesView: View {
         var showInFinder: (_ place: String) -> Void
         var fixLines: () -> Void
         var addMissingLines: (_ place: String) -> Void
+        /// Shows what a clean-up does, and the ways to start it.
+        var cleanUp: (NotesRow, _ place: String) -> Void
         /// Gives back what went wrong, or nil.
         var addToPlaybook: (_ line: String, _ part: String) -> String?
         /// The owner opened a project's notes, so they aren't new any more.
@@ -353,6 +355,7 @@ struct NotesView: View {
         if !news.isEmpty {
             Text(news.joined(separator: " · ")).font(.caption).foregroundStyle(Palette.gold)
         }
+        if let why = row.due.words { Text(why).font(.caption).foregroundStyle(Palette.gold) }
     }
 
     // MARK: - A project that's open
@@ -374,6 +377,7 @@ struct NotesView: View {
                     if row.hasOldCopies {
                         Button("Remove Old Copies…") { question = .removeCopies }.buttonStyle(SoftButtonStyle())
                     }
+                    if row.canCleanUp { Button("Clean Up…") { actions.cleanUp(row, place) }.buttonStyle(SoftButtonStyle()) }
                     Button("Put Back…") { question = .putBack(place) }.buttonStyle(SoftButtonStyle())
                 }
             }

@@ -68,6 +68,16 @@ extension NotesMover {
         }
     }
 
+    /// A clean-up of a place's notes is done, so the next one counts from now.
+    func markCleaned(_ place: String) throws {
+        try locked {
+            var places = try record()
+            guard places.places[place] != nil else { throw PlaybookError(message: "These notes aren't kept in Graphitree any more. Read the page again.") }
+            places.places[place]!.cleanedAt = now()
+            try places.save(to: data)
+        }
+    }
+
     private func write(_ index: NotesIndex, in folder: URL) throws {
         guard index != NotesIndex.read(in: folder) else { return }
         try Data(index.text.utf8).write(to: folder.appendingPathComponent(NotesIndex.fileName), options: .atomic)

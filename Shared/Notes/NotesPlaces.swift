@@ -17,6 +17,8 @@ struct NotesPlaces: Codable, Equatable, Sendable {
         var movedAt = Date(timeIntervalSince1970: 0)
         /// Notes changed after it are new to the owner.
         var seenAt = Date(timeIntervalSince1970: 0)
+        /// When they were last cleaned up, or nil when they never were.
+        var cleanedAt: Date?
         /// The folders whose settings file Graphitree made, and those where it hid the file from git,
         /// so that putting back undoes only that. See `settingsFolders`.
         var madeSettings: [String] = []

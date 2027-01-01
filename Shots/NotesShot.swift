@@ -20,6 +20,7 @@ func notesShot() -> some View {
 
     var shop = row("work/shop", .kept("shop"), 44, 0)
     (shop.indexLines, shop.new, shop.hasOldCopies) = (51, 1, true)
+    (shop.due, shop.canCleanUp) = (.changed(23, isFirst: false), true)
     var rows = [
         row("work/menu", .withClaude("work/menu"), 43, 3, sources: 43),
         shop,
@@ -71,7 +72,16 @@ func notesShot() -> some View {
     let rules: [String: OwnRules.State] = ["kept": .kept(more: 0), "added": .kept(more: 2), "notTold": .notTold(beside: 0), "nowhere": .leadsNowhere(other, isHere: true), "elsewhere": .elsewhere(other)]
     if status.unavailable == nil, !status.rows.isEmpty { status.ownRules = rules[UserDefaults.standard.string(forKey: "notesRules") ?? ""] ?? .withClaude(lines: 24) }
     let nothing = NotesView.Actions(move: { _, _ in }, moveAll: {}, give: { _, _ in }, takeLine: { _, _ in }, putBack: { _ in }, removeOldCopies: { _ in }, delete: { _, _ in }, open: { _ in },
-                                    showInFinder: { _ in }, fixLines: {}, addMissingLines: { _ in }, addToPlaybook: { _, _ in nil }, opened: { _ in },
+                                    showInFinder: { _ in }, fixLines: {}, addMissingLines: { _ in }, cleanUp: { _, _ in }, addToPlaybook: { _, _ in nil }, opened: { _ in },
                                     moveOwnRules: {}, putBackOwnRules: {})
     return NotesView(status: status, actions: nothing).background(Palette.panel)
+}
+
+/// `notescleanup`, with `-cleanUpGeneral YES` for the general notes and `-cleanUpPrompt YES` for the prompt.
+/// No session is started: no button is pressed.
+@MainActor
+func notesCleanUpShot() -> some View {
+    let isGeneral = UserDefaults.standard.bool(forKey: "cleanUpGeneral"), data = URL(fileURLWithPath: "/Users/ann/Code/graphitree-data")
+    return NotesCleanUpSheet(item: .init(place: "shop", project: isGeneral ? nil : "work/shop", count: 44, due: isGeneral ? .no : .changed(23, isFirst: false), path: "/Users/ann/Code/work/shop",
+                                         folder: NotesPlaces.folder(isGeneral ? "general" : "shop", in: data), command: "graphitree"), mark: {}, close: {})
 }

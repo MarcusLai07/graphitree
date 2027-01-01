@@ -1227,6 +1227,7 @@ try group("notesShared") { try notesSharedChecks() }
 try group("notesPage") { try notesPageChecks() }
 try group("notesRead") { try notesReadChecks() }
 try group("notesSave") { try notesSaveChecks() }
+try group("notesCleanUp") { try notesCleanUpChecks() }
 try group("notesBackup") { try notesBackupChecks() }
 try group("ownRules") { try ownRulesChecks() }
 try group("connection") { try connectionChecks() }

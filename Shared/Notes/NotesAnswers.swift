@@ -41,6 +41,18 @@ extension GraphitreeTools {
         return "Saved to \(own.isEmpty ? "the general notes" : "the notes on \(own)"), as \(AgentGuide.abbreviate(file.path)). Every AI tool that starts there from now on is told about it."
     }
 
+    /// Sets the date of the last clean-up of the notes on the project this runs in.
+    func notesCleaned() throws -> String {
+        if let problem = NotesMover.unavailable(source.outDirectory) { throw PlaybookError(message: problem) }
+        let mover = mover(source.outDirectory), reading = try NotesReading(source: source, home: mover.home)
+        guard let own = reading.own(at: cwd) else { throw PlaybookError(message: noProject) }
+        guard let place = reading.record.folder(of: own) else {
+            throw PlaybookError(message: Self.notKept(own, isWaiting: reading.record.isWaiting(for: own, root: source.rootPath, data: source.outDirectory)))
+        }
+        try mover.markCleaned(place)
+        return "\(own.isEmpty ? "The general notes" : "The notes on \(own)") are marked as cleaned up. The next clean-up is due after \(CleanUpDue.notes) new or changed notes, or after \(CleanUpDue.days) days with at least one."
+    }
+
     private var noProject: String {
         "Notes are kept for each project, and this folder isn't one. Run this inside a project, or in \(AgentGuide.abbreviate(source.rootPath)) for the general notes."
     }

@@ -36,6 +36,9 @@ struct NotesRow: Equatable, Identifiable, Sendable {
     var unlisted = 0
     /// Whether what it was moved from is still with Claude.
     var hasOldCopies = false
+    /// Whether they're worth going through again, and whether anyone can: there are notes, and their repo is here.
+    var due = CleanUpDue.no
+    var canCleanUp = false
     /// Why it can't move, or what's wrong with where it's kept.
     var problem: String?
     /// The other folders whose settings lead to these notes.
@@ -69,7 +72,7 @@ enum NotesPage {
     /// Every line, in the order they're shown: the projects, the general notes, then those from
     /// folders that moved, then the ones that stay. `problem` says what's wrong with a project's
     /// settings file, by its path under the projects folder.
-    static func rows(places: NotesPlaces, folders: [ClaudeNotes.Folder], data: URL, holders: [String: [String]] = [:], projects: [String] = [], problem: (String) -> String? = { _ in nil }) -> [NotesRow] {
+    static func rows(places: NotesPlaces, folders: [ClaudeNotes.Folder], data: URL, holders: [String: [String]] = [:], projects: [String] = [], now: Date = .now, problem: (String) -> String? = { _ in nil }) -> [NotesRow] {
         func title(_ project: String) -> String { project.isEmpty ? generalTitle : project }
         func project(of folder: ClaudeNotes.Folder) -> String? {
             switch folder.place {
@@ -96,7 +99,10 @@ enum NotesPage {
                 sources: waiting.filter { project(of: $0) == place.project }, indexLines: index.lines.count, isIndexNearLimit: index.isNearLimit,
                 new: notes.filter { $0.changed > place.seenAt }.count,
                 unlisted: notes.filter { !index.notes.contains($0.path) }.count,
-                hasOldCopies: folders.contains { places.isOldCopy($0, of: place) }, problem: problem(place.project), holders: (holders[name] ?? []).filter { $0 != place.project }
+                hasOldCopies: folders.contains { places.isOldCopy($0, of: place) },
+                due: place.waitsForRepo == true ? .no : due(changed: notes.map(\.changed), cleanedAt: place.cleanedAt, movedAt: place.movedAt, now: now),
+                canCleanUp: !notes.isEmpty && place.waitsForRepo != true,
+                problem: problem(place.project), holders: (holders[name] ?? []).filter { $0 != place.project }
             )
         }
         for (project, folders) in Dictionary(grouping: waiting.filter { project(of: $0) != nil }, by: { project(of: $0)! }) where places.folder(of: project) == nil {

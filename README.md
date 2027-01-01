@@ -96,7 +96,7 @@ Later versions install from inside the app. [Every step in full](docs/install.md
 |---|---|
 | <a name="install"></a><a name="uninstall"></a>[Install, update and uninstall](docs/install.md) | Every step, and what uninstalling removes and keeps |
 | <a name="what-it-reads-and-writes"></a>[What it reads and writes](docs/files.md) | Every file and sign-in it touches on your Mac, and why |
-| <a name="notes"></a>[Notes](docs/notes.md) | Moving them, saving one, who sees which, and backups |
+| <a name="notes"></a>[Notes](docs/notes.md) | Moving them, saving one, cleaning up, who sees which, and backups |
 | <a name="workflow"></a>[Workflow](docs/workflow.md) | Changing it, serving it to repos, and working as a team of sessions |
 | <a name="usage"></a>[Usage](docs/usage.md) | Where each tool's numbers come from, the menu bar, widgets and notifications |
 | <a name="playbook-lab"></a>[Playbook lab](docs/playbook-lab.md) | Trying UI libraries before they go in the Playbook |

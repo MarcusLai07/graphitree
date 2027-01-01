@@ -74,12 +74,16 @@ final class NotesModel {
 /// The Notes page in the app.
 struct NotesPanel: View {
     @Environment(AppModel.self) private var model
+    @State private var cleaning: NotesCleanUpSheet.Item?
 
     var body: some View {
         NotesView(status: status, actions: actions)
             .task(id: model.outDirectory) { await model.notes.open(model: model) }
             .onAppear { model.notes.isOpen = true }
             .onDisappear { model.notes.isOpen = false }
+            .sheet(item: $cleaning) { item in
+                NotesCleanUpSheet(item: item, mark: { model.notes.change(model: model) { try $0.markCleaned(item.place); return [] } }, close: { cleaning = nil })
+            }
     }
 
     private var status: NotesView.Status {
@@ -118,6 +122,12 @@ struct NotesPanel: View {
             showInFinder: { NSWorkspace.shared.activateFileViewerSelecting([NotesPlaces.folder($0, in: data)]) },
             fixLines: { model.notes.change(model: model) { $0.fixLines() } },
             addMissingLines: { place in change { try $0.addMissingLines(place) } },
+            cleanUp: { row, place in
+                let project = NotesPage.project(of: row).flatMap { $0.isEmpty ? nil : $0 }
+                cleaning = NotesCleanUpSheet.Item(
+                    place: place, project: project, count: row.count, due: row.due, path: project.map { model.graphRoot + "/" + $0 } ?? model.graphRoot,
+                    folder: NotesPlaces.folder(place, in: data), command: CommandLineTool.shellCommand(home: model.agentHome))
+            },
             addToPlaybook: { line, part in
                 // Saving would put a new Playbook in its place.
                 if PlaybookFile.isUnreadable(in: data) || PlaybookFile.hasUnread(in: data) { return "playbook.json can't be read, so nothing was added. Open Playbook to see what's wrong." }

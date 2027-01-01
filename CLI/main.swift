@@ -24,6 +24,7 @@ graphitree: your code knowledge base and playbook, for you and your AI tools.
   graphitree notes [words]         What's been learned about the project you're in: the list, or the
                                    notes that fit the words, in full
       --all                        Also name the notes of projects that go with it
+      --cleaned                    Say that these notes were just cleaned up with the owner
   graphitree notes save            Save a note on the project you're in, with its text on standard
                                    input. It can't have keys or passwords in it
       --name <name>                A short name, such as round-once
@@ -66,7 +67,7 @@ while index < arguments.count {
         }
         options[argument] = arguments[index + 1]
         index += 2
-    case "--all", "--json", "--if-due", "--dry-run", "--scheduled", "--yes", "--setup", "--rebuild", "--replace":
+    case "--all", "--json", "--if-due", "--dry-run", "--scheduled", "--yes", "--setup", "--rebuild", "--replace", "--cleaned":
         flags.insert(argument)
         index += 1
     case "-h", "--help", "help":
@@ -226,8 +227,11 @@ do {
         guard !text.isEmpty else { fail("name a function, class or file") }
         print(try tools.affected(text, asked))
     case "notes":
-        // `notes save` alone looks for the word.
-        if let name = options["--name"] {
+        if flags.contains("--cleaned") {
+            guard text.isEmpty, options["--name"] == nil else { fail("to say that the notes of the project you're in were cleaned up, run: graphitree notes --cleaned") }
+            print(try tools.notesCleaned())
+        } else if let name = options["--name"] {
+            // `notes save` alone looks for the word.
             guard text == "save" else { fail("to save a note, run: graphitree notes save --name \(name) --about <line> --kind <kind>, with the text on standard input") }
             guard isatty(STDIN_FILENO) == 0 else { fail("give the note's text on standard input, such as: echo \"...\" | graphitree notes save --name \(name) …") }
             let note = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
