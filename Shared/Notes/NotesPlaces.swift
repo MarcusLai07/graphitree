@@ -45,9 +45,18 @@ struct NotesPlaces: Codable, Equatable, Sendable {
         mutating func belong(to project: String) {
             guard project != self.project else { return }
             self.project = project
-            left = cameFrom.keys.sorted()
+            left = left ?? []
+            leave(cameFrom.keys)
         }
-        func hasLeft(_ folder: String) -> Bool { left?.contains(folder) == true }
+        /// Another repo can have been in these of Claude's folders. The general ones are nobody else's.
+        mutating func leave(_ folders: some Sequence<String>) {
+            let all = Set(left ?? []).union(folders)
+            guard !project.isEmpty, !all.isEmpty else { return }
+            left = all.sorted()
+        }
+        func hasLeft(_ folder: String) -> Bool { left?.contains { NotesPlaces.isSame($0, folder) } == true }
+        /// Whether one of Claude's folders has had notes of this place.
+        func knows(_ folder: String) -> Bool { hasLeft(folder) || cameFrom.keys.contains { NotesPlaces.isSame($0, folder) } }
         /// The project it is, or was until then.
         var lastProject: String { was ?? project }
 
@@ -61,8 +70,11 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     /// folders of Claude's that were its. A session that was open then goes on saving in its folder.
     struct Past: Codable, Equatable, Sendable {
         var place: Place
-        /// Claude's folders that have its notes now.
+        /// Claude's folders that have its notes now. None when they joined another project's.
         var backIn: [String]
+        /// Which repo it was, as `NotesPlaces.repo` says. Without its line in there, that's all that tells it
+        /// from another one at the same path. Nil when it wasn't there, and then no repo is it.
+        var repo: String?
     }
 
     static let folderName = "notes", fileName = "places.json"
@@ -75,22 +87,61 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     /// By the same names. Nil in a record from before 0.17.
     var past: [String: Past]?
 
-    /// The ones that aren't in use. What's in use again knows all that its past did.
-    var gone: [String: Past] { (past ?? [:]).filter { places[$0.key] == nil } }
+    /// The ones that aren't in use.
+    var gone: [String: Past] { known.filter { places[$0.key] == nil } }
+    /// Without what someone wrote in the file that would lead somewhere else.
+    private var known: [String: Past] {
+        (past ?? [:]).filter { name, past in Self.isSafe(name, past.place) && past.backIn.allSatisfy { Self.isSafe($0, past.place) } }
+    }
 
-    /// Takes a place out of use, as `project`'s.
-    mutating func retire(_ name: String, of project: String, backIn: [String]) {
+    /// A folder by the number the disk gave it, which it keeps when it's renamed or moved. A new one at the
+    /// same path gets another number. One that came back from a backup does too, and is asked about.
+    static func repo(at path: String) -> String? {
+        guard let found = try? FileManager.default.attributesOfItem(atPath: FolderMoves.realPath(path)),
+              let number = found[.systemFileNumber] as? Int, let made = found[.creationDate] as? Date else { return nil }
+        return "\(number)-\(Int(made.timeIntervalSince1970))"
+    }
+
+    /// Whether a project is the one that had a place. Its path says nothing.
+    private func isSame(_ past: Past, _ project: String, root: String) -> Bool {
+        guard !project.isEmpty, !past.place.project.isEmpty else { return project == past.place.project }
+        return past.repo != nil && past.repo == Self.repo(at: root + "/" + project)
+    }
+
+    /// The disk takes `-work-Shop` for `-work-shop`.
+    static func isSame(_ folder: String, _ other: String) -> Bool { folder.caseInsensitiveCompare(other) == .orderedSame }
+
+    /// One of Claude's folders has a place's notes now, and isn't an old copy of anything that came from it.
+    mutating func fill(_ folder: String, from name: String) {
+        func emptied(_ place: Place, isIts: Bool) -> Place {
+            var place = place
+            guard place.cameFrom.removeValue(forKey: folder) != nil, !isIts else { return place }
+            place.leave([folder])
+            return place
+        }
+        for (other, place) in places { places[other] = emptied(place, isIts: other == name) }
+        for (other, before) in past ?? [:] { past![other]!.place = emptied(before.place, isIts: other == name) }
+    }
+
+    /// Takes a place out of use, as `project`'s. `backIn` are Claude's folders that have its notes now.
+    mutating func retire(_ name: String, of project: String, backIn: [String], root: String) {
         guard var place = places.removeValue(forKey: name) else { return }
         place.project = project
-        // What's in those now isn't what came from them, and what Graphitree did in the repo is undone.
-        for folder in backIn { place.cameFrom[folder] = nil }
+        place.leave((past?[name]?.backIn ?? []).filter { !backIn.contains($0) })
+        // What Graphitree did in the repo is undone.
         (place.movedAt, place.madeSettings, place.excluded, place.edited, place.waitsForRepo) = (Place(project: "").movedAt, [], [], nil, nil)
-        past = (past ?? [:]).merging([name: Past(place: place, backIn: backIn)]) { $1 }
+        past = (past ?? [:]).merging([name: Past(place: place, backIn: backIn, repo: Self.repo(at: root + "/" + project))]) { $1 }
     }
 
     /// The place to put a project's notes in, under a name from `newFolder`: the one it had, or a new one.
-    func place(_ name: String, for project: String) -> Place {
-        places[name] ?? gone[name].flatMap { $0.place.project == project ? $0.place : nil } ?? Place(project: project)
+    func place(_ name: String, for project: String, root: String) -> Place {
+        if let place = places[name] { return place }
+        guard let past = gone[name], isSame(past, project, root: root) else { return Place(project: project) }
+        var place = past.place
+        guard place.project != project else { return place }
+        place.belong(to: project)
+        place.leave(past.backIn)
+        return place
     }
 
     // MARK: Where
@@ -116,6 +167,12 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     }
 
     static func isThere(in data: URL) -> Bool { FileManager.default.fileExists(atPath: url(data).path) }
+
+    /// Whether there are notes that an uninstall has to put back, or a record that hides whether there are.
+    static func hasToPutBack(in data: URL) -> Bool {
+        let record = load(from: data)
+        return problem(in: data) != nil || !record.places.isEmpty || record.gone.contains { !$0.value.backIn.isEmpty && !ClaudeNotes.files(in: folder($0.key, in: data)).isEmpty }
+    }
 
     /// Whether any notes are kept in a folder of Graphitree's.
     static func hasSome(in data: URL) -> Bool { !load(from: data).places.isEmpty }
@@ -314,7 +371,7 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     // MARK: Claude's folders
 
     /// When notes last came from one of Claude's folders, whichever project they went to.
-    func lastCame(from folder: String) -> Date? { places.values.compactMap { $0.cameFrom[folder] }.max() }
+    func lastCame(from folder: String) -> Date? { (Array(places.values) + gone.values.map(\.place)).compactMap { $0.cameFrom[folder] }.max() }
 
     /// The files in one of Claude's folders that never came here, by their date.
     func new(in folder: ClaudeNotes.Folder) -> [String] {
@@ -339,10 +396,17 @@ struct NotesPlaces: Codable, Equatable, Sendable {
 
     /// Whether another project has been at the path of one of Claude's folders, or at one of the same name.
     func wasAnothers(_ name: String, at path: String, than project: String, root: String, moves: [FolderMove]) -> Bool {
-        places.values.contains { $0.project != project && $0.cameFrom[name] != nil }
-            || gone.values.contains { $0.place.project == project ? $0.place.hasLeft(name) : $0.place.cameFrom[name] != nil || $0.backIn.contains(name) }
+        places.values.contains { $0.project != project && $0.knows(name) }
+            || isBack(name, than: project, root: root)
+            || known.contains { folder, past in past.place.knows(name) && (!isSame(past, project, root: root) || places[folder] == nil && past.place.hasLeft(name)) }
             || moves.contains { ClaudeNotes.folderName(for: path) == ClaudeNotes.folderName(for: $0.from) || path.hasPrefix($0.from + "/") }
             || ClaudeNotes.wasAnothers(path, root: root, moves: moves)
+    }
+
+    /// Whether one of Claude's folders got the notes of another project that was put back. What a session of
+    /// that one still saves here goes there too.
+    func isBack(_ name: String, than project: String, root: String) -> Bool {
+        known.values.contains { past in past.backIn.contains { Self.isSame($0, name) } && !isSame(past, project, root: root) }
     }
 
     /// Whether one of Claude's folders has only what came here, and went to this place last.
@@ -362,13 +426,13 @@ struct NotesPlaces: Codable, Equatable, Sendable {
     func folder(of project: String) -> String? { places.first { $0.value.project == project }?.key }
 
     /// The name for a project's new folder: the repo's, with its main folder after it when that's
-    /// taken, then a number. One that was put back gets its own again, and no other project does.
-    func newFolder(for project: String) -> String {
+    /// taken, then a number. One that was put back gets its own again, and no other project does, because a
+    /// session can still save in there.
+    func newFolder(for project: String, root: String) -> String {
         guard !project.isEmpty else { return Self.general }
-        if let own = gone.filter({ $0.value.place.project == project && !$0.value.backIn.isEmpty }).keys.min() { return own }
+        if let own = gone.filter({ !$0.value.backIn.isEmpty && isSame($0.value, project, root: root) }).keys.min() { return own }
         // The disk doesn't tell `Shop` from `shop`.
-        let others = gone.filter { $0.value.place.project != project }.map(\.key)
-        let taken = Set((Array(places.keys) + others).map { $0.lowercased() } + [Self.general, Self.fileName])
+        let taken = Set((Array(places.keys) + gone.keys).map { $0.lowercased() } + [Self.general, Self.fileName])
         func isFree(_ name: String) -> Bool { !taken.contains(name.lowercased()) && !name.hasSuffix(Self.partial) }
         let name = (project as NSString).lastPathComponent
         if isFree(name) { return name }

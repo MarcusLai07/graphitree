@@ -27,7 +27,7 @@ struct NotesLook: Sendable {
         /// Why a project's settings file can't have the line, or nil. A broken line is said once, with a way to correct it.
         func problem(_ project: String) -> String? {
             guard !broken.contains(project) else { return nil }
-            let name = places.folder(of: project) ?? places.newFolder(for: project), place = places.place(name, for: project)
+            let name = places.folder(of: project) ?? places.newFolder(for: project, root: root), place = places.place(name, for: project, root: root)
             return place.settingsFolders.lazy.compactMap { NotesSetting.problem(in: place.path(of: $0, root: root, home: mover.home), for: NotesPlaces.folder(name, in: data)) }.first
         }
         let folders = ClaudeNotes.folders(root: root, home: mover.home, map: map, moves: FolderMoves.load(from: data))

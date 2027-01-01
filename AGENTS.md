@@ -13,7 +13,7 @@ A public, MIT-licensed Mac app that updates through Sparkle, so what's pushed or
 **Commands**
 
 - `Scripts/test.sh <word>`: the check groups with that word in their name, while you work. They're named in `Tests/main.swift`.
-- `Scripts/test.sh`: every check, in under a minute. There is no CI, so this is the only gate.
+- `Scripts/test.sh`: every check, in two to three minutes. There is no CI, so this is the only gate.
 - `Scripts/shot.sh <panel> <out.png>`: draws a screen without a window. The top of `Shots/main.swift` lists the panels.
 - After editing `Web/src/graph.js`: `cd Web && npm install && npm run build`. After editing `playground/`: `cd playground && npm install && npm run build:app`. The app ships the built copies.
 - `Scripts/clean.sh`: clears the build folder, older disk images and what stopped checks left. `--dry-run` says what would go.

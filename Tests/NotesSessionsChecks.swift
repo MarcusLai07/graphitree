@@ -13,8 +13,8 @@ private func notesSessionsRandomChecks(seeds: Range<UInt64>, steps: Int) throws 
     for seed in seeds {
         var dice = Dice(state: seed &* 7919 &+ 5), story: [String] = [], saved = 0
         let move = try MadeUpMove(), made = move.made
-        /// Where each repo is, every path one was at, and those that one with notes here has left.
-        var repos: [String: String] = [:], used: Set<String> = [], left: Set<String> = []
+        /// Where each repo is, every path one was at, those where one had notes here, and the ones it has left.
+        var repos: [String: String] = [:], used: Set<String> = [], kept: Set<String> = [], left: Set<String> = []
         var sessions: [Session] = [], words: [String: String] = [:]
         func at(_ path: String) -> String { made.root + "/" + path }
         func add(_ repo: String, _ path: String) throws { try made.project(path); repos[repo] = path; used.insert(path) }
@@ -38,7 +38,7 @@ private func notesSessionsRandomChecks(seeds: Range<UInt64>, steps: Int) throws 
         }
         func leave(_ repo: String, to new: String, how: String, _ go: () throws -> Void) throws {
             let old = repos[repo]!
-            if move.places.values.contains(where: { $0.project == old }) { left.insert(old) }
+            if kept.contains(old) { left.insert(old) }
             try go()
             FolderScan.forgetDetectedGroups(root: made.root)
             repos[repo] = new; used.insert(new)
@@ -106,7 +106,7 @@ private func notesSessionsRandomChecks(seeds: Range<UInt64>, steps: Int) throws 
                     try leave(repo, to: new, how: "in Finder") { try manager.moveItem(atPath: at(path), toPath: at(new)) }
                 }
             default:
-                // Where one was that Graphitree kept notes of. Of any other it can't know.
+                // Where one was whose notes Graphitree had there. Of any other it can't know.
                 guard let free = left.sorted().filter({ !manager.fileExists(atPath: at($0)) }).randomElement(using: &dice) else { continue }
                 kind = "new repo"
                 let new = "N\(repos.count)"
@@ -115,9 +115,9 @@ private func notesSessionsRandomChecks(seeds: Range<UInt64>, steps: Int) throws 
             }
             done[kind, default: 0] += 1
 
-            let kept = NotesPlaces.folder(in: made.data), now = NotesPlaces.current(in: made.data, root: made.root).places
-            let all = [URL(fileURLWithPath: made.home + "/.claude/projects"), kept].flatMap { base in
-                ClaudeNotes.files(in: base).map { (place: base == kept ? String($0.split(separator: "/")[0]) : nil, text: made.text(base.appendingPathComponent($0)) ?? "") }
+            let notes = NotesPlaces.folder(in: made.data), now = NotesPlaces.current(in: made.data, root: made.root).places
+            let all = [URL(fileURLWithPath: made.home + "/.claude/projects"), notes].flatMap { base in
+                ClaudeNotes.files(in: base).map { (place: base == notes ? String($0.split(separator: "/")[0]) : nil, text: made.text(base.appendingPathComponent($0)) ?? "") }
             }
             let wrong = words.sorted { $0.key < $1.key }.compactMap { word, repo -> String? in
                 let found = all.filter { $0.text.contains(word) }
@@ -125,6 +125,7 @@ private func notesSessionsRandomChecks(seeds: Range<UInt64>, steps: Int) throws 
                 return found.compactMap(\.place).first { name in now[name].map { $0.was == nil && $0.project != repos[repo] && repos.values.contains($0.project) } ?? false }
                     .map { "\(word) of \(repo) is in \($0), which is \(now[$0]!.project)'s" }
             }
+            kept.formUnion(now.values.map(\.project))
             if let first = wrong.first { faults.append("\(seed): \(first), after \(story.joined(separator: ", "))"); break }
         }
     }

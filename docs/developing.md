@@ -67,7 +67,7 @@ On another Mac, import it with `-f` in place of `-x`, or pass the file to `relea
 ## Test
 
 ```bash
-Scripts/test.sh            # every check, in under a minute
+Scripts/test.sh            # every check, in two to three minutes
 Scripts/test.sh backup     # only the groups with that word in their name. Several words work too
 ```
 

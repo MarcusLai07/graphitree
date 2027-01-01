@@ -293,10 +293,10 @@ struct Selection {
     /// always runs.
     static let sets: [Set<String>] = [
         ["curation", "refreshRound", "outsideChange", "openedFolder", "leavingOut", "afterMove", "wholeMove", "madeUpFolder", "buildWords",
-         "movedProject", "leavingProjectsOut", "savingGraphs", "graphScene"],
+         "movedProject", "leavingProjectsOut", "savingGraphs", "graphScene", "notesWhose", "notesSessions"],
         ["workflow", "workflowServing", "workflowServeMany", "workflowCommit", "workflowSetup", "workflowStarter", "workflowKeepCurrent",
-         "workflowSkillImport", "workflowFollow", "workflowTeam", "workflowFile"],
-        ["playbookBackup", "arrange", "backupContents", "keptPlaces", "owner", "backgroundAndRestore", "move"],
+         "workflowSkillImport", "workflowFollow", "workflowTeam", "workflowFile", "notesShared", "notesBackup", "notesMove"],
+        ["playbookBackup", "arrange", "backupContents", "keptPlaces", "owner", "backgroundAndRestore", "move", "repoPrograms", "programs"],
     ]
 
     var words: [String] = []
@@ -1224,6 +1224,7 @@ try group("notesPlaces") { try notesPlacesChecks() }
 try group("notesMove") { try notesMoveChecks() }
 try group("notesWhose") { try notesOwnerChecks() }
 try group("notesShared") { try notesSharedChecks() }
+try group("notesPutBack") { try notesPutBackChecks() }
 try group("notesSessions") { try notesSessionsChecks() }
 try group("notesPage") { try notesPageChecks() }
 try group("notesRead") { try notesReadChecks() }

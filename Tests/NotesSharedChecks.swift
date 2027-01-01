@@ -178,6 +178,8 @@ private func notesSharedRandomChecks(seeds: Range<UInt64>, steps: Int) throws {
         /// What's at `one`: a project, or a worktree or link of another.
         enum Kind: Equatable { case project, worktree(String), link }
         var kind: Kind?, writers: [String: (project: String, step: Int, place: String, made: Int)] = [:], madeAt: [String: Int] = [:], since: [String: Int] = [:], seen: [String: Set<String>] = [:], shared: Set<String> = [], cameHere: [String: Set<String>] = [:]
+        /// Which repo is at a path. One that's made there again is another one.
+        func which(_ project: String) -> String { "\(project), made at \(madeAt[project] ?? 0)" }
         func isThere(_ place: String) -> Bool { manager.fileExists(atPath: at(place)) }
         func savesInSub() -> Bool { isThere(sub) && (!isInRepo || isThere(sub + "/.git")) }
         /// Whose sessions can save in the folder of a place's name now.
@@ -232,7 +234,7 @@ private func notesSharedRandomChecks(seeds: Range<UInt64>, steps: Int) throws {
             case 12, 13, 14, 15, 16:
                 let project = projects.randomElement(using: &dice)!, isGuest = project == one && kind != .project
                 let had = move.places.values.contains { $0.project == project }, waiting = ids(made.claude(at(project))).subtracting(seen.values.flatMap { $0 })
-                let isKnown = cameHere[ClaudeNotes.folderName(for: at(project))]?.subtracting([project]).isEmpty == false
+                let isKnown = cameHere[ClaudeNotes.folderName(for: at(project))]?.subtracting([which(project)]).isEmpty == false
                 story.append("serve \(project)")
                 do {
                     _ = try move.mover.moveForServing(project)
@@ -261,13 +263,13 @@ private func notesSharedRandomChecks(seeds: Range<UInt64>, steps: Int) throws {
                 guard (try? move.mover.putBack(name)) != nil else { continue }
                 (since[place.project], seen[name]) = (nil, nil)
                 // Claude has them under that name now.
-                cameHere[ClaudeNotes.folderName(for: at(place.project)), default: []].insert(place.project)
+                cameHere[ClaudeNotes.folderName(for: at(place.project)), default: []].insert(which(place.project))
                 story.append("put back \(place.project)")
             default: story.append("look")
             }
             _ = move.mover.bringLateNotes()
             for (name, place) in move.places {
-                for folder in place.cameFrom.keys { cameHere[folder, default: []].insert(place.project) }
+                for folder in place.cameFrom.keys { cameHere[folder, default: []].insert(which(place.project)) }
                 let inIt = ids(move.kept(name))
                 for id in inIt.subtracting(seen[name] ?? []) {
                     guard let writer = writers[id], writer.project != place.project else { continue }

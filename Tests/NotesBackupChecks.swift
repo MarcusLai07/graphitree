@@ -513,7 +513,7 @@ private func notesBackupRandomChecks() throws {
     for project in projects { try made.project(project) }
     var record = NotesPlaces()
     for project in projects + [""] {
-        let name = record.newFolder(for: project)
+        let name = record.newFolder(for: project, root: "/nowhere")
         record.places[name] = .init(project: project)
         try made.write("The words of \(project.isEmpty ? "nobody" : project.replacingOccurrences(of: "/", with: " ")).", to: NotesPlaces.folder(name, in: made.data).appendingPathComponent("note.md"))
     }

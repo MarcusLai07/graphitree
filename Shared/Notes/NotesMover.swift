@@ -26,7 +26,7 @@ struct NotesMover {
             return try add(to: project, &places, time, from: { places in folders.map { ($0.folder, new(in: $0, places)) } }) { place, _ in
                 for folder in folders { place.cameFrom[folder.name] = time }
                 // The owner has said that these are its.
-                place.left = place.left.map { left in left.filter { name in !folders.contains { $0.name == name } } }
+                place.left = place.left.map { left in left.filter { name in !folders.contains { NotesPlaces.isSame($0.name, name) } } }
             }
         }
     }
@@ -35,9 +35,9 @@ struct NotesMover {
     /// it's missing. `change` says in the record where they're from, by the names they were added under.
     /// How many notes that added. Whatever fails, it's all as it was.
     private func add(to project: String, _ places: inout NotesPlaces, _ time: Date, from sources: (NotesPlaces) -> [(folder: URL, files: [String])], change: (inout NotesPlaces.Place, _ added: Set<String>) -> Void) throws -> Int {
-        let known = places.folder(of: project), name = known ?? places.newFolder(for: project)
+        let known = places.folder(of: project), name = known ?? places.newFolder(for: project, root: root)
         let target = NotesPlaces.folder(name, in: data)
-        var place = places.place(name, for: project)
+        var place = places.place(name, for: project, root: root)
         if let theirs = try another(ledToBy: project, places) {
             throw PlaybookError(message: "\(project)'s settings lead to \(theirs.place.project)'s notes, as a copy's do. Take those settings out on the Notes page first.")
         }
@@ -136,10 +136,10 @@ struct NotesMover {
             for notes in saved {
                 do {
                     guard canHaveLine(notes.project) else { throw PlaybookError(message: "That isn't a project here, so its notes weren't added.") }
-                    let known = places.folder(of: notes.project), name = known ?? places.newFolder(for: notes.project)
+                    let known = places.folder(of: notes.project), name = known ?? places.newFolder(for: notes.project, root: root)
                     added += try fill(name, with: notes, isNew: known == nil)
                     guard known == nil else { continue }
-                    var place = places.place(name, for: notes.project)
+                    var place = places.place(name, for: notes.project, root: root)
                     (place.seenAt, place.waitsForRepo) = (now(), true)
                     // Nothing came from there yet, so all of it is late, until the repo has its line.
                     for folder in surelyOwn(place.project, places) where place.cameFrom[folder] == nil { place.cameFrom[folder] = place.movedAt }
@@ -241,7 +241,11 @@ struct NotesMover {
     private func followPast(_ places: NotesPlaces) throws {
         for (name, past) in places.gone.sorted(by: { $0.key < $1.key }) where !past.backIn.isEmpty {
             let left = NotesPlaces.folder(name, in: data), files = ClaudeNotes.files(in: left)
-            guard !files.isEmpty else { continue }
+            guard !files.isEmpty else {
+                // A session can have made the folder and saved nothing in it.
+                if manager.fileExists(atPath: left.path) { try trash(left) }
+                continue
+            }
             for folder in past.backIn {
                 let there = claude(folder), had = ClaudeNotes.files(in: there), index = NotesIndex.read(in: there)
                 try manager.createDirectory(at: there, withIntermediateDirectories: true)
@@ -300,28 +304,22 @@ struct NotesMover {
                 _ = try join(ClaudeNotes.files(in: there), of: there, into: kept)
             }
 
-            let had = ClaudeNotes.files(in: kept)
-            var backIn: [String] = []
-            for folder in place.settingsFolders where isHere {
-                // Claude goes by the true path. A folder the notes came from may spell it the other way.
-                let settings = path(place, folder), real = ClaudeNotes.folderName(for: FolderMoves.realPath(settings))
-                let spelled = ClaudeNotes.folderName(for: settings), claudes = place.cameFrom[real] == nil && place.cameFrom[spelled] != nil ? spelled : real
-                let there = claude(claudes)
-                let partial = there.appendingPathExtension("partial")
-                if manager.fileExists(atPath: partial.path) { try trash(partial) }
-                try manager.createDirectory(at: partial, withIntermediateDirectories: true)
-                for file in had { try copy(kept.appendingPathComponent(file), to: partial.appendingPathComponent(file)) }
-                // Some can be there that never came here, as when the repo moved to a place Claude knew.
-                _ = try join(new(in: .init(name: claudes, folder: there, place: .general, files: []), places), of: there, into: partial)
-                if manager.fileExists(atPath: there.path) { try trash(there) }
-                try manager.moveItem(at: partial, to: there)
-                backIn.append(claudes)
-                // What's there now isn't what came from it before.
-                for other in places.places.keys { places.places[other]!.cameFrom[claudes] = nil }
-            }
-
-            var undo: [() throws -> Void] = []
+            let had = ClaudeNotes.files(in: kept), backIn = place.settingsFolders.map { claudes(path(place, $0), place) }
+            func partial(_ folder: String) -> URL { claude(folder).appendingPathExtension("partial") }
+            var undo: [() throws -> Void] = [], isOut: Set<String> = []
             do {
+                // Claude's own folders change last, so when a settings file can't, they're as they were.
+                for folder in backIn where isHere {
+                    if manager.fileExists(atPath: partial(folder).path) { try trash(partial(folder)) }
+                    undo.append {
+                        guard manager.fileExists(atPath: partial(folder).path) else { return }
+                        // It has what was in Claude's own, which went to the Trash right before.
+                        if isOut.contains(folder), !manager.fileExists(atPath: claude(folder).path) { return try manager.moveItem(at: partial(folder), to: claude(folder)) }
+                        try trash(partial(folder))
+                    }
+                    try manager.createDirectory(at: partial(folder), withIntermediateDirectories: true)
+                    for file in had { try copy(kept.appendingPathComponent(file), to: partial(folder).appendingPathComponent(file)) }
+                }
                 // Also out of a copy of the repo, because the notes go away.
                 for settings in holders.filter({ $0 != place.project }).map({ root + "/" + $0 }) {
                     try takeLine(out: settings, of: name, place)
@@ -336,7 +334,20 @@ struct NotesMover {
                     try takeOut(name, of: settings, andLine: !isTheirs, madeFile: place.madeSettings.contains(folder), excluded: !isTheirs && place.excluded.contains(folder))
                     if line != nil, !isTheirs { undo.append { _ = try NotesSetting.add(kept, to: settings, copies: copies, now: now()) } }
                 }
-                places.retire(name, of: place.project, backIn: backIn)
+                let sure = place.left == nil ? surelyOwn(place.project, places) : []
+                for folder in backIn where isHere {
+                    // Some can be there that never came here, as when the repo moved to a place Claude knew.
+                    let there = claude(folder), others = new(in: .init(name: folder, folder: there, place: .general, files: []), places)
+                    _ = try join(others, of: there, into: partial(folder))
+                    isOut.insert(folder)
+                    if manager.fileExists(atPath: there.path) { try trash(there) }
+                    try manager.moveItem(at: partial(folder), to: there)
+                    places.fill(folder, from: name)
+                    if !others.isEmpty, !sure.contains(where: { NotesPlaces.isSame($0, folder) }) { places.places[name]!.leave([folder]) }
+                }
+                // With the folder gone, nothing that came from Claude's is anywhere else.
+                if !isHere { places.places[name]!.cameFrom = [:] }
+                places.retire(name, of: place.project, backIn: backIn, root: root)
                 try places.save(to: data)
             } catch {
                 for step in undo.reversed() { try? step() }
@@ -427,7 +438,7 @@ struct NotesMover {
                 }
                 // They stay on the page until this is done. Given again, they're the same notes and add nothing.
                 try takeLines()
-                places.retire(name, of: project, backIn: [])
+                places.retire(name, of: project, backIn: [], root: root)
                 try places.save(to: data)
                 guard manager.fileExists(atPath: given.path), let into = places.folder(of: project) else { return }
                 try catchUp(NotesPlaces.folder(into, in: data), with: given, had: [])
@@ -504,15 +515,16 @@ struct NotesMover {
     /// Claude's folders that a place's notes come over from by themselves: the ones that some came from
     /// and that are surely its project's, and always were. Once another place has the name of one too, the
     /// doubt stays, because what that one saved is still there when it's gone.
-    private func sources(of place: inout NotesPlaces.Place) -> [String] {
+    private func sources(of place: inout NotesPlaces.Place, _ places: NotesPlaces) -> [String] {
         let there = place.cameFrom.keys.filter { !place.hasLeft($0) && manager.fileExists(atPath: claude($0).path) }.sorted(), project = place.project
         guard !project.isEmpty, !there.isEmpty else { return there }
-        let map = FolderFile.load(from: data), shared = there.filter { ClaudeNotes.isAnothers($0, than: project, root: root, map: map) }
-        if !shared.isEmpty { place.left = Set(place.left ?? []).union(shared).sorted() }
-        let own = ClaudeNotes.own(project, root: root, map: map)
-        guard !own.isSuperset(of: there) else { return there }
+        let map = FolderFile.load(from: data), back = there.filter { places.isBack($0, than: project, root: root) }
+        let shared = back + there.filter { ClaudeNotes.isAnothers($0, than: project, root: root, map: map) }
+        if !shared.isEmpty { place.leave(shared) }
+        let own = ClaudeNotes.own(project, root: root, map: map), mine = there.filter { !back.contains($0) }
+        guard !own.isSuperset(of: mine) else { return mine }
         let folders = ClaudeNotes.folders(root: root, home: home, map: map, moves: [])
-        return there.filter { name in own.contains(name) || folders.contains { $0.name == name && $0.isNow(project) } }
+        return mine.filter { name in own.contains(name) || folders.contains { $0.name == name && $0.isNow(project) } }
     }
 
     private func new(in folder: ClaudeNotes.Folder, _ places: NotesPlaces) -> [String] {
@@ -569,6 +581,16 @@ struct NotesMover {
     private func path(_ place: NotesPlaces.Place, _ folder: String) -> String { place.path(of: folder, root: root, home: home) }
 
     private func claude(_ name: String) -> URL { ClaudeNotes.projectsFolder(home: home).appendingPathComponent(name).appendingPathComponent("memory", isDirectory: true) }
+
+    /// The folder that Claude goes by for a project or a folder with settings: its true path's. The one that
+    /// notes came from can spell it another way, in capitals too, and be the same.
+    private func claudes(_ settings: String, _ place: NotesPlaces.Place) -> String {
+        let real = ClaudeNotes.folderName(for: FolderMoves.realPath(settings)), spelled = ClaudeNotes.folderName(for: settings)
+        func known(_ name: String) -> String? {
+            place.cameFrom.keys.sorted().first { $0 == name || NotesPlaces.isSame($0, name) && FolderMoves.realPath(claude($0).path) == FolderMoves.realPath(claude(name).path) }
+        }
+        return known(real) ?? known(spelled) ?? real
+    }
 
     private func isBroken(_ settings: String, _ target: URL) -> Bool {
         manager.fileExists(atPath: settings) && !(NotesSetting.notesFolder(in: settings).map { NotesSetting.isSame($0, target) } ?? false)
@@ -658,7 +680,7 @@ struct NotesMover {
         let time = now()
         let since = place.movedAt, edited = changedHere(name, place)
         var count = 0, sawLate = false
-        let left = place.left, from = sources(of: &place)
+        let left = place.left, from = sources(of: &place, places)
         if place.left != left {
             places.places[name] = place
             try places.save(to: data)

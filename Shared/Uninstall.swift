@@ -152,7 +152,7 @@ struct UninstallPlan: Equatable, Sendable {
             backupCopies: copies(of: files),
             changedFiles: files,
             indexes: indexes(of: folders),
-            notes: folders.filter { NotesPlaces.problem(in: $0) != nil || !NotesPlaces.load(from: $0).places.isEmpty || OwnRules.isToPutBack(data: $0, home: home) },
+            notes: folders.filter { NotesPlaces.hasToPutBack(in: $0) || OwnRules.isToPutBack(data: $0, home: home) },
             dataFolders: folders,
             servedRepos: folders.reduce(0) { $0 + WorkflowServing.load(from: $1).repos.count },
             keepsGraphify: keepsGraphify,

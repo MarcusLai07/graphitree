@@ -34,7 +34,7 @@ final class KeptNotes {
 
     func keep(_ project: String, _ notes: [(name: String, about: String, text: String)]) throws {
         var places = NotesPlaces.load(from: made.data)
-        places.places[places.newFolder(for: project)] = .init(project: project)
+        places.places[places.newFolder(for: project, root: "/nowhere")] = .init(project: project)
         try places.save(to: made.data)
         var index = NotesIndex(text: "")
         for note in notes {
@@ -159,7 +159,7 @@ private func notesInAnswersChecks() throws {
     expectEqual(without, "made-up answer", "ask: with no notes, an answer is what it was")
     var places = NotesPlaces()
     for (project, name) in [("work/shop", "stale-cart"), ("work/till", "till-cart"), ("home/notes", "home-cart")] {
-        let folder = places.newFolder(for: project)
+        let folder = places.newFolder(for: project, root: "/nowhere")
         places.places[folder] = .init(project: project)
         let url = NotesPlaces.folder(folder, in: data)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -192,7 +192,7 @@ private func notesVisibleRandomChecks() throws {
         let said = MadeUpSay(mains: mains, projects: projects, &dice), plans = said.plans, purpose = said.purpose, graph = said.graph
         let (put, left, isOff) = (said.put, Set(said.left.keys), said.isOff)
         var record = NotesPlaces()
-        for project in projects + [""] where dice.chance(75) { record.places[record.newFolder(for: project)] = .init(project: project) }
+        for project in projects + [""] where dice.chance(75) { record.places[record.newFolder(for: project, root: "/nowhere")] = .init(project: project) }
         try said.save(to: made.data)
         try record.save(to: made.data)
 

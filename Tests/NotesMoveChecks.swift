@@ -553,16 +553,12 @@ private func notesPastChecks() throws {
     try move.mover.putBack("shop")
     _ = try move.mover.moveForServing("work/till")
     expectEqual(move.places["shop"]?.project, "work/till", "past: also once it was renamed")
-    // Renamed while it wasn't, it gets another one. The page asks about what's with Claude, late or not.
+    // Or renamed while it wasn't. The page asks about what's with Claude at its old path.
     try move.mover.putBack("shop")
     try FileManager.default.moveItem(atPath: made.root + "/work/till", toPath: made.root + "/work/kiosk")
     let tills = FolderMoves.realPath(made.root) + "/work/till"
     _ = try move.mover.move(move.from(tills), to: "work/kiosk")
-    try move.later("Closed on Sundays.\n", open.appendingPathComponent("MEMORY.md"))
-    try move.later(cash.replacingOccurrences(of: "Cash", with: "Coins"), open.appendingPathComponent("coins.md"))
-    _ = move.mover.bringLateNotes()
-    _ = try move.mover.move(move.from(tills), to: "work/kiosk")
-    check(made.text(move.kept("kiosk/coins.md")) != nil && made.text(move.kept("kiosk/MEMORY.md"))?.contains("Closed on Sundays.") == true, "past: what's saved at the old one can still join it: \(made.text(move.kept("kiosk/MEMORY.md")) ?? "")")
+    check(move.places["shop"]?.project == "work/kiosk" && made.text(move.kept("shop/cash.md")) != nil, "past: or renamed while it was with Claude: \(move.places.mapValues(\.project))")
 
     // Back again, it's the place it was: when it was cleaned up, and which of Claude's folders can have another's.
     let again = try MadeUpMove(), docs = try again.made.project("work/shop-docs")
@@ -671,7 +667,7 @@ private func notesMeanwhileChecks() throws {
     let back = try MadeUpMove(), shop = try back.made.project("work/shop"), claudes = back.made.claude(FolderMoves.realPath(shop))
     try back.made.keep(["deploy.md": "On Fridays."], for: shop)
     _ = try back.mover.moveForServing("work/shop")
-    try saving(back, in: "shop", once: claudes.appendingPathComponent("deploy.md")).putBack("shop")
+    try saving(back, in: "shop", once: claudes.appendingPathExtension("partial").appendingPathComponent("deploy.md")).putBack("shop")
     check(back.made.text(claudes.appendingPathComponent("cash.md")) == "Cash only." && back.made.text(claudes.appendingPathComponent("deploy.md")) == "On Mondays.", "meanwhile: what's saved during Put Back goes along: \(back.made.contents(claudes).keys.sorted())")
 
     let given = try MadeUpMove()
